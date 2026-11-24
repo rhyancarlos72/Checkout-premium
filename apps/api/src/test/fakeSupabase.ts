@@ -196,6 +196,11 @@ class Query implements PromiseLike<any> {
   ilike() {
     return this;
   }
+  /** LIKE do Postgres (% = qualquer coisa) */
+  like(c: string, pattern: string) {
+    const re = new RegExp(`^${pattern.split('%').map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 's');
+    return this.filters.push((r) => re.test(String(get(r, c) ?? ''))), this;
+  }
   order(col: string, o?: { ascending?: boolean }) {
     return this.orders.push({ col, asc: o?.ascending !== false }), this;
   }

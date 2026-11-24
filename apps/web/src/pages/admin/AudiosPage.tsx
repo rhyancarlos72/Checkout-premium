@@ -33,11 +33,11 @@ interface Config {
   enabled: boolean;
   windowStart: number;
   windowEnd: number;
-  recovery: { enabled: boolean; product_ids: string[]; linkText: string; attempts: number[]; opener: string; openerLast: string; audioFirst: string; audioLast: string; gapSeconds: number };
-  upsell: { enabled: boolean; checkout_slug: string; page_slug: string; audio: string; product_ids: string[]; delayMinutes: number; validityHours: number; gapSeconds: number; opener: string; linkText: string };
+  recovery: { enabled: boolean; product_ids: string[]; linkText: string; attempts: number[]; opener: string; openerLast: string; openers?: string[]; openersLast?: string[]; audioFirst: string; audioLast: string; gapSeconds: number };
+  upsell: { enabled: boolean; checkout_slug: string; page_slug: string; audio: string; product_ids: string[]; delayMinutes: number; validityHours: number; gapSeconds: number; opener: string; openers?: string[]; linkText: string };
   backfill: { enabled: boolean; daysBack: number; intervalMinutes: number; perInterval: number };
-  upsell2: { enabled: boolean; delayHours: number; firstMonthCents: number; validityHours: number; audio: string; opener: string; linkText: string };
-  contacts: { enabled: boolean; opener: string };
+  upsell2: { enabled: boolean; delayHours: number; firstMonthCents: number; validityHours: number; audio: string; opener: string; openers?: string[]; linkText: string };
+  contacts: { enabled: boolean; opener: string; openers?: string[] };
   safety: { replyGate: boolean; recoveryGateFirst: boolean; waitHours: number; dailyCapPerNumber: number };
 }
 interface QueueRow { id: string; kind: Kind; attempt?: number | null; contact_id?: string | null; step: number; status: string; phone: string; run_at: string; error: string | null; created_at: string }
@@ -126,7 +126,7 @@ export default function AudiosPage() {
   }, [data?.config]);
   const dirty = useMemo(() => Boolean(c && data && JSON.stringify(c) !== JSON.stringify(data.config)), [c, data]);
   const save = useMutation({
-    mutationFn: () => adminApi.put('/whatsapp/audio/config', c),
+    mutationFn: () => adminApi.put('/whatsapp/audio/config', c ? cleanOpeners(c) : c),
     onSuccess: () => (toast.ok('Configuração salva'), refresh()),
     onError: fail,
   });
@@ -198,6 +198,57 @@ function Alert({ tone, children }: { tone: 'warn' | 'ok' | 'info'; children: Rea
   );
 }
 /** Cartão de uma etapa: título, explicação curta e o liga/desliga no topo. */
+/** Tira as variações em branco antes de salvar (e mantém ao menos a mensagem principal). */
+function cleanOpeners<T extends Record<string, any>>(c: T): T {
+  const fix = (o: any, key: string, main: string) => {
+    if (!o || !Array.isArray(o[key])) return o;
+    const list = o[key].map((t: string) => t.trim()).filter((t: string) => t.length >= 2);
+    return { ...o, [key]: list.length ? list : [o[main]], [main]: list[0] ?? o[main] };
+  };
+  const out: any = { ...c };
+  out.upsell = fix(out.upsell, 'openers', 'opener');
+  out.upsell2 = fix(out.upsell2, 'openers', 'opener');
+  out.contacts = fix(out.contacts, 'openers', 'opener');
+  out.recovery = fix(fix(out.recovery, 'openers', 'opener'), 'openersLast', 'openerLast');
+  return out;
+}
+
+/**
+ * Variações da 1ª mensagem: cada número reveza entre elas e nunca repete a frase que acabou de usar
+ * (menos padrão repetido = menos risco de o WhatsApp derrubar o número).
+ */
+function Variants({ value, onChange, hint, label = '1ª mensagem (variações)' }: { value: string[]; onChange: (v: string[]) => void; hint?: string; label?: string }) {
+  const list = value.length ? value : [''];
+  const set = (i: number, t: string) => onChange(list.map((x, j) => (j === i ? t : x)));
+  return (
+    <div className="min-w-0 space-y-2">
+      <div className="flex items-baseline justify-between gap-2">
+        <p className="text-sm font-medium text-gray-800">{label}</p>
+        <span className="shrink-0 text-xs text-gray-500">{list.filter((t) => t.trim()).length} {list.filter((t) => t.trim()).length === 1 ? 'frase' : 'frases'}</span>
+      </div>
+      <p className="text-xs text-gray-500">Cada número reveza entre as frases e não repete a que acabou de usar. Quanto mais variações, menor o risco de o número cair. {hint}</p>
+      {list.map((t, i) => (
+        <div key={i} className="flex items-start gap-2">
+          <span className="mt-2.5 w-5 shrink-0 text-right text-xs font-semibold text-gray-400">{i + 1}</span>
+          <Textarea rows={2} value={t} onChange={(e) => set(i, e.target.value)} aria-label={`Variação ${i + 1}`} className="min-w-0 flex-1" />
+          <button
+            type="button"
+            onClick={() => onChange(list.filter((_, j) => j !== i))}
+            disabled={list.length <= 1}
+            aria-label={`Remover variação ${i + 1}`}
+            className="mt-1.5 rounded-md p-1.5 text-gray-400 transition hover:bg-gray-100 hover:text-red-600 disabled:opacity-30"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        </div>
+      ))}
+      {list.length < 20 && (
+        <Button type="button" size="sm" variant="secondary" onClick={() => onChange([...list, ''])}>+ Adicionar variação</Button>
+      )}
+    </div>
+  );
+}
+
 function Section({ title, desc, on, onToggle, children, aside }: { title: string; desc?: ReactNode; on?: boolean; onToggle?: (v: boolean) => void; children?: ReactNode; aside?: ReactNode }) {
   return (
     <Card>
@@ -491,13 +542,13 @@ function RecoveryTab({ data, c, setC }: TabProps) {
       </Section>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Section title="1º lembrete" desc="A primeira mensagem e o áudio do 1º lembrete.">
-          <Field label="1ª mensagem" hint="Use {nome} e {produto}."><Textarea rows={3} value={r.opener} onChange={(e) => set({ opener: e.target.value })} /></Field>
+          <Variants hint="Use {nome}, {produto} e {saudacao}." value={r.openers ?? [r.opener]} onChange={(v) => set({ openers: v, opener: v[0] ?? r.opener })} />
           <Field label="Áudio" hint="Usado sempre. Pausado: o lembrete vai em texto (nunca troca por outro áudio).">
             <AudioSelect data={data} kind="recovery" value={r.audioFirst} onChange={(v) => set({ audioFirst: v })} empty="Revezar (só os não escolhidos em outra etapa)" />
           </Field>
         </Section>
         <Section title="Último lembrete" desc="A primeira mensagem e o áudio do último lembrete com áudio.">
-          <Field label="1ª mensagem" hint="Use {nome} e {produto}."><Textarea rows={3} value={r.openerLast} onChange={(e) => set({ openerLast: e.target.value })} /></Field>
+          <Variants hint="Use {nome}, {produto} e {saudacao}." value={r.openersLast ?? [r.openerLast]} onChange={(v) => set({ openersLast: v, openerLast: v[0] ?? r.openerLast })} />
           <Field label="Áudio" hint="Ex.: um áudio de “última chance”.">
             <AudioSelect data={data} kind="recovery" value={r.audioLast} onChange={(v) => set({ audioLast: v })} empty="Revezar (só os não escolhidos em outra etapa)" />
           </Field>
@@ -555,7 +606,7 @@ function UpsellTab({ data, c, setC }: TabProps) {
           <Field label="Áudio após (s)"><Input type="number" min={10} value={u.gapSeconds} onChange={(e) => up({ gapSeconds: num(e.target.value) })} /></Field>
         </div>
         <div className="grid gap-4 md:grid-cols-2">
-          <Field label="1ª mensagem"><Textarea rows={3} value={u.opener} onChange={(e) => up({ opener: e.target.value })} /></Field>
+          <Variants hint="Use {nome} e {saudacao}." value={u.openers ?? [u.opener]} onChange={(v) => up({ openers: v, opener: v[0] ?? u.opener })} />
           <Field label="Mensagem depois do áudio (com o link)" hint="Use {nome}, {produto}, {link} e {validade}."><Textarea rows={5} value={u.linkText} onChange={(e) => up({ linkText: e.target.value })} /></Field>
         </div>
       </Section>
@@ -576,7 +627,7 @@ function UpsellTab({ data, c, setC }: TabProps) {
           <AudioSelect data={data} kind="upsell" value={c.upsell2.audio} onChange={(v) => u2({ audio: v })} empty="Revezar (só os não escolhidos para a apresentação)" />
         </Field>
         <div className="grid gap-4 md:grid-cols-2">
-          <Field label="1ª mensagem" hint="Use {nome} e {produto}."><Textarea rows={3} value={c.upsell2.opener} onChange={(e) => u2({ opener: e.target.value })} /></Field>
+          <Variants hint="Use {nome}, {produto} e {saudacao}." value={c.upsell2.openers ?? [c.upsell2.opener]} onChange={(v) => u2({ openers: v, opener: v[0] ?? c.upsell2.opener })} />
           <Field label="Mensagem depois do áudio (com o link)" hint="Use {nome}, {produto}, {link}, {preco} (1º mês), {preco_normal} e {validade}."><Textarea rows={5} value={c.upsell2.linkText} onChange={(e) => u2({ linkText: e.target.value })} /></Field>
         </div>
       </Section>
@@ -766,9 +817,12 @@ function ContactsTab({ c, setC, fail, refresh, contacts, contactsError }: TabPro
             on={c.contacts.enabled}
             onToggle={(v) => setC({ ...c, contacts: { ...c.contacts, enabled: v } })}
           >
-            <Field label="1ª mensagem para os importados" hint="Use {nome} e {produto_comprado} (o último material que a pessoa comprou).">
-              <Textarea rows={5} value={c.contacts.opener} onChange={(e) => setC({ ...c, contacts: { ...c.contacts, opener: e.target.value } })} />
-            </Field>
+            <Variants
+              label="1ª mensagem para os importados"
+              hint="Use {nome}, {saudacao} e {produto_comprado} (o último material que a pessoa comprou)."
+              value={c.contacts.openers ?? [c.contacts.opener]}
+              onChange={(v) => setC({ ...c, contacts: { ...c.contacts, openers: v, opener: v[0] ?? c.contacts.opener } })}
+            />
             <Rhythm c={c} setC={setC} />
             {!c.upsell.enabled && <p className="text-xs font-medium text-amber-600">O upsell (aba Upsell) precisa estar ligado: os importados usam o mesmo áudio e a mesma página.</p>}
           </Section>

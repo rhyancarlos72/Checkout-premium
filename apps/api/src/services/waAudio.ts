@@ -55,6 +55,9 @@ export const waAudioSchema = z.object({
       /** 1ª mensagem da sequência no 1º lembrete e no último */
       opener: z.string().trim().min(2).max(500).default('Oi {nome}, tudo bem? Vi que você não finalizou a compra, posso falar com você um segundo?'),
       openerLast: z.string().trim().min(2).max(500).default('Oi {nome}, tudo bem? Seu pedido do {produto} ainda está reservado. Posso falar com você um segundo?'),
+      /** variações da 1ª mensagem (cada número reveza e não repete a frase que acabou de usar) */
+      openers: z.array(z.string().trim().min(2).max(500)).max(20).optional(),
+      openersLast: z.array(z.string().trim().min(2).max(500)).max(20).optional(),
       /** áudio de cada lembrete (vazio = reveza entre os áudios de recuperação ativos) */
       audioFirst: z.string().uuid().or(z.literal('')).default(''),
       audioLast: z.string().uuid().or(z.literal('')).default(''),
@@ -80,6 +83,7 @@ export const waAudioSchema = z.object({
       /** segundos entre o texto de abertura e o áudio */
       gapSeconds: z.number().int().min(10).max(600).default(45),
       opener: z.string().trim().min(2).max(500).default('Oi {nome}, tudo bem? Posso falar com você um segundo?'),
+      openers: z.array(z.string().trim().min(2).max(500)).max(20).optional(),
       linkText: z
         .string()
         .trim()
@@ -101,6 +105,7 @@ export const waAudioSchema = z.object({
       /** áudio da última chamada (vazio = reveza entre os áudios de upsell ativos) */
       audio: z.string().uuid().or(z.literal('')).default(''),
       opener: z.string().trim().min(2).max(500).default('Oi {nome}, tudo bem? Consegui uma condição especial pra você entrar no {produto}. Posso te mandar rapidinho?'),
+      openers: z.array(z.string().trim().min(2).max(500)).max(20).optional(),
       linkText: z
         .string()
         .trim()
@@ -146,10 +151,66 @@ export const waAudioSchema = z.object({
         .min(2)
         .max(500)
         .default('Oi {nome}, tudo bem? Não sei se você lembra, mas você já comprou o {produto_comprado} com a gente pela internet 😊 Hoje eu tenho uma condição especial pra você. Posso te mandar rapidinho?'),
+      openers: z.array(z.string().trim().min(2).max(500)).max(20).optional(),
     })
     .prefault({}),
 });
 export type WaAudioConfig = z.infer<typeof waAudioSchema>;
+
+// ------------------------------------------------------------------ variações da 1ª mensagem
+/** Sugestões de variação ({saudacao} = bom dia / boa tarde / boa noite). Entram sozinhas até o painel salvar a lista. */
+export const OPENER_SUGGESTIONS = {
+  upsell: [
+    'Oi {nome}, tudo bem? Posso falar com você um segundo?',
+    'Oi {nome}! Tudo certo por aí? Posso te falar uma coisa rapidinho?',
+    '{saudacao}, {nome}! Tudo bem? Posso falar com você um instante?',
+    'Olá {nome}, tudo bem com você? Tem um minutinho?',
+    'Oi {nome}, como vai? Posso te mandar uma mensagem rapidinha?',
+    'Oi, {nome}! Desculpa incomodar, posso falar com você um segundinho?',
+    'E aí {nome}, tudo bem? Consegue falar comigo rapidinho?',
+    '{saudacao}, {nome}! Posso te contar uma novidade rapidinho?',
+  ],
+  recovery: [
+    'Oi {nome}, tudo bem? Vi que você não finalizou a compra, posso falar com você um segundo?',
+    '{saudacao}, {nome}! Vi que seu pedido do {produto} ficou pendente. Posso falar com você um segundo?',
+    'Oi {nome}, tudo bem? Seu Pix do {produto} ainda não foi pago, aconteceu alguma coisa?',
+    'Oi {nome}! Notei que você não concluiu a compra do {produto}. Ficou alguma dúvida?',
+    'Olá {nome}, tudo certo? O pagamento do {produto} não foi finalizado. Posso te ajudar rapidinho?',
+  ],
+  recoveryLast: [
+    'Oi {nome}, tudo bem? Seu pedido do {produto} ainda está reservado. Posso falar com você um segundo?',
+    '{saudacao}, {nome}! Seu pedido do {produto} ainda está guardado aqui. Posso falar com você um minutinho?',
+    'Oi {nome}, tudo bem? Seu {produto} continua reservado, mas não por muito tempo. Posso te explicar rapidinho?',
+    'Oi {nome}! Ainda dá tempo de garantir o {produto}. Posso falar com você um segundo?',
+  ],
+  upsell2: [
+    'Oi {nome}, tudo bem? Consegui uma condição especial pra você entrar no {produto}. Posso te mandar rapidinho?',
+    '{saudacao}, {nome}! Liberei uma condição que vale só até amanhã pra você entrar no {produto}. Posso te mandar?',
+    'Oi {nome}, tudo bem? Separei um desconto especial no {produto} pra você. Quer que eu te mande?',
+    'Oi {nome}! Ainda dá tempo de aproveitar a condição do {produto}. Posso te explicar rapidinho?',
+  ],
+  contacts: [
+    'Oi {nome}, tudo bem? Não sei se você lembra, mas você já comprou o {produto_comprado} com a gente pela internet 😊 Hoje eu tenho uma condição especial pra você. Posso te mandar rapidinho?',
+    'Oi {nome}, tudo bem? Você comprou o {produto_comprado} com a gente um tempo atrás 😊 Tenho uma novidade pra você. Posso te contar rapidinho?',
+    '{saudacao}, {nome}! Aqui é da equipe que te enviou o {produto_comprado}. Posso falar com você um segundinho?',
+    'Oi {nome}! Lembra do {produto_comprado}? Separei uma condição especial pra quem já é cliente. Posso te mandar?',
+  ],
+};
+/** Lista sem repetidas, com a mensagem atual (a que já estava salva) em primeiro. */
+const withFirst = (first: string, rest: string[]) => [...new Set([first, ...rest].map((t) => t.trim()).filter(Boolean))].slice(0, 20);
+/** Variações em uso: as salvas no painel; ainda sem lista salva, a mensagem atual + as sugestões. */
+function fillOpeners(v: WaAudioConfig) {
+  v.upsell.openers ??= withFirst(v.upsell.opener, OPENER_SUGGESTIONS.upsell);
+  v.upsell2.openers ??= withFirst(v.upsell2.opener, OPENER_SUGGESTIONS.upsell2);
+  v.recovery.openers ??= withFirst(v.recovery.opener, OPENER_SUGGESTIONS.recovery);
+  v.recovery.openersLast ??= withFirst(v.recovery.openerLast, OPENER_SUGGESTIONS.recoveryLast);
+  v.contacts.openers ??= withFirst(v.contacts.opener, OPENER_SUGGESTIONS.contacts);
+  // lista vazia = usa só a mensagem principal
+  for (const [o, one] of [[v.upsell, v.upsell.opener], [v.upsell2, v.upsell2.opener], [v.contacts, v.contacts.opener]] as const) if (!o.openers!.length) o.openers = [one];
+  if (!v.recovery.openers!.length) v.recovery.openers = [v.recovery.opener];
+  if (!v.recovery.openersLast!.length) v.recovery.openersLast = [v.recovery.openerLast];
+  return v;
+}
 
 const KEY = 'wa_audio';
 let cache: { value: WaAudioConfig; at: number } | null = null;
@@ -158,10 +219,17 @@ export async function getWaAudioConfig(): Promise<WaAudioConfig> {
   const { data } = await supabase.from('settings').select('value').eq('key', KEY).maybeSingle();
   const value = waAudioSchema.parse((data as any)?.value ?? {});
   if (value.upsell.linkText === OLD_UPSELL_LINK_TEXT) value.upsell.linkText = UPSELL_LINK_TEXT;
+  fillOpeners(value);
   cache = { value, at: Date.now() };
   return value;
 }
 export async function saveWaAudioConfig(value: WaAudioConfig) {
+  // a mensagem principal acompanha a 1ª variação (compatível com o que já usava só uma frase)
+  if (value.upsell.openers?.length) value.upsell.opener = value.upsell.openers[0];
+  if (value.upsell2.openers?.length) value.upsell2.opener = value.upsell2.openers[0];
+  if (value.contacts.openers?.length) value.contacts.opener = value.contacts.openers[0];
+  if (value.recovery.openers?.length) value.recovery.opener = value.recovery.openers[0];
+  if (value.recovery.openersLast?.length) value.recovery.openerLast = value.recovery.openersLast[0];
   const { error } = await supabase.from('settings').upsert({ key: KEY, value, updated_at: new Date().toISOString() });
   if (error) throw new Error(error.message);
   cache = null;
@@ -193,8 +261,13 @@ const firstName = (name: string | null | undefined) => {
   return f ? f.charAt(0).toUpperCase() + f.slice(1) : '';
 };
 /** Troca {nome}, {produto}, {link}, {validade} no texto. Sem nome: tira a vírgula/espaço que sobraria. */
+/** "Bom dia", "Boa tarde" ou "Boa noite" pelo horário de São Paulo. */
+export function saudacao(now = Date.now()) {
+  const h = Number(new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', hourCycle: 'h23' }).format(now)) % 24;
+  return h >= 5 && h < 12 ? 'Bom dia' : h >= 12 && h < 18 ? 'Boa tarde' : 'Boa noite';
+}
 export function fillText(tpl: string, v: { nome?: string; produto?: string; link?: string; validade?: string; pix?: string; valor?: string; preco?: string; preco_normal?: string; produto_comprado?: string }) {
-  let t = tpl;
+  let t = tpl.replace(/\{saudacao\}/g, saudacao());
   if (!v.nome) t = t.replace(/\s*\{nome\}\s*,?/g, (m) => (m.startsWith(' ') ? ' ' : '')).replace(/^\s*,\s*/, '');
   return t
     .replace(/\{nome\}/g, v.nome ?? '')
@@ -358,18 +431,79 @@ export async function coldUsageToday(now = Date.now()) {
  * 1ª mensagem de um upsell, respeitando o limite diário de cada número: vai pelo número menos usado hoje que ainda
  * tem vaga. Todos no limite → { capped: true } (a linha fica para amanhã).
  */
-async function sendColdOpener(phone: string, text: string, cfg: WaAudioConfig, wa: WhatsAppConfig): Promise<SendResult & { capped?: boolean }> {
-  const used = await coldUsageToday();
-  const names = wa.instances
-    .filter((i) => i.active && i.name)
-    .map((i) => i.name)
-    .filter((n) => (used.get(n) ?? 0) < cfg.safety.dailyCapPerNumber)
-    .sort((a, b) => (used.get(a) ?? 0) - (used.get(b) ?? 0));
-  if (!names.length) return { ok: false, capped: true, error: 'limite diário dos números atingido' };
-  let last: SendResult = { ok: false, error: 'não enviado' };
+/** Chave curta de cada frase (vai no log: "enviado (checkout5) · v:ab12cd"), para saber o que cada número já usou. */
+export const variantKey = (tpl: string) => crypto.createHash('sha1').update(tpl.trim()).digest('hex').slice(0, 6);
+const recentVariants = new Map<string, string[]>(); // número → últimas frases enviadas (mais nova no fim)
+let variantsSeededAt = 0;
+/** Lê dos logs (últimos 3 dias) as frases que cada número enviou: o rodízio continua mesmo depois de reiniciar. */
+async function seedVariants() {
+  if (Date.now() - variantsSeededAt < 10 * 60_000) return;
+  variantsSeededAt = Date.now();
+  // sem o histórico, o rodízio segue só com a memória: nunca impede o envio
+  const { data, error } = await supabase
+    .from('integration_logs')
+    .select('message, created_at')
+    .eq('integration', 'whatsapp')
+    .eq('ok', true)
+    .like('message', '%· v:%')
+    .gte('created_at', new Date(Date.now() - 3 * 86_400_000).toISOString())
+    .order('created_at', { ascending: true })
+    .limit(3000)
+    .then((r) => r, (e) => ({ data: null, error: e }));
+  if (error || !data) return;
+  recentVariants.clear();
+  for (const l of (data ?? []) as any[]) {
+    const m = /enviado \((.+?)\) · v:([0-9a-f]{6})/.exec(String(l.message ?? ''));
+    if (m) rememberVariant(m[1], m[2]);
+  }
+}
+export function rememberVariant(instance: string, key: string) {
+  const list = recentVariants.get(instance) ?? [];
+  list.push(key);
+  recentVariants.set(instance, list.slice(-10));
+}
+/** Escolhe a frase para este número: nunca uma das últimas que ele mesmo mandou (até 3); entre as outras, sorteia. */
+export function pickVariant(instance: string, templates: string[]) {
+  const recent = recentVariants.get(instance) ?? [];
+  const avoid = new Set(recent.slice(-Math.min(templates.length - 1, 3)));
+  // prefere a frase que este número usou menos vezes
+  const pool = templates.filter((t) => !avoid.has(variantKey(t)));
+  const options = pool.length ? pool : templates;
+  const count = (t: string) => recent.filter((k) => k === variantKey(t)).length;
+  const min = Math.min(...options.map(count));
+  const best = options.filter((t) => count(t) === min);
+  return best[crypto.randomInt(best.length)];
+}
+
+/**
+ * 1ª mensagem (upsell, última chamada, importados, lembretes): cada número envia uma VARIAÇÃO diferente das últimas
+ * que ele mesmo mandou. Com `cap`: respeita o limite diário de conversas novas por número (todos no limite →
+ * { capped: true }, a linha fica para depois).
+ */
+async function sendOpener(
+  phone: string,
+  templates: string[],
+  vars: Parameters<typeof fillText>[1],
+  wa: WhatsAppConfig,
+  cap?: WaAudioConfig,
+): Promise<SendResult & { capped?: boolean }> {
+  await seedVariants();
+  const tpls = templates.length ? templates : ['Oi {nome}, tudo bem? Posso falar com você um segundo?'];
+  let names = wa.instances.filter((i) => i.active && i.name).map((i) => i.name);
+  if (cap) {
+    const used = await coldUsageToday();
+    names = names.filter((n) => (used.get(n) ?? 0) < cap.safety.dailyCapPerNumber).sort((a, b) => (used.get(a) ?? 0) - (used.get(b) ?? 0));
+    if (!names.length) return { ok: false, capped: true, error: 'limite diário dos números atingido' };
+  } else names = names.map((n) => [n, Math.random()] as const).sort((a, b) => a[1] - b[1]).map(([n]) => n);
+  let last: SendResult = { ok: false, error: 'Nenhuma instância ativa' };
   for (const name of names) {
-    last = await sendWhatsAppText(phone, text, wa, { instance: name });
-    if (last.ok || /não tem WhatsApp|inválido/i.test(last.error ?? '')) return last;
+    const tpl = pickVariant(name, tpls);
+    last = await sendWhatsAppText(phone, fillText(tpl, vars), wa, { instance: name });
+    if (last.ok) {
+      rememberVariant(last.instance ?? name, variantKey(tpl));
+      return { ...last, variant: variantKey(tpl) };
+    }
+    if (/não tem WhatsApp|inválido/i.test(last.error ?? '')) return last;
   }
   return last;
 }
@@ -503,8 +637,8 @@ async function upsellStep(row: Row, cfg: WaAudioConfig, wa: WhatsAppConfig): Pro
     const audio = await upsellAudio(cfg, second);
     if (!audio) return { status: 'skipped', error: second ? 'áudio da última chamada pausado ou não escolhido' : 'áudio do upsell pausado ou não escolhido' };
     // 1ª mensagem: a da última chamada, a dos contatos importados ("você já comprou … com a gente") ou a do upsell
-    const opener = second ? cfg.upsell2.opener : contact ? cfg.contacts.opener : cfg.upsell.opener;
-    const r = await sendColdOpener(row.phone, fillText(opener, { nome, produto, produto_comprado: contact?.last_product ?? '' }), cfg, wa);
+    const openers = (second ? cfg.upsell2.openers : contact ? cfg.contacts.openers : cfg.upsell.openers) ?? [];
+    const r = await sendOpener(row.phone, openers, { nome, produto, produto_comprado: contact?.last_product ?? '' }, wa, cfg);
     // todos os números já iniciaram o máximo de conversas hoje: fica para amanhã (não força o número)
     if (r.capped) return { status: 'pending', step: 0, run_at: nextWindowStart(cfg, Date.now() + 60_000) };
     await logWa(row.order_id, `${tag}_texto`, r);
@@ -553,7 +687,7 @@ async function recoveryStep(row: Row, cfg: WaAudioConfig, wa: WhatsAppConfig): P
   const produto = (o.items ?? []).find((i: any) => i.kind === 'main')?.name ?? 'seu pedido';
   if (row.step === 0) {
     const last = attempt > 1 && attempt === Math.max(...cfg.recovery.attempts, attempt);
-    const r = await sendWhatsAppText(row.phone, fillText(last ? cfg.recovery.openerLast : cfg.recovery.opener, { nome, produto }), wa);
+    const r = await sendOpener(row.phone, (last ? cfg.recovery.openersLast : cfg.recovery.openers) ?? [], { nome, produto }, wa);
     await logWa(o.id, `recovery_${attempt}_texto`, r);
     if (!r.ok) {
       // plano B: o lembrete em texto, como era antes (e o e-mail, se o WhatsApp estiver fora)

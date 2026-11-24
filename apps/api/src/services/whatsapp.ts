@@ -335,7 +335,7 @@ async function post(cfg: WhatsAppConfig, name: string, token: string, payload: R
 const evolutionV2 = new Set<string>();
 const isExistsFalse = (r: { http: number; error: string }) => r.http === 400 && /não tem WhatsApp/i.test(r.error);
 
-export type SendResult = { ok: boolean; error?: string; hint?: string; instance?: string };
+export type SendResult = { ok: boolean; error?: string; hint?: string; instance?: string; /** frase usada (variação da 1ª mensagem) */ variant?: string };
 
 /** Envia texto com rodízio de instâncias e fallback; em falha, diz o motivo de cada instância. */
 export async function sendWhatsAppText(phoneRaw: string, message: string, cfgIn?: WhatsAppConfig, opts: { instance?: string } = {}): Promise<SendResult> {
@@ -821,7 +821,7 @@ export async function logWa(orderId: string | null, event: string, r: SendResult
     order_id: orderId,
     event,
     ok: r.ok,
-    message: (r.ok ? `enviado (${r.instance})` : `${r.error ?? 'falhou'}${r.hint ? ` → ${r.hint}` : ''}`).slice(0, 500),
+    message: (r.ok ? `enviado (${r.instance})${r.variant ? ` · v:${r.variant}` : ''}` : `${r.error ?? 'falhou'}${r.hint ? ` → ${r.hint}` : ''}`).slice(0, 500),
   });
 }
 

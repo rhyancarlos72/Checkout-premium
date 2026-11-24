@@ -1592,7 +1592,7 @@ describe('marketplace multiusuário', () => {
     // sem produto marcado: nem recuperação por áudio nem upsell
     expect((await as('owner', 'GET', '/api/admin/whatsapp/audio')).body.config).toMatchObject({ recovery: { product_ids: [] }, upsell: { product_ids: [] } });
     expect((await as('owner', 'GET', '/api/admin/whatsapp/audio')).body.products.map((p: any) => p.id)).toEqual(expect.arrayContaining([P1, P2, CLUBE]));
-    const put = await as('owner', 'PUT', '/api/admin/whatsapp/audio/config', { windowStart: 0, windowEnd: 24, safety: { replyGate: false, recoveryGateFirst: false, waitHours: 24, dailyCapPerNumber: 500 }, recovery: { enabled: true, product_ids: [P1] }, upsell: { enabled: true, checkout_slug: '8931499', product_ids: [P2, P1] } });
+    const put = await as('owner', 'PUT', '/api/admin/whatsapp/audio/config', { windowStart: 0, windowEnd: 24, safety: { replyGate: false, recoveryGateFirst: false, waitHours: 24, dailyCapPerNumber: 500 }, recovery: { enabled: true, product_ids: [P1], openers: ['Oi {nome}, tudo bem? Vi que você não finalizou a compra, posso falar com você um segundo?'], openersLast: ['Oi {nome}, tudo bem? Seu pedido do {produto} ainda está reservado. Posso falar com você um segundo?'] }, upsell: { enabled: true, checkout_slug: '8931499', product_ids: [P2, P1], openers: ['Oi {nome}, tudo bem? Posso falar com você um segundo?'] } });
     expect(put.status).toBe(200);
     expect(put.body.upsell).toMatchObject({ delayMinutes: 120, validityHours: 48, opener: 'Oi {nome}, tudo bem? Posso falar com você um segundo?' });
     const buy = (name: string, email: string, phone: string, slug = '8931442', tracking: Record<string, string> = {}) =>
@@ -2013,7 +2013,7 @@ describe('marketplace multiusuário', () => {
     db.upsell_pages = (db.upsell_pages ?? []).filter((p) => p.slug !== 'ultima');
     db.upsell_pages.push({ id: '0e000000-0000-4000-8000-0000000000u2'.replace('u2', 'f2'), slug: 'ultima', checkout_id: CK, title: 'Última', headline: 'Última chance', cta_text: 'Quero', bullets: [], button_delay_seconds: 0, active: true, created_at: now, updated_at: now });
     const cfg = (await as('owner', 'GET', '/api/admin/whatsapp/audio')).body.config;
-    const put = await as('owner', 'PUT', '/api/admin/whatsapp/audio/config', { ...cfg, windowStart: 0, windowEnd: 24, upsell: { ...cfg.upsell, enabled: true, page_slug: 'ultima', product_ids: [P1] }, upsell2: { enabled: true, delayHours: 6, firstMonthCents: 590, validityHours: 24, audio: UPS2 }, backfill: { ...cfg.backfill, enabled: false } });
+    const put = await as('owner', 'PUT', '/api/admin/whatsapp/audio/config', { ...cfg, windowStart: 0, windowEnd: 24, upsell: { ...cfg.upsell, enabled: true, page_slug: 'ultima', product_ids: [P1] }, upsell2: { enabled: true, delayHours: 6, firstMonthCents: 590, validityHours: 24, audio: UPS2, openers: ['Oi {nome}, tudo bem? Consegui uma condição especial pra você entrar no {produto}. Posso te mandar rapidinho?'] }, backfill: { ...cfg.backfill, enabled: false } });
     expect(put.status).toBe(200);
     expect(put.body.upsell2).toMatchObject({ opener: expect.stringContaining('condição especial'), linkText: expect.stringContaining('{preco}') });
 
@@ -2159,7 +2159,7 @@ describe('marketplace multiusuário', () => {
       upsell: { ...cfg.upsell, enabled: true, page_slug: 'ultima', audio: UPS },
       upsell2: { ...cfg.upsell2, enabled: false },
       backfill: { ...cfg.backfill, enabled: false, intervalMinutes: 30, perInterval: 3 },
-      contacts: { enabled: true, opener: 'Oi {nome}, tudo bem? Não sei se você lembra, mas você já comprou o {produto_comprado} com a gente pela internet 😊 Hoje eu tenho uma condição especial pra você. Posso te mandar rapidinho?' },
+      contacts: { enabled: true, opener: 'Oi {nome}', openers: ['Oi {nome}, tudo bem? Não sei se você lembra, mas você já comprou o {produto_comprado} com a gente pela internet 😊 Hoje eu tenho uma condição especial pra você. Posso te mandar rapidinho?'] },
     });
     db.settings = db.settings.filter((x) => x.key !== 'wa_audio_backfill');
     const t0 = Date.now();
