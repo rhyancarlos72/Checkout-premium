@@ -279,6 +279,8 @@ export async function checkInstance(cfg: WhatsAppConfig, instIn: { name: string;
     r.state = state == null ? null : String(state);
     if (state == null) return { ...r, ok: true, message: 'Instância encontrada (estado não informado pela Evolution).' };
     if (['open', 'connected', 'online'].includes(String(state).toLowerCase())) return { ...r, ok: true, message: 'Conectada ao WhatsApp' };
+    // caiu: ao reconectar, o número volta aquecendo (não renova se já estava)
+    if (String(state).toLowerCase() === 'close') void startWarmup(inst.name, 'caiu', { keep: true }).catch(() => {});
     return { ...r, disconnected: true, message: `WhatsApp desconectado nesta instância (estado: ${state})`, hint: 'Clique em “Reconectar” e leia o QR Code com o celular do número (ou use o código de conexão).' };
   } catch (e) {
     const d = describeNetworkError(e, cfg.apiUrl);
@@ -307,7 +309,73 @@ function explainSendError(http: number, body: any, raw: string): { error: string
   return { error: `HTTP ${http}${msg ? ` - ${typeof msg === 'string' ? msg.slice(0, 200) : JSON.stringify(msg).slice(0, 200)}` : ''}` };
 }
 
+// ------------------------------------------------------------------ aquecimento dos números
+/**
+ * Número novo ou que acabou de cair/reconectar fica "aquecendo" por X dias: só envia a entrega do acesso para quem
+ * comprou e continua conversas (quem respondeu). Nada de 1ª mensagem para quem não conhece o número.
+ * Guardado em settings.wa_warmup = { days, instances: { nome: { until, reason } } }.
+ */
+export type Warmup = { days: number; instances: Record<string, { until: string; reason: string }> };
+const WARMUP_KEY = 'wa_warmup';
+let warmupCache: { value: Warmup; at: number } | null = null;
+export async function getWarmup(): Promise<Warmup> {
+  if (warmupCache && Date.now() - warmupCache.at < 15_000) return warmupCache.value;
+  const { data } = await supabase.from('settings').select('value').eq('key', WARMUP_KEY).maybeSingle();
+  const v = ((data as any)?.value ?? {}) as Partial<Warmup>;
+  const value: Warmup = { days: Number.isFinite(v.days) ? Math.min(14, Math.max(0, Number(v.days))) : 3, instances: v.instances && typeof v.instances === 'object' ? v.instances : {} };
+  warmupCache = { value, at: Date.now() };
+  return value;
+}
+/** Esquece o que está em memória (lê de novo do banco). */
+export const resetWarmupCache = () => (warmupCache = null);
+async function saveWarmup(value: Warmup) {
+  // só guarda quem ainda está aquecendo
+  for (const [k, w] of Object.entries(value.instances)) if (new Date(w.until).getTime() <= Date.now()) delete value.instances[k];
+  await supabase.from('settings').upsert({ key: WARMUP_KEY, value, updated_at: new Date().toISOString() });
+  warmupCache = { value, at: Date.now() };
+}
+/** Números aquecendo agora. */
+export async function warmingInstances(now = Date.now()) {
+  const w = await getWarmup();
+  return new Set(Object.entries(w.instances).filter(([, x]) => new Date(x.until).getTime() > now).map(([k]) => k));
+}
+/** Coloca o número em aquecimento (reconectou, número novo ou caiu). `keep`: não renova se já está aquecendo. */
+export async function startWarmup(name: string, reason: string, opts: { keep?: boolean; days?: number } = {}) {
+  const w = await getWarmup();
+  const days = opts.days ?? w.days;
+  if (days <= 0) return null;
+  const cur = w.instances[name];
+  if (opts.keep && cur && new Date(cur.until).getTime() > Date.now()) return cur;
+  w.instances[name] = { until: new Date(Date.now() + days * 86_400_000).toISOString(), reason };
+  await saveWarmup(w);
+  logger.info({ instance: name, reason, days }, 'WhatsApp: número em aquecimento');
+  return w.instances[name];
+}
+export async function stopWarmup(name: string) {
+  const w = await getWarmup();
+  delete w.instances[name];
+  await saveWarmup(w);
+}
+export async function setWarmupDays(days: number) {
+  const w = await getWarmup();
+  w.days = Math.min(14, Math.max(0, Math.round(days)));
+  await saveWarmup(w);
+}
+
+/** Intervalo mínimo entre dois envios do MESMO número (ms). Zero nos testes. */
+export const sendPacing = { gapMs: env.NODE_ENV === 'test' ? 0 : 2000 };
+const nextFree = new Map<string, number>();
+/** Reserva a vez do número: envios seguidos do mesmo número saem com pelo menos 2 s de diferença. */
+async function waitTurn(name: string) {
+  if (!sendPacing.gapMs) return;
+  const now = Date.now();
+  const at = Math.max(now, nextFree.get(name) ?? 0);
+  nextFree.set(name, at + sendPacing.gapMs);
+  if (at > now) await sleep(at - now);
+}
+
 async function post(cfg: WhatsAppConfig, name: string, token: string, payload: Record<string, unknown>, kind: 'sendText' | 'sendWhatsAppAudio' = 'sendText') {
+  await waitTurn(name);
   try {
     const res = await fetchWithTimeout(`${await base(cfg)}/message/${kind}/${encodeURIComponent(name)}`, {
       method: 'POST',
@@ -337,13 +405,32 @@ const isExistsFalse = (r: { http: number; error: string }) => r.http === 400 && 
 
 export type SendResult = { ok: boolean; error?: string; hint?: string; instance?: string; /** frase usada (variação da 1ª mensagem) */ variant?: string };
 
+/**
+ * instance: sai deste número (continuação de conversa: pode estar aquecendo).
+ * warm: pode usar número em aquecimento (entrega do acesso para quem comprou, teste manual).
+ * Sem nenhum dos dois: só números fora do aquecimento.
+ */
+export type SendOpts = { instance?: string; warm?: boolean };
+async function usableInstances(cfg: WhatsAppConfig, opts: SendOpts) {
+  const warming = opts.instance || opts.warm ? new Set<string>() : await warmingInstances().catch(() => new Set<string>());
+  return cfg.instances
+    .filter((i) => i.active && i.name && tokenFor(cfg, i) && (!opts.instance || i.name === opts.instance) && !warming.has(i.name))
+    .map((i) => ({ ...i, token: tokenFor(cfg, i) }));
+}
+function noInstance(cfg: WhatsAppConfig, opts: SendOpts): SendResult {
+  const any = cfg.instances.some((i) => i.active && i.name && tokenFor(cfg, i) && (!opts.instance || i.name === opts.instance));
+  return any
+    ? { ok: false, error: 'Todos os números estão em aquecimento', hint: 'Números em aquecimento só enviam a entrega do acesso e respondem quem falou com eles. Veja em Áudios WhatsApp → Visão geral.' }
+    : { ok: false, error: 'Nenhuma instância ativa com token', hint: 'Adicione ao menos uma instância com nome e token e deixe-a ativa.' };
+}
+
 /** Envia texto com rodízio de instâncias e fallback; em falha, diz o motivo de cada instância. */
-export async function sendWhatsAppText(phoneRaw: string, message: string, cfgIn?: WhatsAppConfig, opts: { instance?: string } = {}): Promise<SendResult> {
+export async function sendWhatsAppText(phoneRaw: string, message: string, cfgIn?: WhatsAppConfig, opts: SendOpts = {}): Promise<SendResult> {
   const cfg = cfgIn ?? (await getWhatsAppConfig());
   if (!cfg.apiUrl) return { ok: false, error: 'URL da Evolution API não configurada', hint: 'Preencha a URL em Integrações → WhatsApp.' };
   // opts.instance: continuação de uma conversa (ex.: o código Pix logo depois do lembrete) sai do MESMO número
-  const instances = cfg.instances.filter((i) => i.active && i.name && tokenFor(cfg, i) && (!opts.instance || i.name === opts.instance)).map((i) => ({ ...i, token: tokenFor(cfg, i) }));
-  if (!instances.length) return { ok: false, error: 'Nenhuma instância ativa com token', hint: 'Adicione ao menos uma instância com nome e token e deixe-a ativa.' };
+  const instances = await usableInstances(cfg, opts);
+  if (!instances.length) return noInstance(cfg, opts);
   const text = sanitizeText(message);
   if (!text) return { ok: false, error: 'Mensagem vazia' };
   const phone = normalizePhoneBR(phoneRaw);
@@ -410,11 +497,11 @@ export async function sendWhatsAppText(phoneRaw: string, message: string, cfgIn?
  * Envia um áudio como mensagem de voz (aparece "gravando áudio…" antes). A Evolution baixa o arquivo pela URL.
  * opts.instance: continua a conversa pelo MESMO número da mensagem anterior.
  */
-export async function sendWhatsAppAudio(phoneRaw: string, audioUrl: string, cfgIn?: WhatsAppConfig, opts: { instance?: string } = {}): Promise<SendResult> {
+export async function sendWhatsAppAudio(phoneRaw: string, audioUrl: string, cfgIn?: WhatsAppConfig, opts: SendOpts = {}): Promise<SendResult> {
   const cfg = cfgIn ?? (await getWhatsAppConfig());
   if (!cfg.apiUrl) return { ok: false, error: 'URL da Evolution API não configurada' };
-  const instances = cfg.instances.filter((i) => i.active && i.name && tokenFor(cfg, i) && (!opts.instance || i.name === opts.instance)).map((i) => ({ ...i, token: tokenFor(cfg, i) }));
-  if (!instances.length) return { ok: false, error: 'Nenhuma instância ativa com token' };
+  const instances = await usableInstances(cfg, opts);
+  if (!instances.length) return noInstance(cfg, opts);
   const phone = normalizePhoneBR(phoneRaw);
   if (!phone) return { ok: false, error: `Telefone inválido: ${phoneRaw || '(vazio)'}` };
   await seedLastUsed();
@@ -839,7 +926,7 @@ export async function sendWhatsAppApproved(orderId: string, items: { name: strin
     if ((count ?? 0) > 0) return;
     await supabase.from('events').insert({ order_id: orderId, checkout_id: order.checkout_id, type: 'wa_approved', data: {} });
     const phone = normalizePhoneBR(order.customer.phone);
-    const r = await sendWhatsAppText(phone, buildApprovedMessage({ phone, name: order.customer.name ?? '', totalCents: order.total_cents, items, accessUrl: `${env.PUBLIC_URL}/p/${shortOrderCode(order.number)}`, members: await ensureMemberAccess(orderId).catch(() => null) }), cfg);
+    const r = await sendWhatsAppText(phone, buildApprovedMessage({ phone, name: order.customer.name ?? '', totalCents: order.total_cents, items, accessUrl: `${env.PUBLIC_URL}/p/${shortOrderCode(order.number)}`, members: await ensureMemberAccess(orderId).catch(() => null) }), cfg, { warm: true }); // entrega para quem acabou de comprar: pode usar número aquecendo
     await logWa(orderId, 'approved', r);
   } catch (e) {
     logger.error({ err: e, orderId }, 'WhatsApp aprovado falhou');

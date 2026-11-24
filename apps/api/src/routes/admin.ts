@@ -23,7 +23,7 @@ import { lastJobRunAt } from '../services/jobs.js';
 import { OFFER_NEW_FIELDS, OFFER_SELECT, OFFER_SELECT_BASE, OFFER_SELECT_VSL, missingOfferColumns, offerSchema, offerStats, selectOffers } from '../services/offers.js';
 import { importContacts, importSchema, contactsSummary, deleteContactList } from '../services/waContacts.js';
 import { backfillStatus, clearContactsPause, coldUsageToday, contactsPauseInfo, evolutionWebhookUrl, getWaAudioConfig, registerOptOutWebhook, saveWaAudioConfig, waAudioReport, waAudioSchema } from '../services/waAudio.js';
-import { buildApprovedMessage, buildRecoveryMessage, diagnoseWhatsApp, evolutionConnectStatus, evolutionCreateInstance, evolutionReconnect, fetchEvolutionInstances, getWhatsAppConfig, instancesStatus, normalizePhoneBR, phoneVariants, saveWhatsAppConfig, sendWhatsAppAudio, sendWhatsAppRecoveryNow, sendWhatsAppText, whatsappSchema } from '../services/whatsapp.js';
+import { buildApprovedMessage, buildRecoveryMessage, diagnoseWhatsApp, evolutionConnectStatus, evolutionCreateInstance, evolutionReconnect, fetchEvolutionInstances, getWhatsAppConfig, instancesStatus, normalizePhoneBR, phoneVariants, saveWhatsAppConfig, sendWhatsAppAudio, sendWhatsAppRecoveryNow, sendWhatsAppText, setWarmupDays, startWarmup, stopWarmup, getWarmup, warmingInstances, whatsappSchema } from '../services/whatsapp.js';
 import { allWebhooks, listWebhooks, mask, newWebhookId, saveWebhooks, WEBHOOK_EVENTS, type Webhook } from '../services/webhooks.js';
 import { getSettings, saveSettings } from '../services/settings.js';
 import { recordRefund } from '../services/ledger.js';
@@ -1370,6 +1370,7 @@ adminRouter.post('/whatsapp/instances', async (req, res) => {
   const r = await evolutionCreateInstance(cfg, b.name, b.number);
   if (!r.ok) return res.json(r);
   await saveWhatsAppConfig({ ...cfg, instances: [...cfg.instances, { name: b.name, token: r.token, active: true }] });
+  await startWarmup(b.name, 'número novo');
   res.json({ ok: true, name: b.name, qr: r.qr, pairingCode: r.pairingCode });
 });
 // reconectar uma instância que caiu (QR Code novo + código), sem criar outra
@@ -1378,12 +1379,27 @@ adminRouter.post('/whatsapp/instances/:name/reconnect', async (req, res) => {
   const number = z.object({ number: z.string().trim().max(30).optional().nullable() }).parse(req.body ?? {}).number ?? null;
   const cfg = await getWhatsAppConfig();
   if (!cfg.instances.some((i) => i.name === name)) throw new HttpError(404, 'Instância não cadastrada no checkout');
+  await startWarmup(name, 'reconectado'); // volta devagar: sem 1ª mensagem para quem não conhece o número por X dias
   res.set('Cache-Control', 'no-store').json(await evolutionReconnect(cfg, name, number));
 });
 adminRouter.get('/whatsapp/instances/:name/connect', async (req, res) => {
   const name = z.string().regex(/^[A-Za-z0-9_-]{2,40}$/).parse(req.params.name);
   const number = typeof req.query.number === 'string' ? req.query.number : null;
   res.set('Cache-Control', 'no-store').json(await evolutionConnectStatus(await getWhatsAppConfig(), name, number));
+});
+
+// aquecimento dos números: lista, iniciar/encerrar e quantos dias dura
+adminRouter.get('/whatsapp/warmup', async (_req, res) => res.json(await getWarmup()));
+adminRouter.post('/whatsapp/warmup', async (req, res) => {
+  const b = z.object({ instance: z.string().regex(/^[A-Za-z0-9_-]{2,40}$/), action: z.enum(['start', 'stop']) }).parse(req.body);
+  if (!(await getWhatsAppConfig()).instances.some((i) => i.name === b.instance)) throw new HttpError(404, 'Instância não cadastrada no checkout');
+  if (b.action === 'start') await startWarmup(b.instance, 'manual', { days: Math.max(1, (await getWarmup()).days || 3) });
+  else await stopWarmup(b.instance);
+  res.json(await getWarmup());
+});
+adminRouter.put('/whatsapp/warmup/days', async (req, res) => {
+  await setWarmupDays(z.object({ days: z.number().int().min(0).max(14) }).parse(req.body).days);
+  res.json(await getWarmup());
 });
 
 adminRouter.get('/whatsapp/diagnose', async (_req, res) => res.json(await diagnoseWhatsApp({ jobsEnabled: env.JOBS_ENABLED, lastJobRunAt })));
@@ -1402,7 +1418,7 @@ adminRouter.post('/whatsapp/test', async (req, res) => {
       : kind === 'approved'
         ? buildApprovedMessage({ phone: p, name: 'Cliente Teste', totalCents: 9700, items: [{ name: 'Produto de exemplo', url: `${env.PUBLIC_URL}`, kind: 'main' }] })
         : 'Teste de envio do checkout: a integração com o WhatsApp está funcionando. 🙂';
-  const r = await sendWhatsAppText(p, msg);
+  const r = await sendWhatsAppText(p, msg, undefined, { warm: true }); // teste manual
   await supabase.from('integration_logs').insert({ integration: 'whatsapp', event: `test_${kind}`, ok: r.ok, message: (r.ok ? `teste enviado (${r.instance})` : `${r.error ?? ''}${r.hint ? ` → ${r.hint}` : ''}`).slice(0, 500) });
   res.json({ ok: r.ok, message: r.ok ? `Mensagem de teste enviada pela instância ${r.instance}` : r.error, hint: r.hint });
 });
@@ -1545,7 +1561,7 @@ adminRouter.post('/whatsapp/audio/files/:id/test', async (req, res) => {
   if (!p) throw new HttpError(400, 'Telefone inválido (use DDD + número)');
   const { data } = await supabase.from('wa_audios').select('file_url').eq('id', id).maybeSingle();
   if (!data) throw new HttpError(404, 'Áudio não encontrado');
-  const r = await sendWhatsAppAudio(p, (data as any).file_url);
+  const r = await sendWhatsAppAudio(p, (data as any).file_url, undefined, { warm: true }); // teste manual
   res.json({ ok: r.ok, message: r.ok ? `Áudio de teste enviado pela instância ${r.instance}` : r.error, hint: r.hint });
 });
 adminRouter.delete('/whatsapp/audio/optouts/:phone', async (req, res) => {

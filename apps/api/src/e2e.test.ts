@@ -1449,6 +1449,10 @@ describe('marketplace multiusuário', () => {
       expect(r.status).toBe(200);
       expect(r.body).toMatchObject({ ok: true, connected: false, qr: 'data:image/png;base64,QRNOVO', pairingCode: 'WZYX1234' });
       expect(evoCalls).toEqual(['logout caiu', 'connect caiu 5511988887777']); // limpa a sessão travada e pede QR + código
+      // reconectou: o número volta aquecendo (sem 1ª mensagem para desconhecidos por 3 dias)
+      const wu = (await as('owner', 'GET', '/api/admin/whatsapp/warmup')).body;
+      expect(wu.instances.caiu).toMatchObject({ reason: 'reconectado' });
+      expect(new Date(wu.instances.caiu.until).getTime()).toBeGreaterThan(Date.now() + 2.9 * 86_400_000);
 
       // leu o QR: a consulta seguinte mostra conectado
       evoState.caiu = 'open';
@@ -2213,6 +2217,9 @@ describe('marketplace multiusuário', () => {
     await as('owner', 'PUT', '/api/admin/whatsapp/audio/config', cfg);
   }, 30_000);
   it('proteção dos números: pergunta primeiro (áudio e link só se responder), limite por número/dia, última chamada só p/ quem respondeu e pausa automática', async () => {
+    // números que caíram em testes anteriores entraram em aquecimento sozinhos: começa sem nenhum aquecendo
+    db.settings = db.settings.filter((x) => x.key !== 'wa_warmup');
+    (await import('./services/whatsapp.js')).resetWarmupCache();
     const wa = await import('./services/waAudio.js');
     const now = new Date().toISOString();
     const UPS = '0c000000-0000-4000-8000-0000000000a2';
@@ -2293,4 +2300,45 @@ describe('marketplace multiusuário', () => {
     expect(after.paused.paused_reason).toMatch(/pediram para sair/);
     await as('owner', 'PUT', '/api/admin/whatsapp/audio/config', cfg);
   }, 30_000);
+
+  it('aquecimento: número aquecendo não manda 1ª mensagem para desconhecido, mas entrega o acesso; 2 s entre envios do mesmo número', async () => {
+    const wsvc = await import('./services/whatsapp.js');
+    db.settings = db.settings.filter((x) => x.key !== 'wa_warmup');
+    wsvc.resetWarmupCache();
+    const cfg = await wsvc.getWhatsAppConfig();
+    const names = cfg.instances.filter((i) => i.active).map((i) => i.name);
+    expect(names.length).toBeGreaterThanOrEqual(2);
+    try {
+      // painel: aquecer um número, ver a lista e encerrar
+      expect((await as('b', 'POST', '/api/admin/whatsapp/warmup', { instance: names[0], action: 'start' })).status).toBe(403);
+      const w1 = await as('owner', 'POST', '/api/admin/whatsapp/warmup', { instance: names[0], action: 'start' });
+      expect(w1.body.instances[names[0]]).toMatchObject({ reason: 'manual' });
+      // envio automático comum: só pelos números liberados
+      for (const n of names.slice(1)) await wsvc.startWarmup(n, 'manual');
+      const blocked = await wsvc.sendWhatsAppText('11987001111', 'Oi, tudo bem?', cfg);
+      expect(blocked).toMatchObject({ ok: false, error: 'Todos os números estão em aquecimento' });
+      // entrega do acesso (warm) e continuação de conversa (instance) passam
+      expect((await wsvc.sendWhatsAppText('11987001111', 'Seu acesso chegou', cfg, { warm: true })).ok).toBe(true);
+      expect((await wsvc.sendWhatsAppText('11987001111', 'Segue o link', cfg, { instance: names[0] })).ok).toBe(true);
+      // libera um: a 1ª mensagem sai só por ele
+      await as('owner', 'POST', '/api/admin/whatsapp/warmup', { instance: names[1], action: 'stop' });
+      const ok = await wsvc.sendWhatsAppText('11987002222', 'Oi, tudo bem?', cfg);
+      expect(ok).toMatchObject({ ok: true, instance: names[1] });
+      // dias de aquecimento: 0 desliga (novos não entram)
+      expect((await as('owner', 'PUT', '/api/admin/whatsapp/warmup/days', { days: 0 })).body.days).toBe(0);
+      expect(await wsvc.startWarmup(names[1], 'reconectado')).toBeNull();
+      await as('owner', 'PUT', '/api/admin/whatsapp/warmup/days', { days: 3 });
+
+      // 2 s entre envios do mesmo número (aqui 300 ms para o teste ser rápido)
+      wsvc.sendPacing.gapMs = 300;
+      const t0 = Date.now();
+      await wsvc.sendWhatsAppText('11987003333', 'um', cfg, { instance: names[1] });
+      await wsvc.sendWhatsAppText('11987004444', 'dois', cfg, { instance: names[1] });
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(300);
+    } finally {
+      wsvc.sendPacing.gapMs = 0;
+      db.settings = db.settings.filter((x) => x.key !== 'wa_warmup');
+      wsvc.resetWarmupCache();
+    }
+  });
 });

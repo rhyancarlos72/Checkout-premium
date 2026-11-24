@@ -378,7 +378,56 @@ function Safety({ data, c, setC }: { data: Data; c: Config; setC: (c: Config) =>
           <p className="mt-1.5 text-[11px] text-zinc-500">Bateu o limite, as próximas ficam para amanhã. Recuperação e mensagens de entrega não contam.</p>
         </div>
       )}
+      <WarmupBox names={names} />
     </Section>
+  );
+}
+
+/** Aquecimento: número novo, que caiu ou foi reconectado não manda 1ª mensagem para desconhecidos por X dias. */
+type Warmup = { days: number; instances: Record<string, { until: string; reason: string }> };
+function WarmupBox({ names }: { names: string[] }) {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['wa-warmup'], queryFn: () => adminApi.get<Warmup>('/whatsapp/warmup') });
+  const [days, setDays] = useState<number | null>(null);
+  const done = (w: Warmup) => qc.setQueryData(['wa-warmup'], w);
+  const fail = (e: unknown) => toast.err(e instanceof ApiError ? e.message : 'Não foi possível salvar');
+  const act = useMutation({ mutationFn: (p: { instance: string; action: 'start' | 'stop' }) => adminApi.post<Warmup>('/whatsapp/warmup', p), onSuccess: done, onError: fail });
+  const saveDays = useMutation({ mutationFn: (d: number) => adminApi.put<Warmup>('/whatsapp/warmup/days', { days: d }), onSuccess: (w) => (done(w), setDays(null), toast.ok('Dias de aquecimento salvos')), onError: fail });
+  const w = q.data;
+  if (!w) return null;
+  const reasons: Record<string, string> = { reconectado: 'reconectado', caiu: 'caiu', 'número novo': 'número novo', manual: 'colocado por você' };
+  return (
+    <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3">
+      {toast.node}
+      <p className="text-xs font-semibold text-zinc-700">Aquecimento dos números</p>
+      <p className="mt-0.5 text-[11px] text-zinc-500">
+        Número novo, que caiu ou foi reconectado fica aquecendo: só envia a entrega do acesso para quem comprou e conversa com quem respondeu. Nada de 1ª mensagem (upsell, importados, lembretes) para quem não conhece o número.
+      </p>
+      <div className="mt-2 flex items-end gap-2">
+        <Field label="Dias de aquecimento" hint="0 = desligado">
+          <Input type="number" min={0} max={14} value={days ?? w.days} onChange={(e) => setDays(Math.min(14, Math.max(0, num(e.target.value))))} className="w-24" />
+        </Field>
+        {days != null && days !== w.days && <Button size="sm" loading={saveDays.isPending} onClick={() => saveDays.mutate(days)}>Salvar</Button>}
+      </div>
+      <ul className="mt-2 space-y-1.5">
+        {names.map((n) => {
+          const x = w.instances[n];
+          const on = !!x && new Date(x.until).getTime() > Date.now();
+          return (
+            <li key={n} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="min-w-0">
+                <span className="font-medium text-zinc-800">{n}</span>{' '}
+                {on ? <span className="text-amber-700">· aquecendo até {dateTime(x.until)} ({reasons[x.reason] ?? x.reason})</span> : <span className="text-emerald-700">· liberado</span>}
+              </span>
+              <Button size="sm" variant="ghost" loading={act.isPending && act.variables?.instance === n} onClick={() => act.mutate({ instance: n, action: on ? 'stop' : 'start' })}>
+                {on ? 'Encerrar aquecimento' : 'Aquecer'}
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 

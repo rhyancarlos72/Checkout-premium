@@ -19,6 +19,7 @@ import {
   sendWhatsAppAudio,
   sendWhatsAppText,
   tokenFor,
+  warmingInstances,
   type SendResult,
   type WhatsAppConfig,
 } from './whatsapp.js';
@@ -489,7 +490,10 @@ async function sendOpener(
 ): Promise<SendResult & { capped?: boolean }> {
   await seedVariants();
   const tpls = templates.length ? templates : ['Oi {nome}, tudo bem? Posso falar com você um segundo?'];
-  let names = wa.instances.filter((i) => i.active && i.name).map((i) => i.name);
+  // número aquecendo (novo, caiu ou reconectou) não manda 1ª mensagem para quem não conhece
+  const warming = await warmingInstances().catch(() => new Set<string>());
+  let names = wa.instances.filter((i) => i.active && i.name && !warming.has(i.name)).map((i) => i.name);
+  if (!names.length && warming.size) return cap ? { ok: false, capped: true, error: 'todos os números estão em aquecimento' } : { ok: false, error: 'Todos os números estão em aquecimento' };
   if (cap) {
     const used = await coldUsageToday();
     names = names.filter((n) => (used.get(n) ?? 0) < cap.safety.dailyCapPerNumber).sort((a, b) => (used.get(a) ?? 0) - (used.get(b) ?? 0));
@@ -640,7 +644,14 @@ async function upsellStep(row: Row, cfg: WaAudioConfig, wa: WhatsAppConfig): Pro
     const openers = (second ? cfg.upsell2.openers : contact ? cfg.contacts.openers : cfg.upsell.openers) ?? [];
     const r = await sendOpener(row.phone, openers, { nome, produto, produto_comprado: contact?.last_product ?? '' }, wa, cfg);
     // todos os números já iniciaram o máximo de conversas hoje: fica para amanhã (não força o número)
-    if (r.capped) return { status: 'pending', step: 0, run_at: nextWindowStart(cfg, Date.now() + 60_000) };
+    if (r.capped) {
+      // todos aquecendo: tenta de novo em 1 h; passou de 1 dia esperando, desiste (o upsell perde o sentido)
+      if (/aquecimento/.test(r.error ?? '')) {
+        if (Date.now() - new Date((row as any).created_at ?? Date.now()).getTime() > 24 * 3600_000) return { status: 'skipped', error: 'números em aquecimento' };
+        return { status: 'pending', step: 0, run_at: nextWindowStart(cfg, Date.now() + 3600_000) };
+      }
+      return { status: 'pending', step: 0, run_at: nextWindowStart(cfg, Date.now() + 60_000) };
+    }
     await logWa(row.order_id, `${tag}_texto`, r);
     if (!r.ok) return { status: 'failed', error: r.error ?? 'falhou' };
     // pergunta primeiro: o áudio e o link só vão se a pessoa responder (até X horas); sem resposta, para
