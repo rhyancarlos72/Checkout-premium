@@ -867,6 +867,13 @@ describe('marketplace multiusuário', () => {
     // outro produto com o mesmo endereço: recusado
     expect((await as('owner', 'PUT', `/api/admin/store/products/${P2}`, { store_slug: p1.store_slug })).status).toBe(400);
 
+    // checkout com o preço em branco usa o preço do produto (como no checkout)
+    const ck1 = db.checkouts.find((c) => c.slug === '8931442')!;
+    const savedPrice = ck1.price_cents;
+    ck1.price_cents = null;
+    clearStoreCache();
+    expect((await api('GET', '/api/public/store')).body.products[0].price_cents).toBe(db.products.find((x) => x.id === P1)!.price_cents);
+    ck1.price_cents = savedPrice;
     clearStoreCache();
     const home = (await api('GET', '/api/public/store')).body;
     expect(home.categories).toEqual([{ slug: 'volta-as-aulas', name: 'Volta às Aulas', emoji: '🎒', count: 1 }]);

@@ -68,7 +68,8 @@ async function catalog(): Promise<Catalog> {
       name: p.name,
       short: p.short_description ?? (p.description ? String(p.description).slice(0, 180) : null),
       image: p.image_url ?? null,
-      price_cents: checkoutOf.get(p.id).price_cents,
+      // mesmo preço do checkout: o do checkout, ou (em branco) o do produto
+      price_cents: checkoutOf.get(p.id).price_cents ?? p.price_cents,
       category: (catById.get(p.category_id) as any)?.slug ?? null,
       featured: Boolean(p.store_featured),
       code: productCode(p.number),
