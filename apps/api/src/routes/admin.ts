@@ -63,7 +63,7 @@ adminRouter.use((req, _res, next) => {
 adminRouter.use('/members', adminMembersRouter);
 
 const uuid = z.string().uuid();
-const urlOrEmpty = z.string().url().or(z.literal('')).nullable().optional().transform((v) => v || null);
+const urlOrEmpty = z.string().url().refine((u) => /^https?:\/\//i.test(u), 'Use um endereço que comece com https://').or(z.literal('')).nullable().optional().transform((v) => v || null);
 
 adminRouter.get('/me', async (req, res) => {
   const { globalProvider } = await import('../services/gateways.js');
@@ -212,7 +212,8 @@ const productSchema = z.object({
   price_cents: z.number().int().min(1),
   image_url: urlOrEmpty,
   delivery_type: z.enum(['link', 'file', 'none', 'members']).default('link'), // padrão: link (Drive)
-  delivery_url: z.string().max(1000).nullable().optional(),
+  // link: só http(s) (nunca javascript:); arquivo: caminho no armazenamento (sem ":")
+  delivery_url: z.string().trim().max(1000).refine((u) => /^https?:\/\//i.test(u) || !u.includes(':'), 'Link inválido: use um endereço https://').nullable().optional(),
   delivery_note: z.string().max(1000).nullable().optional(),
   active: z.boolean().default(true),
   // assinatura mensal por Pix Automático quando o produto é oferecido como order bump (só a Prime)

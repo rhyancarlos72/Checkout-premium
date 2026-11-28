@@ -12,6 +12,9 @@ import { isOwnerOrg, ownerOrgId, runAsOrg } from '../lib/tenant.js';
 import { unsubscribe, unsubscribeSig } from '../services/email.js';
 import { buyOffer, loadOffer, offerDiscount, offerPrefill, publicOffer } from '../services/offers.js';
 
+/** Cupom da última chamada (ULTIMA-…): vale só pelo link do WhatsApp, nunca digitado no checkout. */
+const linkOnlyCoupon = (code?: string | null) => /^ULTIMA-/i.test(code ?? '');
+
 export const publicRouter = Router();
 
 // Limites antiabuso por COMPRADOR, não só por IP: no Brasil muitas operadoras de celular colocam
@@ -125,7 +128,7 @@ publicRouter.post('/checkouts/:slug/quote', quoteLimiter, async (req, res) => {
   const body = z
     .object({ bump_ids: z.array(z.string().uuid()).max(10).default([]), coupon_code: z.string().trim().toUpperCase().max(40).optional().nullable() })
     .parse(req.body);
-  const q = await quote(String(req.params.slug), body.bump_ids, body.coupon_code);
+  const q = await quote(String(req.params.slug), body.bump_ids, linkOnlyCoupon(body.coupon_code) ? null : body.coupon_code);
   res.json({
     subtotal_cents: q.subtotalCents,
     discount_cents: q.discountCents,
@@ -137,6 +140,7 @@ publicRouter.post('/checkouts/:slug/quote', quoteLimiter, async (req, res) => {
 
 publicRouter.post('/orders', orderIpLimiter, orderLimiter, async (req, res) => {
   const input = createOrderSchema.parse(req.body);
+  if (linkOnlyCoupon(input.coupon_code)) throw new HttpError(400, 'Cupom inválido');
   const ip = clientIp(req as any);
   // cidade/estado: cabeçalhos da CDN quando houver; senão, pela base de IP do próprio servidor
   const result = await createOrder(input, { ip, userAgent: req.get('user-agent') ?? null, geo: { ...geoTrackingFromIp(ip), ...geoFromHeaders(req.headers as any) } });

@@ -189,6 +189,18 @@ export async function quote(slug: string, bumpIds: string[], couponCode?: string
   return { checkout, lines, coupon, couponError, ...computeTotals(lines, discount) };
 }
 
+/** Usos do cupom = pagos + Pix ainda válidos (das últimas 24 h). Bateu o limite: recusa. */
+async function assertCouponAvailable(coupon: CouponRow) {
+  const { count } = await supabase
+    .from('orders')
+    .select('id', { count: 'exact', head: true })
+    .eq('coupon_id', coupon.id)
+    .eq('status', 'pending')
+    .gt('expires_at', new Date().toISOString())
+    .gte('created_at', new Date(Date.now() - 24 * 3600_000).toISOString());
+  if ((coupon.used_count ?? 0) + (count ?? 0) >= (coupon.max_uses ?? Infinity)) throw new HttpError(400, 'Cupom esgotado');
+}
+
 async function upsertCustomer(c: CreateOrderInput['customer']) {
   const row = { email: c.email, name: c.name, phone: onlyDigits(c.phone) || null, document: onlyDigits(c.document) || null };
   return must(await supabase.from('customers').upsert(row, { onConflict: 'email' }).select('id').single()) as { id: string };
@@ -237,6 +249,8 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
   // e um Pix ainda válido recebe de volta esse Pix. Valor diferente = cobrança nova (a anterior continua).
   const reuse = method === 'pix' ? await findReusablePix(checkout.id, customer.id, q) : null;
   if (reuse) return reuse;
+  // cupom com limite de usos: conta também os Pix ainda abertos (sem isso, 100 Pix gerados juntos passariam no limite)
+  if (q.coupon && q.coupon.max_uses != null) await assertCouponAvailable(q.coupon);
 
   // geo vem só do servidor (cabeçalhos da CDN), nunca do navegador
   const tracking: Record<string, string> = { ...sanitizeTracking(input.tracking), ...(meta.geo ?? {}) };

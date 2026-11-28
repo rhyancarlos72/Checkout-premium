@@ -25,7 +25,7 @@ export const settingsSchema = z.object({
   brand: z
     .object({
       name: z.string().trim().max(40).default('Checkout Premium'),
-      logoUrl: z.string().url().max(500).or(z.literal('')).default(''),
+      logoUrl: z.string().url().max(500).refine((u) => /^https?:\/\//i.test(u), 'Use um endereço que comece com https://').or(z.literal('')).default(''),
       logoBg: z.boolean().default(false),
     })
     .default({ name: 'Checkout Premium', logoUrl: '', logoBg: false }),

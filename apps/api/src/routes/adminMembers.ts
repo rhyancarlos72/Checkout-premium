@@ -12,7 +12,7 @@ export const adminMembersRouter = Router();
 const uuid = z.string().uuid();
 /** caminho de PDF guardado pelo painel: [org/]members/AAAA-MM/uuid.pdf */
 const PDF_PATH = /^(?:[0-9a-f-]{36}\/)?members\/\d{4}-\d{2}\/[0-9a-f-]{36}\.pdf$/;
-const urlOrNull = z.string().trim().url().max(1000).or(z.literal('')).nullable().optional().transform((v) => v || null);
+const urlOrNull = z.string().trim().url().max(1000).refine((u) => /^https?:\/\//i.test(u), 'Use um endereço que comece com https://').or(z.literal('')).nullable().optional().transform((v) => v || null);
 
 adminMembersRouter.get('/products', async (_req, res) => {
   const [{ data: products }, { data: modules }, { data: lessons }] = await Promise.all([
@@ -172,7 +172,7 @@ const lessonSchema = z.object({
       z
         .object({
           name: z.string().trim().min(1).max(120),
-          url: z.string().trim().url().max(1000).or(z.literal('')).nullable().optional().transform((v) => v || null),
+          url: z.string().trim().url().max(1000).refine((u) => /^https?:\/\//i.test(u), 'Use um endereço que comece com https://').or(z.literal('')).nullable().optional().transform((v) => v || null),
           file: z.string().regex(PDF_PATH, 'Arquivo inválido').nullable().optional().transform((v) => v || null),
         })
         .refine((a) => a.url || a.file, 'Informe o link ou envie o PDF'),

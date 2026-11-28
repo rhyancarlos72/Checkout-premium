@@ -815,6 +815,30 @@ describe('marketplace multiusuário', () => {
     }
   });
 
+  it('segurança: cupom com limite não passa de N mesmo com Pix gerados juntos; cupom do link não vale digitado; links só https', async () => {
+    const CID = '00000000-0000-4000-8000-0000000000c7';
+    db.coupons.push({ id: CID, code: 'UMAVEZ', type: 'percent', value: 50, max_uses: 1, used_count: 0, min_cents: 0, active: true, org_id: OWNER_ORG, created_at: new Date().toISOString() });
+    db.coupons.push({ id: '00000000-0000-4000-8000-0000000000c8', code: 'ULTIMA-ABCDEFGHJK', type: 'fixed', value: 400, used_count: 0, min_cents: 0, active: true, org_id: OWNER_ORG, created_at: new Date().toISOString() });
+    try {
+      const buy = (email: string, coupon: string) => api('POST', '/api/public/orders', { checkout_slug: '8931442', customer: { name: 'Teste Cupom', email, phone: '11955550000' }, bump_ids: [], coupon_code: coupon, tracking: {} });
+      const a = await buy('cupom1@x.com', 'UMAVEZ');
+      expect(a.status).toBe(201);
+      // 2ª pessoa com o Pix da 1ª ainda aberto: esgotado (antes passava até alguém pagar)
+      const b = await buy('cupom2@x.com', 'UMAVEZ');
+      expect(b.status).toBe(400);
+      expect(b.body.error).toBe('Cupom esgotado');
+      // cupom da última chamada: só pelo link, nunca digitado
+      expect((await buy('cupom3@x.com', 'ULTIMA-ABCDEFGHJK')).status).toBe(400);
+      expect((await api('POST', '/api/public/checkouts/8931442/quote', { coupon_code: 'ULTIMA-ABCDEFGHJK' })).body.coupon).toBeNull();
+      // links com javascript: são recusados (produto e área de membros)
+      const bad = await as('owner', 'POST', '/api/admin/products', { name: 'Ruim', price_cents: 990, delivery_type: 'link', delivery_url: 'javascript:alert(1)', active: true });
+      expect(bad.status).toBe(400);
+      expect((await as('owner', 'POST', '/api/admin/products', { name: 'Ruim2', price_cents: 990, image_url: 'javascript:alert(1)', active: true })).status).toBe(400);
+    } finally {
+      db.coupons = db.coupons.filter((c) => !['UMAVEZ', 'ULTIMA-ABCDEFGHJK'].includes(c.code));
+    }
+  });
+
   it('produtor cria o próprio produto e não enxerga nada da Prime', async () => {
     const created = await as('b', 'POST', '/api/admin/products', { name: 'Curso do B', price_cents: 990, delivery_type: 'link', delivery_url: 'https://drive.google.com/b', active: true });
     expect(created.status).toBe(201);

@@ -160,7 +160,7 @@ const offerSchema = z.object({
   product_id: z.string().uuid(),
   title: z.string().trim().max(80).nullable().optional().transform((v) => v || null),
   description: z.string().trim().max(300).nullable().optional().transform((v) => v || null),
-  cover_url: z.string().trim().url().max(1000).or(z.literal('')).nullable().optional().transform((v) => v || null),
+  cover_url: z.string().trim().url().max(1000).refine((u) => /^https?:\/\//i.test(u), 'Use um endereço que comece com https://').or(z.literal('')).nullable().optional().transform((v) => v || null),
   badge: z.string().trim().max(20).nullable().optional().transform((v) => v || null),
   // áreas de membros (produtos) onde a oferta aparece: só para quem tem acesso a uma delas
   areas: z.array(z.string().uuid()).max(50).optional().default([]),
