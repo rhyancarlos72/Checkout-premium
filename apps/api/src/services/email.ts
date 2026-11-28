@@ -518,3 +518,80 @@ export function buildClubOfferEmail(p: ClubOfferEmail, storeName: string) {
     : `${firstRaw ? `${firstRaw}, ` : ''}${p.percent ? `${p.percent}% off no ${p.clubName}` : `conheça o ${p.clubName}`}`;
   return { subject, html };
 }
+
+/**
+ * E-mail para quem comprou no checkout antigo (contatos importados):
+ * 1º o produto que a pessoa comprou, na versão atualizada (para ela lembrar de onde nos conhece e comprar de novo);
+ * 2º o Clube como opção "leve tudo", com o que tem dentro e o desconto do 1º mês. Sem o produto na loja: só o Clube.
+ */
+export type ReturningEmail = {
+  to: string;
+  name: string;
+  boughtName: string;
+  product: { name: string; image: string | null; url: string; priceCents: number; bullets: string[] } | null;
+  club: { name: string; image: string | null; url: string; firstCents: number; monthlyCents: number; percent: number; items: string[]; modules: number };
+};
+export function buildReturningEmail(p: ReturningEmail, storeName: string) {
+  const firstRaw = (p.name.trim().split(/\s+/)[0] ?? '').replace(/^./, (c) => c.toUpperCase());
+  const hi = firstRaw ? `${escapeHtml(firstRaw)}, ` : '';
+  const unsub = unsubscribeUrl(p.to);
+  const c = p.club;
+  const check = (t: string) => `<tr><td width="22" valign="top" style="padding:3px 0;color:#16a34a;font-weight:700">✓</td><td style="padding:3px 0;font-size:14px;line-height:1.5;color:#374151">${t}</td></tr>`;
+  const cta = (href: string, label: string, bg: string, fg = '#ffffff') =>
+    `<a href="${escapeHtml(href)}" style="display:block;background:${bg};color:${fg};text-align:center;text-decoration:none;font-weight:800;padding:16px 20px;border-radius:12px;font-size:17px">${escapeHtml(label)}</a>`;
+  const productBlock = p.product
+    ? `
+  <tr><td style="padding:0 24px">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:2px solid #16a34a;border-radius:16px;overflow:hidden">
+      ${p.product.image ? `<tr><td style="background:#f8fafc"><img src="${escapeHtml(p.product.image)}" width="492" alt="${escapeHtml(p.product.name)}" style="display:block;width:100%;height:auto;max-height:420px;object-fit:contain"></td></tr>` : ''}
+      <tr><td style="padding:18px 20px 6px">
+        <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#dcfce7;color:#166534;font-size:12px;font-weight:700">✨ VERSÃO ATUALIZADA</span>
+        <p style="margin:10px 0 4px;font-size:20px;font-weight:800;line-height:1.3;color:#111827">${escapeHtml(p.product.name)}</p>
+        <table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0">${p.product.bullets.map((b) => check(escapeHtml(b))).join('')}</table>
+        <p style="margin:6px 0 0;font-size:26px;font-weight:800;color:#111827">${formatBRL(p.product.priceCents)} <span style="font-size:13px;font-weight:500;color:#6b7280">pagamento único no Pix</span></p>
+      </td></tr>
+      <tr><td style="padding:12px 20px 20px">${cta(p.product.url, 'Quero a versão atualizada', '#16a34a')}</td></tr>
+    </table>
+  </td></tr>
+  <tr><td align="center" style="padding:22px 24px 10px"><p style="margin:0;font-size:13px;font-weight:700;letter-spacing:.12em;color:#9ca3af">OU LEVE TUDO DE UMA VEZ</p></td></tr>`
+    : '';
+  const clubBlock = `
+  <tr><td style="padding:0 24px">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fff7ed;border:2px solid #fb923c;border-radius:16px">
+      <tr><td style="padding:20px">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+          ${c.image ? `<td width="88" valign="top"><img src="${escapeHtml(c.image)}" width="76" height="76" alt="" style="display:block;width:76px;height:76px;border-radius:12px;object-fit:cover"></td>` : ''}
+          <td valign="top">
+            ${c.percent ? `<span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#ea580c;color:#fff;font-size:12px;font-weight:800">${c.percent}% OFF NO 1º MÊS</span>` : ''}
+            <p style="margin:8px 0 0;font-size:19px;font-weight:800;line-height:1.3;color:#111827">${escapeHtml(c.name)}</p>
+            <p style="margin:2px 0 0;font-size:13px;color:#9a3412">${c.modules ? `${c.modules} materiais · ` : ''}novidades toda semana</p>
+          </td>
+        </tr></table>
+        <p style="margin:14px 0 6px;font-size:14px;font-weight:700;color:#111827">O que tem dentro:</p>
+        <table role="presentation" cellpadding="0" cellspacing="0">${c.items.map((t) => check(escapeHtml(t))).join('')}${check('Acesso no celular e no computador, na hora')}${check('Cancele quando quiser, sem multa')}</table>
+        <p style="margin:12px 0 0;font-size:15px;color:#6b7280">${c.percent ? `<span style="text-decoration:line-through">${formatBRL(c.monthlyCents)}</span> ` : ''}<b style="font-size:26px;color:#ea580c">${formatBRL(c.firstCents)}</b> <span style="font-size:13px">no 1º mês · depois ${formatBRL(c.monthlyCents)}/mês</span></p>
+        <div style="margin-top:14px">${cta(c.url, 'Quero entrar no Clube', '#ea580c')}</div>
+        ${c.percent ? `<p style="margin:10px 0 0;text-align:center;font-size:12px;color:#9a3412">Desconto válido por 7 dias, só por este e-mail.</p>` : ''}
+      </td></tr>
+    </table>
+  </td></tr>`;
+  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${escapeHtml(p.boughtName)}</title></head>
+<body style="margin:0;padding:0;background:#f4f5f7;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1f2937">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">${escapeHtml(p.product ? `Seu ${p.boughtName} ganhou uma versão nova. E o ${c.name} está com ${c.percent}% off.` : `O ${c.name} está com ${c.percent}% off no 1º mês.`)}${'&nbsp;&zwnj;'.repeat(40)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7"><tr><td align="center" style="padding:24px 10px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:540px;background:#ffffff;border-radius:18px;overflow:hidden;border:1px solid #e5e7eb">
+  <tr><td style="background:#16a34a;background-image:linear-gradient(135deg,#16a34a,#0d9488);padding:26px 24px">
+    <p style="margin:0 0 6px;font-size:13px;font-weight:600;color:#dcfce7">${escapeHtml(storeName)}</p>
+    <h1 style="margin:0;font-size:25px;line-height:1.25;font-weight:800;color:#ffffff">${p.product ? `${hi}seu ${escapeHtml(p.boughtName)} ganhou uma versão nova 🎉` : `${hi}lembra da gente? Temos uma novidade 🎉`}</h1>
+  </td></tr>
+  <tr><td style="padding:20px 24px 18px">
+    <p style="margin:0;font-size:15px;line-height:1.6;color:#374151">Um tempo atrás você levou o <b>${escapeHtml(p.boughtName)}</b> com a gente. ${p.product ? 'Atualizamos o material e liberamos para você baixar a versão nova:' : `Agora juntamos tudo em um só lugar, com novidades toda semana:`}</p>
+  </td></tr>
+  ${productBlock}
+  ${clubBlock}
+  <tr><td style="padding:22px 24px 26px"><p style="margin:0;text-align:center;font-size:13px;line-height:1.6;color:#6b7280">🔒 Pagamento seguro pelo Pix · o acesso chega na hora no seu e-mail</p></td></tr>
+  <tr><td style="padding:16px 24px;background:#f9fafb;color:#6b7280;font-size:12px;line-height:1.5">Você recebeu este e-mail porque já comprou um material nosso. <a href="${escapeHtml(unsub)}" style="color:#6b7280">Não quero mais receber ofertas</a>.</td></tr>
+</table></td></tr></table></body></html>`;
+  const subject = p.product ? `${firstRaw ? `${firstRaw}, ` : ''}seu ${p.boughtName} ganhou uma versão nova` : `${firstRaw ? `${firstRaw}, ` : ''}lembra da gente? ${c.percent}% off no ${c.name}`;
+  return { subject, html };
+}
