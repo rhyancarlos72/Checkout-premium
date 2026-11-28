@@ -31,7 +31,8 @@ export async function optimizeImage(file: File, maxW: number, maxH: number, qual
 /** Tamanhos máximos por uso (px), já com folga para telas retina. */
 export const IMAGE_SIZES = {
   banner: [1600, 1600],
-  thumb: [480, 480], // produto, order bump, upsell (aparecem com até ~100 px)
+  thumb: [480, 480], // order bump, upsell (aparecem com até ~100 px)
+  product: [1600, 1600], // foto do produto: grande na loja (o checkout usa miniatura gerada pelo servidor)
   logo: [600, 200],
   avatar: [160, 160],
   poster: [600, 900], // capa vertical dos módulos da área de membros

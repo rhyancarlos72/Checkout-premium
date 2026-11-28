@@ -16,7 +16,8 @@ export function ImageUpload({ value, onChange, label, bucket = 'media', accept =
     setErr(null);
     setBusy(true);
     // imagens do checkout: redimensiona e converte para WebP antes de enviar (carregamento muito mais rápido)
-    const opt = bucket === 'media' && kind ? await optimizeImage(original, IMAGE_SIZES[kind][0], IMAGE_SIZES[kind][1]) : { file: original };
+    // foto do produto e banner: qualidade alta (aparecem grandes); o resto: mais leve
+    const opt = bucket === 'media' && kind ? await optimizeImage(original, IMAGE_SIZES[kind][0], IMAGE_SIZES[kind][1], kind === 'product' || kind === 'banner' ? 0.9 : 0.82) : { file: original };
     const file = opt.file;
     if (file.size > 5 * 1024 * 1024 && bucket === 'media') {
       setBusy(false);

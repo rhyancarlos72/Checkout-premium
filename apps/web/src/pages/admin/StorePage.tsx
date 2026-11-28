@@ -114,7 +114,7 @@ function ProductsTab() {
             {list.map((p) => (
               <li key={p.id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
                 <div className="flex min-w-0 flex-1 items-center gap-3">
-                  {p.image_url ? <img src={p.image_url} alt="" className="h-12 w-12 shrink-0 rounded-lg object-cover ring-1 ring-zinc-200" /> : <div className="h-12 w-12 shrink-0 rounded-lg bg-zinc-100" />}
+                  {p.image_url ? <RowImage url={p.image_url} /> : <div className="h-12 w-12 shrink-0 rounded-lg bg-zinc-100" />}
                   <div className="min-w-0">
                     <p className="truncate font-semibold">{p.name}</p>
                     <p className="truncate text-xs text-zinc-500">
@@ -156,6 +156,17 @@ function ProductsTab() {
   );
 }
 
+/** Miniatura da linha + aviso quando a foto é pequena (fica borrada na página do produto). */
+function RowImage({ url }: { url: string }) {
+  const [small, setSmall] = useState(false);
+  return (
+    <div className="relative shrink-0">
+      <img src={url} alt="" onLoad={(e) => setSmall(e.currentTarget.naturalWidth < 900)} className="h-12 w-12 rounded-lg object-cover ring-1 ring-zinc-200" />
+      {small && <span title="Foto pequena: envie de novo em alta resolução (Editar → Foto principal)" className="absolute -bottom-1 -right-1 rounded-full bg-amber-500 px-1 text-[9px] font-bold text-white">baixa</span>}
+    </div>
+  );
+}
+
 function EditProduct({ product: p, onClose, onSaved }: { product: StoreProduct; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
   const [f, setF] = useState({
@@ -163,9 +174,13 @@ function EditProduct({ product: p, onClose, onSaved }: { product: StoreProduct; 
     short_description: p.short_description ?? '',
     long_description: p.long_description ?? p.description ?? '',
     gallery: p.gallery ?? [],
+    image_url: p.image_url ?? '',
   });
   const save = useMutation({
-    mutationFn: () => adminApi.put(`/store/products/${p.id}`, { ...f, store_slug: f.store_slug.trim() || null }),
+    mutationFn: () => {
+      const { image_url, ...rest } = f;
+      return adminApi.put(`/store/products/${p.id}`, { ...rest, store_slug: f.store_slug.trim() || null, ...(image_url ? { image_url } : {}) });
+    },
     onSuccess: onSaved,
     onError: (e) => toast.err(errMsg(e)),
   });
@@ -185,6 +200,10 @@ function EditProduct({ product: p, onClose, onSaved }: { product: StoreProduct; 
         <Field label="Descrição completa (página do produto)" hint="Pode usar quebras de linha.">
           <Textarea rows={8} maxLength={8000} value={f.long_description} onChange={(e) => setF({ ...f, long_description: e.target.value })} />
         </Field>
+        <div className="max-w-sm">
+          <ImageUpload kind="product" label="Foto principal (quadrada, mínimo 1200×1200 px)" value={f.image_url || null} onChange={(url) => setF((cur) => ({ ...cur, image_url: url.split('#')[0] }))} />
+          <p className="mt-1 text-xs text-zinc-500">É a mesma foto do checkout. Envie em alta resolução para não ficar borrada na página do produto.</p>
+        </div>
         <div>
           <p className="mb-2 text-sm font-medium">Fotos extras <span className="font-normal text-zinc-500">(a 1ª foto é a imagem do produto)</span></p>
           <div className="flex flex-wrap gap-2">
@@ -197,7 +216,7 @@ function EditProduct({ product: p, onClose, onSaved }: { product: StoreProduct; 
           </div>
           {f.gallery.length < 8 && (
             <div className="mt-2 max-w-sm">
-              <ImageUpload kind="poster" label="Adicionar foto" value={null} onChange={(url) => url && setF((cur) => ({ ...cur, gallery: [...cur.gallery, url.split('#')[0]] }))} />
+              <ImageUpload kind="product" label="Adicionar foto" value={null} onChange={(url) => url && setF((cur) => ({ ...cur, gallery: [...cur.gallery, url.split('#')[0]] }))} />
             </div>
           )}
         </div>

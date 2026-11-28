@@ -6,6 +6,7 @@ import { cn } from '@/components/ui';
 import { ApiError, publicApi } from '@/lib/api';
 import { BrandMark, useBrand } from '@/lib/brand';
 import { brl, digits, maskPhone, nationalPhone } from '@/lib/format';
+import { thumbProps } from '@/lib/img';
 import { collectTracking, initMetaPixel, pixel, setPixelUser, visitorExternalId } from '@/lib/tracking';
 
 /**
@@ -187,7 +188,7 @@ function StoreHome() {
             {list.map((p) => (
               <li key={p.slug} className="grid grid-cols-[96px_minmax(0,1fr)] gap-4 py-6 sm:grid-cols-[180px_minmax(0,1fr)_200px] sm:gap-7">
                 <Link to={`/loja/p/${p.slug}`} className="block overflow-hidden rounded-xl bg-zinc-100 ring-1 ring-zinc-200">
-                  {p.image ? <img src={p.image} alt="" loading="lazy" className="aspect-square h-full w-full object-cover transition duration-300 hover:scale-105" /> : <div className="aspect-square" />}
+                  {p.image ? <img {...thumbProps(p.image, 180)} alt="" loading="lazy" decoding="async" className="aspect-square h-full w-full object-cover transition duration-300 hover:scale-105" /> : <div className="aspect-square" />}
                 </Link>
                 <div className="min-w-0">
                   {p.featured && <span className="mb-1 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800"><Zap className="h-3 w-3" /> Destaque</span>}
@@ -223,7 +224,7 @@ function ProductGrid({ items, onBuy, className }: { items: Card[]; onBuy: (slug:
       {items.map((p) => (
         <li key={p.slug} className="flex min-w-0 flex-col">
           <Link to={`/loja/p/${p.slug}`} className="block overflow-hidden rounded-2xl bg-zinc-100 ring-1 ring-zinc-200">
-            {p.image ? <img src={p.image} alt="" loading="lazy" className="aspect-square w-full object-cover transition duration-300 hover:scale-105" /> : <div className="aspect-square" />}
+            {p.image ? <img {...thumbProps(p.image, 300)} alt="" loading="lazy" decoding="async" className="aspect-square w-full object-cover transition duration-300 hover:scale-105" /> : <div className="aspect-square" />}
           </Link>
           <Link to={`/loja/p/${p.slug}`} className="mt-2.5 line-clamp-2 text-[15px] font-semibold leading-snug hover:underline">{p.name}</Link>
           <div className="mt-auto flex items-center justify-between gap-2 pt-2">
@@ -298,14 +299,14 @@ function ProductPage() {
         <Link to={p.category ? `/loja?nicho=${p.category.slug}` : '/loja'} className="inline-flex items-center gap-1 text-sm font-medium text-zinc-500 hover:text-zinc-900"><ArrowLeft className="h-4 w-4" /> {p.category ? p.category.name : 'Todos os materiais'}</Link>
         <div className="mt-4 grid gap-8 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] lg:gap-12">
           <div className="min-w-0">
-            <div className="overflow-hidden rounded-3xl bg-zinc-100 ring-1 ring-zinc-200">
-              {p.images[img] ? <img src={p.images[img]} alt={p.name} className="aspect-square w-full object-contain" fetchPriority="high" /> : <div className="aspect-square" />}
+            <div className="flex aspect-square items-center justify-center overflow-hidden rounded-3xl bg-zinc-50 ring-1 ring-zinc-200">
+              {p.images[img] ? <SharpImage key={p.images[img]} src={p.images[img]} alt={p.name} /> : null}
             </div>
             {p.images.length > 1 && (
               <div className="mt-3 flex gap-2 overflow-x-auto">
                 {p.images.map((u, i) => (
                   <button key={u} type="button" onClick={() => setImg(i)} aria-label={`Foto ${i + 1}`} className={cn('h-16 w-16 shrink-0 overflow-hidden rounded-xl ring-2 transition', i === img ? 'ring-zinc-900' : 'ring-transparent opacity-70 hover:opacity-100')}>
-                    <img src={u} alt="" className="h-full w-full object-cover" />
+                    <img {...thumbProps(u, 64)} alt="" className="h-full w-full object-cover" />
                   </button>
                 ))}
               </div>
@@ -352,6 +353,26 @@ function ProductPage() {
       <StoreFooter />
       {buying && (buying === p.slug ? <BuySheet product={p} onClose={() => setBuying(null)} /> : <BuyFromSlug slug={buying} onClose={() => setBuying(null)} />)}
     </>
+  );
+}
+
+/**
+ * Foto principal na resolução original e NUNCA esticada além do tamanho real (esticar é o que deixa a imagem
+ * borrada): foto pequena aparece no tamanho dela, centralizada; foto grande ocupa o quadro todo.
+ */
+function SharpImage({ src, alt }: { src: string; alt: string }) {
+  const [natural, setNatural] = useState<number | null>(null);
+  const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+  return (
+    <img
+      src={src}
+      alt={alt}
+      fetchPriority="high"
+      decoding="async"
+      onLoad={(e) => setNatural(e.currentTarget.naturalWidth)}
+      style={natural ? { maxWidth: Math.max(natural / dpr, Math.min(natural, 520)) } : undefined}
+      className="h-full w-full object-contain"
+    />
   );
 }
 
@@ -456,7 +477,7 @@ function BuySheet({ product: p, onClose }: { product: Product; onClose: () => vo
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label="Comprar">
       <div className="max-h-[92vh] w-full max-w-[460px] overflow-y-auto rounded-t-3xl bg-white p-5 text-left shadow-2xl sm:rounded-3xl sm:p-6">
         <div className="mb-4 flex items-start gap-3">
-          {p.images[0] && <img src={p.images[0]} alt="" className="h-14 w-14 shrink-0 rounded-xl object-cover ring-1 ring-zinc-200" />}
+          {p.images[0] && <img {...thumbProps(p.images[0], 56)} alt="" className="h-14 w-14 shrink-0 rounded-xl object-cover ring-1 ring-zinc-200" />}
           <div className="min-w-0 flex-1">
             <p className="text-xs font-bold uppercase tracking-wide text-emerald-700">{o?.status === 'paid' ? 'Tudo certo' : 'Falta pouco'}</p>
             <h2 className="line-clamp-2 text-[17px] font-bold leading-snug">{p.name}</h2>

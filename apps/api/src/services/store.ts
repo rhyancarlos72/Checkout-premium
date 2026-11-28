@@ -28,6 +28,8 @@ export const storeProductSchema = z.object({
   short_description: z.string().trim().max(220).nullable().optional().transform((v) => v || null),
   long_description: z.string().trim().max(8000).nullable().optional().transform((v) => v || null),
   gallery: z.array(httpsImg).max(8).optional(),
+  /** foto principal do produto (a mesma do checkout) */
+  image_url: httpsImg.optional(),
   store_featured: z.boolean().optional(),
   store_sort: z.number().int().min(0).max(100000).optional(),
 });

@@ -12,7 +12,7 @@ import { fetchWithTimeout, logger } from '../lib/core.js';
  * O navegador guarda por 1 ano (o nome do arquivo no Storage é único: imagem nova = endereço novo).
  * Sem a biblioteca `sharp` (instalação opcional) ou em qualquer falha: redireciona para a original.
  */
-export const THUMB_WIDTHS = [48, 64, 96, 128, 160, 192, 256, 320, 480];
+export const THUMB_WIDTHS = [48, 64, 96, 128, 160, 192, 256, 320, 480, 640, 960]; // 640/960: cards da loja em telas retina
 const MAX_SOURCE = 15 * 1024 * 1024;
 const MEM_LIMIT = 40 * 1024 * 1024;
 
@@ -70,7 +70,7 @@ async function build(src: string, w: number): Promise<{ buf: Buffer; type: strin
     .rotate()
     // "outside": o menor lado fica com pelo menos `w` (as miniaturas são recortadas em quadrado no CSS)
     .resize({ width: w, height: w, fit: 'outside', withoutEnlargement: true })
-    .webp({ quality: 78, effort: 4 })
+    .webp({ quality: w >= 640 ? 86 : 78, effort: 4 }) // miniaturas grandes (loja) com mais qualidade
     .toBuffer();
   // se a original já era menor que a miniatura, entrega a original
   const useWebp = out.length < original.length;

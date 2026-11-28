@@ -854,6 +854,12 @@ describe('marketplace multiusuário', () => {
     const put = await as('owner', 'PUT', `/api/admin/store/products/${P1}`, { store_visible: true, category_id: cat.body.id, short_description: 'Mais de 200 etiquetas editáveis', long_description: 'Linha 1\nLinha 2', gallery: ['https://img.test/2.webp'], store_featured: true });
     expect(put.status).toBe(200);
     expect((await as('owner', 'PUT', `/api/admin/store/products/${P2}`, { gallery: ['javascript:alert(1)'] })).status).toBe(400);
+    // foto principal em alta pela loja (a mesma do checkout); só https
+    expect((await as('owner', 'PUT', `/api/admin/store/products/${P2}`, { image_url: 'http://x.test/a.png' })).status).toBe(400);
+    const oldImg = db.products.find((x) => x.id === P2)!.image_url;
+    expect((await as('owner', 'PUT', `/api/admin/store/products/${P2}`, { image_url: 'https://img.test/alta.webp' })).status).toBe(200);
+    expect(db.products.find((x) => x.id === P2)!.image_url).toBe('https://img.test/alta.webp');
+    db.products.find((x) => x.id === P2)!.image_url = oldImg;
     const list = (await as('owner', 'GET', '/api/admin/store/products')).body;
     const p1 = list.products.find((p: any) => p.id === P1);
     expect(p1).toMatchObject({ store_visible: true, store_featured: true, has_checkout: true });
