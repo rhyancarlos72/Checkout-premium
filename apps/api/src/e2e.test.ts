@@ -1681,7 +1681,7 @@ describe('marketplace multiusuário', () => {
     // sem produto marcado: nem recuperação por áudio nem upsell
     expect((await as('owner', 'GET', '/api/admin/whatsapp/audio')).body.config).toMatchObject({ recovery: { product_ids: [] }, upsell: { product_ids: [] } });
     expect((await as('owner', 'GET', '/api/admin/whatsapp/audio')).body.products.map((p: any) => p.id)).toEqual(expect.arrayContaining([P1, P2, CLUBE]));
-    const put = await as('owner', 'PUT', '/api/admin/whatsapp/audio/config', { windowStart: 0, windowEnd: 24, safety: { replyGate: false, recoveryGateFirst: false, waitHours: 24, dailyCapPerNumber: 500 }, recovery: { enabled: true, product_ids: [P1], openers: ['Oi {nome}, tudo bem? Vi que você não finalizou a compra, posso falar com você um segundo?'], openersLast: ['Oi {nome}, tudo bem? Seu pedido do {produto} ainda está reservado. Posso falar com você um segundo?'] }, upsell: { enabled: true, checkout_slug: '8931499', product_ids: [P2, P1], openers: ['Oi {nome}, tudo bem? Posso falar com você um segundo?'] } });
+    const put = await as('owner', 'PUT', '/api/admin/whatsapp/audio/config', { windowStart: 0, windowEnd: 24, safety: { replyGate: false, recoveryGateFirst: false, waitHours: 24, dailyCapPerNumber: 500, coldGapMinutes: 0 }, recovery: { enabled: true, product_ids: [P1], openers: ['Oi {nome}, tudo bem? Vi que você não finalizou a compra, posso falar com você um segundo?'], openersLast: ['Oi {nome}, tudo bem? Seu pedido do {produto} ainda está reservado. Posso falar com você um segundo?'] }, upsell: { enabled: true, checkout_slug: '8931499', product_ids: [P2, P1], openers: ['Oi {nome}, tudo bem? Posso falar com você um segundo?'] } });
     expect(put.status).toBe(200);
     expect(put.body.upsell).toMatchObject({ delayMinutes: 120, validityHours: 48, opener: 'Oi {nome}, tudo bem? Posso falar com você um segundo?' });
     const buy = (name: string, email: string, phone: string, slug = '8931442', tracking: Record<string, string> = {}) =>
@@ -2313,7 +2313,7 @@ describe('marketplace multiusuário', () => {
       ...cfg, windowStart: 0, windowEnd: 24,
       upsell: { ...cfg.upsell, enabled: true, page_slug: 'ultima', audio: UPS },
       upsell2: { ...cfg.upsell2, enabled: true },
-      safety: { replyGate: true, recoveryGateFirst: true, waitHours: 24, dailyCapPerNumber: 500 },
+      safety: { replyGate: true, recoveryGateFirst: true, waitHours: 24, dailyCapPerNumber: 500, coldGapMinutes: 0 },
     });
     db.integration_logs = (db.integration_logs ?? []).filter((l) => !['upsell_texto', 'upsell2_texto'].includes(l.event)); // começa o dia do zero
     const mkRow = (n: number) => {
@@ -2413,6 +2413,47 @@ describe('marketplace multiusuário', () => {
       expect((await as('owner', 'PUT', '/api/admin/whatsapp/warmup/days', { days: 0 })).body.days).toBe(0);
       expect(await wsvc.startWarmup(names[1], 'reconectado')).toBeNull();
       await as('owner', 'PUT', '/api/admin/whatsapp/warmup/days', { days: 3 });
+
+      // caiu de novo em pouco tempo: aquecimento maior; e sem upsell por X dias mesmo depois de aquecer
+      db.settings = db.settings.filter((x) => x.key !== 'wa_warmup');
+      wsvc.resetWarmupCache();
+      const a1 = await wsvc.startWarmup(names[0], 'caiu');
+      expect(new Date(a1!.until).getTime() - Date.now()).toBeGreaterThan(2.9 * 86_400_000);
+      expect(new Date(a1!.until).getTime() - Date.now()).toBeLessThan(3.1 * 86_400_000);
+      await wsvc.startWarmup(names[0], 'reconectado'); // mesma queda (menos de 12 h): não conta duas vezes
+      const wh = await wsvc.getWarmup();
+      expect(wh.history[names[0]]).toHaveLength(1);
+      wh.history[names[0]] = [new Date(Date.now() - 2 * 86_400_000).toISOString()]; // a queda anterior foi há 2 dias
+      const a2 = await wsvc.startWarmup(names[0], 'caiu');
+      expect(new Date(a2!.until).getTime() - Date.now()).toBeGreaterThan(5.9 * 86_400_000); // 3 → 6 dias
+      // aquecimento encerrado à mão: lembretes liberados, upsell continua bloqueado (caiu há pouco)
+      await wsvc.stopWarmup(names[0]);
+      const blockedUp = await wsvc.upsellBlockedInstances();
+      expect(blockedUp.has(names[0])).toBe(true);
+      expect((await wsvc.warmingInstances()).has(names[0])).toBe(false);
+      for (const n of names.slice(1)) await wsvc.stopWarmup(n);
+      db.integration_logs = (db.integration_logs ?? []).filter((l) => !/_texto$/.test(String(l.event))); // começa sem envios recentes
+      const wa = await import('./services/waAudio.js');
+      wa._resetColdSentForTest();
+      const acfg = await wa.getWaAudioConfig();
+      const capCfg = { ...acfg, safety: { ...acfg.safety, coldGapMinutes: 10, dailyCapPerNumber: 500 } };
+      const viaUpsell = await wa._sendOpenerForTest('11987005555', ['Oi {nome}!'], { nome: 'Ana' }, cfg, capCfg as any);
+      expect(viaUpsell, JSON.stringify(viaUpsell)).toMatchObject({ ok: true });
+      expect(viaUpsell.instance).not.toBe(names[0]); // upsell nunca pelo número instável
+      // intervalo: o mesmo número não manda outra 1ª mensagem fria antes de 10 min
+      const others = names.filter((n) => n !== names[0]);
+      const sent: string[] = [viaUpsell.instance!];
+      for (let i = 0; i < others.length - 1; i++) {
+        const r = await wa._sendOpenerForTest(`1198700${6000 + i}`, ['Oi {nome}!'], { nome: 'Ana' }, cfg, capCfg as any);
+        expect(r.ok).toBe(true);
+        sent.push(r.instance!);
+      }
+      expect(new Set(sent).size).toBe(sent.length); // cada um por um número diferente
+      const held = await wa._sendOpenerForTest('11987007777', ['Oi {nome}!'], { nome: 'Ana' }, cfg, capCfg as any);
+      expect(held).toMatchObject({ ok: false, capped: true, error: 'intervalo entre mensagens' });
+      expect(held.retryAt! - Date.now()).toBeGreaterThan(9 * 60_000);
+      // lembrete (sem limite): não espera, vai pelo número parado há mais tempo
+      expect((await wa._sendOpenerForTest('11987008888', ['Oi {nome}!'], { nome: 'Ana' }, cfg)).ok).toBe(true);
 
       // 2 s entre envios do mesmo número (aqui 300 ms para o teste ser rápido)
       wsvc.sendPacing.gapMs = 300;

@@ -24,7 +24,7 @@ import { lastJobRunAt } from '../services/jobs.js';
 import { OFFER_NEW_FIELDS, OFFER_SELECT, OFFER_SELECT_BASE, OFFER_SELECT_VSL, missingOfferColumns, offerSchema, offerStats, selectOffers } from '../services/offers.js';
 import { importContacts, importSchema, contactsSummary, deleteContactList } from '../services/waContacts.js';
 import { backfillStatus, clearContactsPause, coldUsageToday, contactsPauseInfo, evolutionWebhookUrl, getWaAudioConfig, registerOptOutWebhook, saveWaAudioConfig, waAudioReport, waAudioSchema } from '../services/waAudio.js';
-import { buildApprovedMessage, buildRecoveryMessage, diagnoseWhatsApp, evolutionConnectStatus, evolutionCreateInstance, evolutionReconnect, fetchEvolutionInstances, getWhatsAppConfig, instancesStatus, normalizePhoneBR, phoneVariants, saveWhatsAppConfig, sendWhatsAppAudio, sendWhatsAppRecoveryNow, sendWhatsAppText, setWarmupDays, startWarmup, stopWarmup, getWarmup, warmingInstances, whatsappSchema } from '../services/whatsapp.js';
+import { buildApprovedMessage, buildRecoveryMessage, diagnoseWhatsApp, evolutionConnectStatus, evolutionCreateInstance, evolutionReconnect, fetchEvolutionInstances, getWhatsAppConfig, instancesStatus, normalizePhoneBR, phoneVariants, saveWhatsAppConfig, sendWhatsAppAudio, sendWhatsAppRecoveryNow, sendWhatsAppText, setWarmupDays, startWarmup, stopWarmup, getWarmup, upsellBlockedInstances, warmingInstances, whatsappSchema } from '../services/whatsapp.js';
 import { allWebhooks, listWebhooks, mask, newWebhookId, saveWebhooks, WEBHOOK_EVENTS, type Webhook } from '../services/webhooks.js';
 import { getSettings, saveSettings } from '../services/settings.js';
 import { recordRefund } from '../services/ledger.js';
@@ -1392,17 +1392,19 @@ adminRouter.get('/whatsapp/instances/:name/connect', async (req, res) => {
 });
 
 // aquecimento dos números: lista, iniciar/encerrar e quantos dias dura
-adminRouter.get('/whatsapp/warmup', async (_req, res) => res.json(await getWarmup()));
+const warmupView = async () => ({ ...(await getWarmup()), upsell_blocked: Object.fromEntries([...(await upsellBlockedInstances())].map(([k, t]) => [k, new Date(t).toISOString()])) });
+adminRouter.get('/whatsapp/warmup', async (_req, res) => res.json(await warmupView()));
 adminRouter.post('/whatsapp/warmup', async (req, res) => {
   const b = z.object({ instance: z.string().regex(/^[A-Za-z0-9_-]{2,40}$/), action: z.enum(['start', 'stop']) }).parse(req.body);
   if (!(await getWhatsAppConfig()).instances.some((i) => i.name === b.instance)) throw new HttpError(404, 'Instância não cadastrada no checkout');
   if (b.action === 'start') await startWarmup(b.instance, 'manual', { days: Math.max(1, (await getWarmup()).days || 3) });
   else await stopWarmup(b.instance);
-  res.json(await getWarmup());
+  res.json(await warmupView());
 });
 adminRouter.put('/whatsapp/warmup/days', async (req, res) => {
-  await setWarmupDays(z.object({ days: z.number().int().min(0).max(14) }).parse(req.body).days);
-  res.json(await getWarmup());
+  const b = z.object({ days: z.number().int().min(0).max(14), upsellStableDays: z.number().int().min(0).max(30).optional() }).parse(req.body);
+  await setWarmupDays(b.days, b.upsellStableDays);
+  res.json(await warmupView());
 });
 
 adminRouter.get('/whatsapp/diagnose', async (_req, res) => res.json(await diagnoseWhatsApp({ jobsEnabled: env.JOBS_ENABLED, lastJobRunAt })));

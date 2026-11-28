@@ -315,14 +315,26 @@ function explainSendError(http: number, body: any, raw: string): { error: string
  * comprou e continua conversas (quem respondeu). Nada de 1ª mensagem para quem não conhece o número.
  * Guardado em settings.wa_warmup = { days, instances: { nome: { until, reason } } }.
  */
-export type Warmup = { days: number; instances: Record<string, { until: string; reason: string }> };
+export type Warmup = {
+  days: number;
+  instances: Record<string, { until: string; reason: string }>;
+  /** quedas/reconexões de cada número (últimos 30 dias): aquecimento maior e upsell desligado para quem cai seguido */
+  history: Record<string, string[]>;
+  /** upsell (1ª mensagem fria) só em números sem queda/reconexão há X dias */
+  upsellStableDays: number;
+};
 const WARMUP_KEY = 'wa_warmup';
 let warmupCache: { value: Warmup; at: number } | null = null;
 export async function getWarmup(): Promise<Warmup> {
   if (warmupCache && Date.now() - warmupCache.at < 15_000) return warmupCache.value;
   const { data } = await supabase.from('settings').select('value').eq('key', WARMUP_KEY).maybeSingle();
   const v = ((data as any)?.value ?? {}) as Partial<Warmup>;
-  const value: Warmup = { days: Number.isFinite(v.days) ? Math.min(14, Math.max(0, Number(v.days))) : 3, instances: v.instances && typeof v.instances === 'object' ? v.instances : {} };
+  const value: Warmup = {
+    days: Number.isFinite(v.days) ? Math.min(14, Math.max(0, Number(v.days))) : 3,
+    instances: v.instances && typeof v.instances === 'object' ? v.instances : {},
+    history: v.history && typeof v.history === 'object' ? v.history : {},
+    upsellStableDays: Number.isFinite(v.upsellStableDays) ? Math.min(30, Math.max(0, Number(v.upsellStableDays))) : 7,
+  };
   warmupCache = { value, at: Date.now() };
   return value;
 }
@@ -331,6 +343,13 @@ export const resetWarmupCache = () => (warmupCache = null);
 async function saveWarmup(value: Warmup) {
   // só guarda quem ainda está aquecendo
   for (const [k, w] of Object.entries(value.instances)) if (new Date(w.until).getTime() <= Date.now()) delete value.instances[k];
+  // histórico: só os últimos 30 dias
+  const cut = Date.now() - 30 * 86_400_000;
+  for (const [k, list] of Object.entries(value.history)) {
+    const kept = (Array.isArray(list) ? list : []).filter((t) => new Date(t).getTime() > cut).slice(-20);
+    if (kept.length) value.history[k] = kept;
+    else delete value.history[k];
+  }
   await supabase.from('settings').upsert({ key: WARMUP_KEY, value, updated_at: new Date().toISOString() });
   warmupCache = { value, at: Date.now() };
 }
@@ -342,11 +361,20 @@ export async function warmingInstances(now = Date.now()) {
 /** Coloca o número em aquecimento (reconectou, número novo ou caiu). `keep`: não renova se já está aquecendo. */
 export async function startWarmup(name: string, reason: string, opts: { keep?: boolean; days?: number } = {}) {
   const w = await getWarmup();
-  const days = opts.days ?? w.days;
-  if (days <= 0) return null;
+  const base = opts.days ?? w.days;
+  if (base <= 0) return null;
   const cur = w.instances[name];
   if (opts.keep && cur && new Date(cur.until).getTime() > Date.now()) return cur;
-  w.instances[name] = { until: new Date(Date.now() + days * 86_400_000).toISOString(), reason };
+  // caiu/reconectou de novo em pouco tempo: aquecimento maior (3 → 6 → 9 dias…, até 14)
+  const now = Date.now();
+  // a mesma queda gera "caiu" e depois "reconectado": eventos com menos de 12 h de diferença contam como um só
+  const hist = w.history[name] ?? [];
+  const lastEvent = Math.max(0, ...hist.map((t) => new Date(t).getTime()));
+  const sameDrop = now - lastEvent < 12 * 3600_000;
+  const recent = hist.filter((t) => now - new Date(t).getTime() < 14 * 86_400_000).length - (sameDrop ? 1 : 0);
+  const days = reason === 'manual' || opts.days ? base : Math.min(14, base * (1 + Math.max(0, recent)));
+  if (reason !== 'manual' && !sameDrop) w.history[name] = [...hist, new Date(now).toISOString()];
+  w.instances[name] = { until: new Date(now + days * 86_400_000).toISOString(), reason };
   await saveWarmup(w);
   logger.info({ instance: name, reason, days }, 'WhatsApp: número em aquecimento');
   return w.instances[name];
@@ -356,10 +384,29 @@ export async function stopWarmup(name: string) {
   delete w.instances[name];
   await saveWarmup(w);
 }
-export async function setWarmupDays(days: number) {
+export async function setWarmupDays(days: number, upsellStableDays?: number) {
   const w = await getWarmup();
   w.days = Math.min(14, Math.max(0, Math.round(days)));
+  if (upsellStableDays !== undefined) w.upsellStableDays = Math.min(30, Math.max(0, Math.round(upsellStableDays)));
   await saveWarmup(w);
+}
+/**
+ * Números que NÃO podem mandar upsell agora (1ª mensagem fria): aquecendo, ou com queda/reconexão nos últimos
+ * `upsellStableDays` dias. Devolve até quando cada um fica bloqueado.
+ */
+export async function upsellBlockedInstances(now = Date.now()) {
+  const w = await getWarmup();
+  const out = new Map<string, number>();
+  for (const [k, x] of Object.entries(w.instances)) {
+    const t = new Date(x.until).getTime();
+    if (t > now) out.set(k, t);
+  }
+  for (const [k, list] of Object.entries(w.history)) {
+    const last = Math.max(0, ...(list ?? []).map((t) => new Date(t).getTime()));
+    const until = last + w.upsellStableDays * 86_400_000;
+    if (until > now) out.set(k, Math.max(out.get(k) ?? 0, until));
+  }
+  return out;
 }
 
 /** Intervalo mínimo entre dois envios do MESMO número (ms). Zero nos testes. */

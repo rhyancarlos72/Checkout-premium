@@ -19,6 +19,7 @@ import {
   sendWhatsAppAudio,
   sendWhatsAppText,
   tokenFor,
+  upsellBlockedInstances,
   warmingInstances,
   type SendResult,
   type WhatsAppConfig,
@@ -140,6 +141,8 @@ export const waAudioSchema = z.object({
       recoveryGateFirst: z.boolean().default(true),
       waitHours: z.number().int().min(1).max(72).default(24),
       dailyCapPerNumber: z.number().int().min(1).max(500).default(15),
+      /** intervalo mínimo entre duas 1ªs mensagens (frias) do MESMO número: evita rajada quando a fila acumula */
+      coldGapMinutes: z.number().int().min(0).max(240).default(10),
     })
     .prefault({}),
   /** contatos importados (CSV do checkout antigo): a mesma sequência do upsell, com a 1ª mensagem própria */
@@ -481,36 +484,81 @@ export function pickVariant(instance: string, templates: string[]) {
  * que ele mesmo mandou. Com `cap`: respeita o limite diário de conversas novas por número (todos no limite →
  * { capped: true }, a linha fica para depois).
  */
+/** Última 1ª mensagem (fria) de cada número nas últimas 24 h: logs + o que este servidor acabou de enviar. */
+const coldSentMem = new Map<string, number>();
+async function lastColdSend() {
+  const out = new Map(coldSentMem);
+  const { data } = await supabase
+    .from('integration_logs')
+    .select('message, created_at')
+    .eq('integration', 'whatsapp')
+    .eq('ok', true)
+    .like('event', '%_texto')
+    .gte('created_at', new Date(Date.now() - 24 * 3600_000).toISOString())
+    .order('created_at', { ascending: false })
+    .limit(2000)
+    .then((r) => r, () => ({ data: null }) as any);
+  for (const l of (data ?? []) as any[]) {
+    const name = /enviado \((.+?)\)/.exec(String(l.message ?? ''))?.[1];
+    const t = new Date(l.created_at).getTime();
+    if (name && t > (out.get(name) ?? 0)) out.set(name, t);
+  }
+  return out;
+}
+
+/**
+ * 1ª mensagem (upsell, última chamada, importados, lembretes): cada número envia uma VARIAÇÃO diferente das últimas
+ * que ele mesmo mandou, e nunca duas 1ªs mensagens seguidas em menos de `coldGapMinutes` (sem rajada).
+ * Com `cap` (upsell): só números estáveis (sem queda/reconexão recente) e dentro do limite diário; sem número
+ * livre → { capped: true, retryAt } (a linha espera, nada se perde).
+ */
 async function sendOpener(
   phone: string,
   templates: string[],
   vars: Parameters<typeof fillText>[1],
   wa: WhatsAppConfig,
   cap?: WaAudioConfig,
-): Promise<SendResult & { capped?: boolean }> {
+  gapMinutes = 10,
+): Promise<SendResult & { capped?: boolean; retryAt?: number }> {
   await seedVariants();
   const tpls = templates.length ? templates : ['Oi {nome}, tudo bem? Posso falar com você um segundo?'];
-  // número aquecendo (novo, caiu ou reconectou) não manda 1ª mensagem para quem não conhece
-  const warming = await warmingInstances().catch(() => new Set<string>());
-  let names = wa.instances.filter((i) => i.active && i.name && !warming.has(i.name)).map((i) => i.name);
-  if (!names.length && warming.size) return cap ? { ok: false, capped: true, error: 'todos os números estão em aquecimento' } : { ok: false, error: 'Todos os números estão em aquecimento' };
+  // número aquecendo (novo, caiu ou reconectou) não manda 1ª mensagem para quem não conhece;
+  // upsell: também fora quem caiu/reconectou há pouco (número instável)
+  const blocked = cap ? await upsellBlockedInstances().catch(() => new Map<string, number>()) : new Map([...(await warmingInstances().catch(() => new Set<string>()))].map((n) => [n, 0] as const));
+  let names = wa.instances.filter((i) => i.active && i.name && !blocked.has(i.name)).map((i) => i.name);
+  if (!names.length && blocked.size) return cap ? { ok: false, capped: true, error: 'números em aquecimento ou reconectados há pouco' } : { ok: false, error: 'Todos os números estão em aquecimento' };
+  const last = await lastColdSend();
+  const gap = (cap?.safety.coldGapMinutes ?? gapMinutes) * 60_000;
+  const now = Date.now();
   if (cap) {
     const used = await coldUsageToday();
     names = names.filter((n) => (used.get(n) ?? 0) < cap.safety.dailyCapPerNumber).sort((a, b) => (used.get(a) ?? 0) - (used.get(b) ?? 0));
     if (!names.length) return { ok: false, capped: true, error: 'limite diário dos números atingido' };
-  } else names = names.map((n) => [n, Math.random()] as const).sort((a, b) => a[1] - b[1]).map(([n]) => n);
-  let last: SendResult = { ok: false, error: 'Nenhuma instância ativa' };
+    // intervalo mínimo por número: quem mandou há pouco espera a vez
+    const free = names.filter((n) => now - (last.get(n) ?? 0) >= gap);
+    if (!free.length) return { ok: false, capped: true, error: 'intervalo entre mensagens', retryAt: Math.min(...names.map((n) => (last.get(n) ?? 0) + gap)) };
+    names = free;
+  } else {
+    // lembretes não esperam: vai pelo número que está há mais tempo sem mandar 1ª mensagem
+    names = names.sort((a, b) => (last.get(a) ?? 0) - (last.get(b) ?? 0));
+  }
+  let r: SendResult = { ok: false, error: 'Nenhuma instância ativa' };
   for (const name of names) {
     const tpl = pickVariant(name, tpls);
-    last = await sendWhatsAppText(phone, fillText(tpl, vars), wa, { instance: name });
-    if (last.ok) {
-      rememberVariant(last.instance ?? name, variantKey(tpl));
-      return { ...last, variant: variantKey(tpl) };
+    r = await sendWhatsAppText(phone, fillText(tpl, vars), wa, { instance: name });
+    if (r.ok) {
+      rememberVariant(r.instance ?? name, variantKey(tpl));
+      coldSentMem.set(r.instance ?? name, Date.now());
+      return { ...r, variant: variantKey(tpl) };
     }
-    if (/não tem WhatsApp|inválido/i.test(last.error ?? '')) return last;
+    if (/não tem WhatsApp|inválido/i.test(r.error ?? '')) return r;
   }
-  return last;
+  return r;
 }
+
+/** só para os testes */
+export const _sendOpenerForTest = (...a: Parameters<typeof sendOpener>) => sendOpener(...a);
+export const _resetColdSentForTest = () => coldSentMem.clear();
 
 // ------------------------------------------------------------------ quem pode receber o upsell
 async function targetCheckout(slug: string) {
@@ -646,7 +694,9 @@ async function upsellStep(row: Row, cfg: WaAudioConfig, wa: WhatsAppConfig): Pro
     // todos os números já iniciaram o máximo de conversas hoje: fica para amanhã (não força o número)
     if (r.capped) {
       // todos aquecendo: tenta de novo em 1 h; passou de 1 dia esperando, desiste (o upsell perde o sentido)
-      if (/aquecimento/.test(r.error ?? '')) {
+      // número livre logo: espera só o intervalo (com uma folga aleatória para não sair tudo no mesmo segundo)
+      if (r.retryAt) return { status: 'pending', step: 0, run_at: nextWindowStart(cfg, r.retryAt + 30_000 + Math.floor(Math.random() * 120_000)) };
+      if (/aquecimento|reconectados/.test(r.error ?? '')) {
         if (Date.now() - new Date((row as any).created_at ?? Date.now()).getTime() > 24 * 3600_000) return { status: 'skipped', error: 'números em aquecimento' };
         return { status: 'pending', step: 0, run_at: nextWindowStart(cfg, Date.now() + 3600_000) };
       }

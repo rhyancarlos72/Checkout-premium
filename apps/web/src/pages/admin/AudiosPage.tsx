@@ -38,7 +38,7 @@ interface Config {
   backfill: { enabled: boolean; daysBack: number; intervalMinutes: number; perInterval: number };
   upsell2: { enabled: boolean; delayHours: number; firstMonthCents: number; validityHours: number; audio: string; opener: string; openers?: string[]; linkText: string };
   contacts: { enabled: boolean; opener: string; openers?: string[] };
-  safety: { replyGate: boolean; recoveryGateFirst: boolean; waitHours: number; dailyCapPerNumber: number };
+  safety: { replyGate: boolean; recoveryGateFirst: boolean; waitHours: number; dailyCapPerNumber: number; coldGapMinutes?: number };
 }
 interface QueueRow { id: string; kind: Kind; attempt?: number | null; contact_id?: string | null; step: number; status: string; phone: string; run_at: string; error: string | null; created_at: string }
 interface Data {
@@ -359,6 +359,7 @@ function Safety({ data, c, setC }: { data: Data; c: Config; setC: (c: Config) =>
       <div className="grid grid-cols-2 gap-3">
         <Field label="Esperar resposta por (h)" hint="Sem resposta: para"><Input type="number" min={1} max={72} value={c.safety.waitHours} onChange={(e) => sf({ waitHours: Math.max(1, num(e.target.value)) })} /></Field>
         <Field label="Conversas novas por número/dia" hint="Aquecendo: 15 · depois: 30"><Input type="number" min={1} max={500} value={c.safety.dailyCapPerNumber} onChange={(e) => sf({ dailyCapPerNumber: Math.max(1, num(e.target.value)) })} /></Field>
+        <Field label="Intervalo entre 1ªs mensagens do mesmo número (min)" hint="Evita rajada quando a fila acumula"><Input type="number" min={0} max={240} value={c.safety.coldGapMinutes ?? 10} onChange={(e) => sf({ coldGapMinutes: Math.max(0, num(e.target.value)) })} /></Field>
       </div>
       {names.length > 0 && (
         <div>
@@ -384,16 +385,21 @@ function Safety({ data, c, setC }: { data: Data; c: Config; setC: (c: Config) =>
 }
 
 /** Aquecimento: número novo, que caiu ou foi reconectado não manda 1ª mensagem para desconhecidos por X dias. */
-type Warmup = { days: number; instances: Record<string, { until: string; reason: string }> };
+type Warmup = { days: number; upsellStableDays?: number; instances: Record<string, { until: string; reason: string }>; history?: Record<string, string[]>; upsell_blocked?: Record<string, string> };
 function WarmupBox({ names }: { names: string[] }) {
   const toast = useToast();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ['wa-warmup'], queryFn: () => adminApi.get<Warmup>('/whatsapp/warmup') });
   const [days, setDays] = useState<number | null>(null);
+  const [stable, setStable] = useState<number | null>(null);
   const done = (w: Warmup) => qc.setQueryData(['wa-warmup'], w);
   const fail = (e: unknown) => toast.err(e instanceof ApiError ? e.message : 'Não foi possível salvar');
   const act = useMutation({ mutationFn: (p: { instance: string; action: 'start' | 'stop' }) => adminApi.post<Warmup>('/whatsapp/warmup', p), onSuccess: done, onError: fail });
-  const saveDays = useMutation({ mutationFn: (d: number) => adminApi.put<Warmup>('/whatsapp/warmup/days', { days: d }), onSuccess: (w) => (done(w), setDays(null), toast.ok('Dias de aquecimento salvos')), onError: fail });
+  const saveDays = useMutation({
+    mutationFn: (d: { days: number; upsellStableDays: number }) => adminApi.put<Warmup>('/whatsapp/warmup/days', d),
+    onSuccess: (w) => (done(w), setDays(null), setStable(null), toast.ok('Aquecimento salvo')),
+    onError: fail,
+  });
   const w = q.data;
   if (!w) return null;
   const reasons: Record<string, string> = { reconectado: 'reconectado', caiu: 'caiu', 'número novo': 'número novo', manual: 'colocado por você' };
@@ -404,11 +410,16 @@ function WarmupBox({ names }: { names: string[] }) {
       <p className="mt-0.5 text-[11px] text-zinc-500">
         Número novo, que caiu ou foi reconectado fica aquecendo: só envia a entrega do acesso para quem comprou e conversa com quem respondeu. Nada de 1ª mensagem (upsell, importados, lembretes) para quem não conhece o número.
       </p>
-      <div className="mt-2 flex items-end gap-2">
-        <Field label="Dias de aquecimento" hint="0 = desligado">
+      <div className="mt-2 flex flex-wrap items-end gap-2">
+        <Field label="Dias de aquecimento" hint="0 = desligado · cai de novo: dobra">
           <Input type="number" min={0} max={14} value={days ?? w.days} onChange={(e) => setDays(Math.min(14, Math.max(0, num(e.target.value))))} className="w-24" />
         </Field>
-        {days != null && days !== w.days && <Button size="sm" loading={saveDays.isPending} onClick={() => saveDays.mutate(days)}>Salvar</Button>}
+        <Field label="Upsell só sem queda há (dias)" hint="Caiu/reconectou: sem upsell">
+          <Input type="number" min={0} max={30} value={stable ?? w.upsellStableDays ?? 7} onChange={(e) => setStable(Math.min(30, Math.max(0, num(e.target.value))))} className="w-24" />
+        </Field>
+        {((days != null && days !== w.days) || (stable != null && stable !== (w.upsellStableDays ?? 7))) && (
+          <Button size="sm" loading={saveDays.isPending} onClick={() => saveDays.mutate({ days: days ?? w.days, upsellStableDays: stable ?? w.upsellStableDays ?? 7 })}>Salvar</Button>
+        )}
       </div>
       <ul className="mt-2 space-y-1.5">
         {names.map((n) => {
@@ -418,7 +429,8 @@ function WarmupBox({ names }: { names: string[] }) {
             <li key={n} className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="min-w-0">
                 <span className="font-medium text-zinc-800">{n}</span>{' '}
-                {on ? <span className="text-amber-700">· aquecendo até {dateTime(x.until)} ({reasons[x.reason] ?? x.reason})</span> : <span className="text-emerald-700">· liberado</span>}
+                {on ? <span className="text-amber-700">· aquecendo até {dateTime(x.until)} ({reasons[x.reason] ?? x.reason})</span> : w.upsell_blocked?.[n] ? <span className="text-amber-700">· lembretes liberados · upsell só a partir de {dateTime(w.upsell_blocked[n])}</span> : <span className="text-emerald-700">· liberado</span>}
+                {(w.history?.[n]?.length ?? 0) > 1 && <span className="text-zinc-500"> · caiu {w.history![n].length}× em 30 dias</span>}
               </span>
               <Button size="sm" variant="ghost" loading={act.isPending && act.variables?.instance === n} onClick={() => act.mutate({ instance: n, action: on ? 'stop' : 'start' })}>
                 {on ? 'Encerrar aquecimento' : 'Aquecer'}
