@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { adminMembersRouter } from './adminMembers.js';
+import { adminStoreRouter } from './adminStore.js';
 import { z } from 'zod';
 import { env, isProd } from '../config/env.js';
 import { HttpError, must, productCode } from '../lib/core.js';
@@ -33,7 +34,7 @@ adminRouter.use(requireAdmin);
 // a partir daqui, toda consulta usa a organização de quem está logado
 adminRouter.use((req, _res, next) => tenantCtx.run({ orgId: req.orgId ?? null }, () => next()));
 // gateways, credenciais, WhatsApp da plataforma, equipe da Prime, jobs e gestão da plataforma: só o Super Admin
-export const SUPER_ADMIN_PATH = /^\/(gateways|whatsapp|team|jobs|platform|subscriptions|club|upsell-pages)(\/|$)|^\/integrations\/?$|^\/integrations\/(email|efi)(\/|$)/i;
+export const SUPER_ADMIN_PATH = /^\/(gateways|whatsapp|team|jobs|platform|subscriptions|club|upsell-pages|store)(\/|$)|^\/integrations\/?$|^\/integrations\/(email|efi)(\/|$)/i;
 // webhooks/PayTracking e nota fiscal da própria organização: só o dono da organização (não a equipe)
 export const OWNER_ONLY_PATH = /^\/webhooks(\/|$)|^\/integrations\/(invoices|paytracking)(\/|$)/i;
 adminRouter.use((req, res, next) => (SUPER_ADMIN_PATH.test(req.path) ? requireSuperAdmin(req, res, next) : OWNER_ONLY_PATH.test(req.path) ? requireOwner(req, res, next) : next()));
@@ -61,6 +62,7 @@ adminRouter.use((req, _res, next) => {
 });
 
 adminRouter.use('/members', adminMembersRouter);
+adminRouter.use('/store', adminStoreRouter);
 
 const uuid = z.string().uuid();
 const urlOrEmpty = z.string().url().refine((u) => /^https?:\/\//i.test(u), 'Use um endereço que comece com https://').or(z.literal('')).nullable().optional().transform((v) => v || null);

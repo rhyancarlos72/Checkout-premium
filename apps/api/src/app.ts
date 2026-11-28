@@ -14,6 +14,7 @@ import { clientIp, escapeHtml, geoFromHeaders, HttpError, logger, parseShortOrde
 import { geoTrackingFromIp } from './services/geoip.js';
 import { renewalOrderFor, validRenewSig } from './services/subscriptions.js';
 import { publicCheckoutData, publicOfferData, publicOrder } from './routes/public.js';
+import { storeProduct } from './services/store.js';
 import { adminRouter } from './routes/admin.js';
 import { authRouter } from './routes/auth.js';
 import { publicRouter } from './routes/public.js';
@@ -295,6 +296,36 @@ export function createApp() {
           /* página inexistente/pausada ou banco lento: a página busca pela API */
         }
       }
+      // loja: título, descrição e imagem do produto (prévia no WhatsApp/Google) + dados já no HTML
+      const sm = req.path.match(/^\/loja\/p\/([a-z0-9-]{1,60})\/?$/);
+      if (sm || /^\/loja\/?$/.test(req.path)) {
+        try {
+          const { getSettings } = await import('./services/settings.js');
+          const st = (await getSettings().catch(() => null)) as any;
+          const storeName = (st?.store?.name && st.store.name !== 'Minha Loja' ? st.store.name : st?.brand?.name) || 'Loja';
+          if (sm) {
+            const p = (await Promise.race([storeProduct(sm[1]), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 1500))])) as any;
+            const desc = String(p.short ?? p.description ?? '').replace(/\s+/g, ' ').slice(0, 180);
+            body = body.replace(/<title>[^<]*<\/title>/, `<title>${escapeHtml(`${p.name} · ${storeName}`)}</title>`);
+            body = setMeta(body, 'description', 'name', desc);
+            body = setMeta(body, 'og:title', 'property', p.name);
+            body = setMeta(body, 'og:description', 'property', desc);
+            body = setMeta(body, 'og:url', 'property', `${env.PUBLIC_URL}/loja/p/${p.slug}`);
+            if (p.images[0]) {
+              body = setMeta(body, 'og:image', 'property', p.images[0]);
+              body = body.replace('<head>', `<head>\n    <link rel="preload" as="image" href="${escapeHtml(p.images[0])}" fetchpriority="high" />`);
+            }
+            const json = JSON.stringify({ slug: p.slug, data: p }).replace(/</g, '\\u003c');
+            body = body.replace('<div id="root"></div>', `<div id="root"></div>\n    <script type="application/json" id="ck-store-product">${json}</script>`);
+          } else {
+            body = body.replace(/<title>[^<]*<\/title>/, `<title>${escapeHtml(storeName)}</title>`);
+            body = setMeta(body, 'og:title', 'property', storeName);
+            body = setMeta(body, 'og:url', 'property', `${env.PUBLIC_URL}/loja`);
+          }
+        } catch {
+          /* produto inexistente ou banco lento: a página busca pela API */
+        }
+      }
       // página do Pix aberta pelo link (recuperação, e-mail): pedido já no HTML + código da página baixando junto
       const pm = req.path.match(/^\/pedido\/([a-f0-9]{48})$/);
       if (pm) {
@@ -309,7 +340,7 @@ export function createApp() {
         }
       }
       // cidade/estado do visitante para a correspondência avançada do Pixel (PageView, InitiateCheckout, Purchase)
-      if (/^\/(checkout|c\/|pedido\/|oferta\/)/.test(req.path)) {
+      if (/^\/(checkout|c\/|pedido\/|oferta\/|loja)/.test(req.path)) {
         const g = { ...geoTrackingFromIp(clientIp(req as any)), ...geoFromHeaders(req.headers as any) };
         if (g.geo_city || g.geo_state) {
           const geo = JSON.stringify({ ct: g.geo_city ?? null, st: g.geo_state ?? null, country: g.geo_country ?? null }).replace(/</g, '\\u003c');

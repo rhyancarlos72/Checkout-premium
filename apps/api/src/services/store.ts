@@ -1,0 +1,139 @@
+import { z } from 'zod';
+import { HttpError, productCode, supabase } from '../lib/core.js';
+import { ownerOrgId } from '../lib/tenant.js';
+import { createOrder } from './orders.js';
+
+/**
+ * Loja (/loja): vitrine dos produtos da Prime por nicho, página de cada produto e compra pelo popup
+ * (o Pix é gerado na própria loja, pelo checkout do produto). Só aparece o que estiver marcado "mostrar na loja".
+ */
+export const slugify = (s: string) =>
+  s
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+export const STORE_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$/;
+/** Erro de banco sem o SQL da loja (colunas/tabela novas). */
+export const storeMissing = (e: { message?: string } | null) => !!e && /store_|category_id|short_description|long_description|gallery|schema cache|does not exist/i.test(e.message ?? '');
+export const SQL_STORE = 'Rode o SQL da loja (20261127000000_store.sql) no Supabase';
+
+const httpsImg = z.string().trim().max(1000).regex(/^https:\/\/\S+$/, 'Use imagens com endereço https://');
+export const storeProductSchema = z.object({
+  store_visible: z.boolean().optional(),
+  store_slug: z.string().trim().toLowerCase().regex(STORE_SLUG, 'Endereço: letras minúsculas, números e hífen').nullable().optional().or(z.literal('').transform(() => null)),
+  category_id: z.string().uuid().nullable().optional().or(z.literal('').transform(() => null)),
+  short_description: z.string().trim().max(220).nullable().optional().transform((v) => v || null),
+  long_description: z.string().trim().max(8000).nullable().optional().transform((v) => v || null),
+  gallery: z.array(httpsImg).max(8).optional(),
+  store_featured: z.boolean().optional(),
+  store_sort: z.number().int().min(0).max(100000).optional(),
+});
+export const categorySchema = z.object({
+  name: z.string().trim().min(2, 'Dê um nome ao nicho').max(40),
+  emoji: z.string().trim().max(8).nullable().optional().transform((v) => v || null),
+  active: z.boolean().default(true),
+});
+
+// ------------------------------------------------------------------ catálogo público (cache curto)
+type Card = { slug: string; name: string; short: string | null; image: string | null; price_cents: number; category: string | null; featured: boolean; code: string; sort: number };
+type Catalog = { categories: { slug: string; name: string; emoji: string | null; count: number }[]; products: Card[]; byId: Map<string, any>; checkoutOf: Map<string, any> };
+let cache: { at: number; value: Catalog } | null = null;
+export const clearStoreCache = () => (cache = null);
+
+async function catalog(): Promise<Catalog> {
+  if (cache && Date.now() - cache.at < 60_000) return cache.value;
+  const owner = await ownerOrgId();
+  let pq = supabase.from('products').select('*').eq('active', true).eq('store_visible', true);
+  if (owner) pq = pq.eq('org_id', owner); // só os produtos da Prime (produtores ficam de fora por enquanto)
+  const [{ data: prods, error }, { data: cats }] = await Promise.all([pq, supabase.from('store_categories').select('*').eq('active', true).order('sort', { ascending: true })]);
+  if (error) {
+    if (storeMissing(error)) return { categories: [], products: [], byId: new Map(), checkoutOf: new Map() };
+    throw new HttpError(500, 'Loja indisponível');
+  }
+  const list = ((prods ?? []) as any[]).filter((p) => !p.club && p.store_slug); // Clube (mensalidade) fica fora da loja
+  const ids = list.length ? list.map((p) => p.id) : ['00000000-0000-0000-0000-000000000000'];
+  const { data: cks } = await supabase.from('checkouts').select('id, slug, product_id, price_cents, active, created_at, tracking').in('product_id', ids).eq('active', true).order('created_at', { ascending: true });
+  const checkoutOf = new Map<string, any>();
+  for (const c of (cks ?? []) as any[]) if (!checkoutOf.has(c.product_id)) checkoutOf.set(c.product_id, c);
+  const catById = new Map(((cats ?? []) as any[]).map((c) => [c.id, c]));
+  const products: Card[] = list
+    .filter((p) => checkoutOf.has(p.id)) // sem checkout ativo não dá para vender
+    .map((p) => ({
+      slug: p.store_slug,
+      name: p.name,
+      short: p.short_description ?? (p.description ? String(p.description).slice(0, 180) : null),
+      image: p.image_url ?? null,
+      price_cents: checkoutOf.get(p.id).price_cents,
+      category: (catById.get(p.category_id) as any)?.slug ?? null,
+      featured: Boolean(p.store_featured),
+      code: productCode(p.number),
+      sort: p.store_sort ?? 0,
+    }))
+    .sort((a, b) => Number(b.featured) - Number(a.featured) || a.sort - b.sort || a.name.localeCompare(b.name, 'pt-BR'));
+  const categories = ((cats ?? []) as any[])
+    .map((c) => ({ slug: c.slug, name: c.name, emoji: c.emoji ?? null, count: products.filter((p) => p.category === c.slug).length }))
+    .filter((c) => c.count > 0);
+  const value = { categories, products, byId: new Map(list.map((p) => [p.store_slug, p])), checkoutOf };
+  cache = { at: Date.now(), value };
+  return value;
+}
+
+/** Página inicial da loja: nichos com produto + todos os produtos (filtro e busca no navegador). */
+export async function storeHome() {
+  const c = await catalog();
+  return { categories: c.categories, products: c.products.map(({ sort: _s, ...p }) => p) };
+}
+
+/** Página do produto: fotos, descrição, preço, pixel do checkout e produtos parecidos (mesmo nicho). */
+export async function storeProduct(slug: string) {
+  if (!STORE_SLUG.test(slug)) throw new HttpError(404, 'Produto não encontrado');
+  const c = await catalog();
+  const p = c.byId.get(slug);
+  const card = c.products.find((x) => x.slug === slug);
+  if (!p || !card) throw new HttpError(404, 'Produto não encontrado');
+  const ck = c.checkoutOf.get(p.id);
+  const gallery = [p.image_url, ...(Array.isArray(p.gallery) ? p.gallery : [])].filter((u: unknown): u is string => typeof u === 'string' && /^https:\/\//.test(u));
+  const related = c.products.filter((x) => x.slug !== slug && (!card.category || x.category === card.category)).slice(0, 8);
+  const more = related.length < 4 ? c.products.filter((x) => x.slug !== slug && !related.includes(x)).slice(0, 8 - related.length) : [];
+  return {
+    slug,
+    name: p.name,
+    code: card.code,
+    short: card.short,
+    description: p.long_description ?? p.description ?? null,
+    images: [...new Set(gallery)],
+    price_cents: card.price_cents,
+    category: c.categories.find((x) => x.slug === card.category) ?? null,
+    checkout_slug: ck.slug,
+    pixel_id: ck.tracking?.metaPixelId ?? null,
+    related: [...related, ...more].map(({ sort: _s, ...x }) => x),
+  };
+}
+
+/** Compra pelo popup da loja: gera o pedido + Pix pelo checkout do produto (mesma recuperação, pixel e entrega). */
+export async function storeBuy(
+  slug: string,
+  body: { customer: { name: string; email: string; phone: string }; tracking?: Record<string, unknown> },
+  meta: { ip: string | null; userAgent: string | null; geo?: Record<string, string> },
+) {
+  const p = await storeProduct(slug);
+  const tracking = body.tracking && typeof body.tracking === 'object' ? body.tracking : {};
+  return createOrder(
+    { checkout_slug: p.checkout_slug, customer: { ...body.customer, document: null }, bump_ids: [], coupon_code: null, tracking: { ...tracking, store: slug } as any, payment_method: 'pix', card: null } as any,
+    meta,
+  );
+}
+
+/** Endereço único para o produto (nome → "kit-2500-atividades", "-2" se já existir). */
+export async function uniqueStoreSlug(name: string, exceptId?: string) {
+  const base = slugify(name) || 'produto';
+  for (let i = 1; i < 50; i++) {
+    const s = i === 1 ? base : `${base.slice(0, 56)}-${i}`;
+    const { data } = await supabase.from('products').select('id').eq('store_slug', s).maybeSingle();
+    if (!data || (data as any).id === exceptId) return s;
+  }
+  return `${base.slice(0, 50)}-${Date.now().toString(36)}`;
+}

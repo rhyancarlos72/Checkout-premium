@@ -29,6 +29,7 @@ const PaymentPage = lazy(() => import('./pages/checkout/PaymentPage'));
 const MembersApp = lazy(() => import('./pages/members/MembersApp'));
 // Página de vendas de upsell (VSL + pagamento na própria página)
 const OfferPage = lazy(() => import('./pages/offer/OfferPage'));
+const StoreApp = lazy(() => import('./pages/store/StoreApp'));
 
 // Links de e-mail do Supabase (recuperação/convite) podem cair na raiz: leva para a tela de nova senha mantendo o token.
 function RootRedirect() {
@@ -61,6 +62,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/c/:slug" element={<CheckoutPage />} />
             <Route path="/pedido/:token" element={<PaymentPage />} />
             <Route path="/oferta/:slug" element={<OfferPage />} />
+            <Route path="/loja/*" element={<StoreApp />} />
             <Route path="/admin/*" element={<AdminApp />} />
             <Route path="/membros/*" element={<MembersApp />} />
             <Route path="*" element={<RootRedirect />} />

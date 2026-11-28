@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { geoTrackingFromIp } from '../services/geoip.js';
 import { thumbHandler } from '../services/thumbs.js';
 import { bumpIsRecurring, bumpMonthlyCents, subscriptionsAvailable } from '../services/subscriptions.js';
+import { storeBuy, storeHome, storeProduct } from '../services/store.js';
 import { clientIp, geoFromHeaders, HttpError, must, productCode, supabase } from '../lib/core.js';
 import { cardOptionFor, createOrder, createOrderSchema, createUpsellOrder, renewOrder, upsellOfferFor, deliveryItems, loadCheckout, quote, syncOrderWithProvider } from '../services/orders.js';
 import { getSettings } from '../services/settings.js';
@@ -145,6 +146,28 @@ publicRouter.post('/orders', orderIpLimiter, orderLimiter, async (req, res) => {
   // cidade/estado: cabeçalhos da CDN quando houver; senão, pela base de IP do próprio servidor
   const result = await createOrder(input, { ip, userAgent: req.get('user-agent') ?? null, geo: { ...geoTrackingFromIp(ip), ...geoFromHeaders(req.headers as any) } });
   res.status(201).json(result);
+});
+
+// ------------------------------------------------------------------ loja (/loja)
+publicRouter.get('/store', async (_req, res) => {
+  res.set('Cache-Control', 'public, max-age=60').json(await storeHome());
+});
+publicRouter.get('/store/p/:slug', async (req, res) => {
+  res.set('Cache-Control', 'public, max-age=60').json(await storeProduct(String(req.params.slug)));
+});
+// compra pelo popup da loja: mesmos limites do checkout (por comprador e por IP)
+const storeBuySchema = z.object({
+  customer: z.object({
+    name: z.string().trim().min(3, 'Informe seu nome completo').max(120),
+    email: z.string().trim().toLowerCase().email('E-mail inválido').max(160),
+    phone: z.string().trim().min(10, 'Informe seu WhatsApp com DDD').max(30),
+  }),
+  tracking: z.record(z.string(), z.unknown()).optional(),
+});
+publicRouter.post('/store/p/:slug/buy', orderIpLimiter, orderLimiter, async (req, res) => {
+  const b = storeBuySchema.parse(req.body);
+  const ip = clientIp(req as any);
+  res.status(201).json(await storeBuy(String(req.params.slug), b, { ip, userAgent: req.get('user-agent') ?? null, geo: { ...geoTrackingFromIp(ip), ...geoFromHeaders(req.headers as any) } }));
 });
 
 const tokenSchema = z.string().regex(/^[a-f0-9]{48}$/);

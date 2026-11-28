@@ -25,6 +25,7 @@ const trackingKeys = [
   'event_id', 'initiate_checkout_event_id', 'purchase_event_id', 'session_id',
   'pt_xid', 'xcod', 'visitor_id', 'fbclid_at', 'add_payment_info_event_id',
   'offer', // página de vendas de upsell (/oferta/slug) onde a compra aconteceu
+  'store', // produto da loja (/loja/p/slug) comprado pelo popup
   'wa', // link do áudio no WhatsApp (/r/TOKEN): de qual áudio veio a venda
 ] as const;
 

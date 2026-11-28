@@ -839,6 +839,54 @@ describe('marketplace multiusuário', () => {
     }
   });
 
+  it('loja (/loja): nichos, só produtos marcados, página do produto e compra pelo popup gerando o Pix', async () => {
+    const P1 = '00000000-0000-4000-8000-000000000001';
+    const P2 = '00000000-0000-4000-8000-000000000002';
+    const { clearStoreCache } = await import('./services/store.js');
+    clearStoreCache();
+    // vazia até marcar "mostrar na loja"
+    expect((await api('GET', '/api/public/store')).body).toEqual({ categories: [], products: [] });
+    // só o Super Admin mexe na loja
+    expect((await as('b', 'GET', '/api/admin/store/products')).status).toBe(403);
+    const cat = await as('owner', 'POST', '/api/admin/store/categories', { name: 'Volta às Aulas', emoji: '🎒' });
+    expect(cat.status).toBe(201);
+    expect(cat.body.slug).toBe('volta-as-aulas');
+    const put = await as('owner', 'PUT', `/api/admin/store/products/${P1}`, { store_visible: true, category_id: cat.body.id, short_description: 'Mais de 200 etiquetas editáveis', long_description: 'Linha 1\nLinha 2', gallery: ['https://img.test/2.webp'], store_featured: true });
+    expect(put.status).toBe(200);
+    expect((await as('owner', 'PUT', `/api/admin/store/products/${P2}`, { gallery: ['javascript:alert(1)'] })).status).toBe(400);
+    const list = (await as('owner', 'GET', '/api/admin/store/products')).body;
+    const p1 = list.products.find((p: any) => p.id === P1);
+    expect(p1).toMatchObject({ store_visible: true, store_featured: true, has_checkout: true });
+    expect(p1.store_slug).toMatch(/^[a-z0-9-]+$/);
+    // outro produto com o mesmo endereço: recusado
+    expect((await as('owner', 'PUT', `/api/admin/store/products/${P2}`, { store_slug: p1.store_slug })).status).toBe(400);
+
+    clearStoreCache();
+    const home = (await api('GET', '/api/public/store')).body;
+    expect(home.categories).toEqual([{ slug: 'volta-as-aulas', name: 'Volta às Aulas', emoji: '🎒', count: 1 }]);
+    expect(home.products).toHaveLength(1); // P2 não foi marcado
+    expect(home.products[0]).toMatchObject({ slug: p1.store_slug, short: 'Mais de 200 etiquetas editáveis', featured: true, category: 'volta-as-aulas' });
+    const page = (await api('GET', `/api/public/store/p/${p1.store_slug}`)).body;
+    expect(page).toMatchObject({ name: p1.name, description: 'Linha 1\nLinha 2', checkout_slug: '8931442' });
+    expect(page.images).toContain('https://img.test/2.webp');
+    expect((await api('GET', '/api/public/store/p/nao-existe')).status).toBe(404);
+    // produto escondido não vende pela loja
+    const hidden = await api('POST', '/api/public/store/p/qualquer-coisa/buy', { customer: { name: 'Ana Lima', email: 'ana.loja@x.com', phone: '11955554444' } });
+    expect(hidden.status).toBe(404);
+    // compra pelo popup: Pix gerado na hora, pedido marcado como venda da loja
+    const buy = await api('POST', `/api/public/store/p/${p1.store_slug}/buy`, { customer: { name: 'Ana Lima', email: 'ana.loja@x.com', phone: '11955554444' }, tracking: { utm_source: 'loja' } });
+    expect(buy.status).toBe(201);
+    expect(buy.body.order.pix_code).toBeTruthy();
+    const o = db.orders.find((x) => x.public_token === buy.body.token)!;
+    expect(o.tracking).toMatchObject({ store: p1.store_slug, utm_source: 'loja' });
+    expect(o.total_cents).toBe(home.products[0].price_cents); // preço do checkout, nunca do navegador
+    expect((await api('POST', `/api/public/store/p/${p1.store_slug}/buy`, { customer: { name: 'A', email: 'x', phone: '1' } })).status).toBe(400);
+    // limpa
+    for (const p of db.products) { delete p.store_visible; delete p.store_slug; delete p.category_id; delete p.store_featured; delete p.gallery; delete p.short_description; delete p.long_description; }
+    db.store_categories = [];
+    clearStoreCache();
+  });
+
   it('produtor cria o próprio produto e não enxerga nada da Prime', async () => {
     const created = await as('b', 'POST', '/api/admin/products', { name: 'Curso do B', price_cents: 990, delivery_type: 'link', delivery_url: 'https://drive.google.com/b', active: true });
     expect(created.status).toBe(201);

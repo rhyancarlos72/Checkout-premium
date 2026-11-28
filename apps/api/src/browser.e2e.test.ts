@@ -993,3 +993,120 @@ describe.skipIf(!RUN)('página upsell modelo Destaque no navegador', () => {
     }
   }, 90_000);
 });
+
+describe.skipIf(!RUN)('loja (/loja) no navegador', () => {
+  const P1 = '00000000-0000-4000-8000-000000000001';
+  const P2 = '00000000-0000-4000-8000-000000000002';
+  beforeAll(async () => {
+    const now = new Date().toISOString();
+    db.store_categories = [
+      { id: '0d000000-0000-4000-8000-000000000001', name: 'Volta às Aulas', slug: 'volta-as-aulas', emoji: '🎒', sort: 0, active: true, created_at: now },
+      { id: '0d000000-0000-4000-8000-000000000002', name: 'Bônus', slug: 'bonus', emoji: '🎁', sort: 1, active: true, created_at: now },
+    ];
+    Object.assign(db.products.find((p) => p.id === P1)!, { store_visible: true, store_slug: 'pack-etiquetas', category_id: '0d000000-0000-4000-8000-000000000001', short_description: 'Mais de 200 etiquetas escolares editáveis no Canva: nome, materiais e cadernos.', long_description: 'O que você recebe:\n• 200+ etiquetas\n• Arquivos editáveis\n• Acesso imediato', image_url: 'https://img.test/s1.svg', gallery: ['https://img.test/s2.svg'], store_featured: true });
+    if (!db.checkouts.some((c) => c.product_id === P2 && c.active)) db.checkouts.push({ id: '00000000-0000-4000-8000-0000000000d2', product_id: P2, slug: '7777702', name: 'Capas', price_cents: 1490, active: true, provider: 'woovi', pix_expires_minutes: 120, theme: {}, fields: { phone: true }, tracking: {}, created_at: now });
+    Object.assign(db.products.find((p) => p.id === P2)!, { store_visible: true, store_slug: 'capas-prontas', category_id: '0d000000-0000-4000-8000-000000000002', short_description: 'Capas prontas para cadernos e apostilas.', image_url: 'https://img.test/s3.svg' });
+    const { clearStoreCache } = await import('./services/store.js');
+    clearStoreCache();
+  });
+  afterAll(async () => {
+    for (const p of db.products) for (const k of ['store_visible', 'store_slug', 'category_id', 'short_description', 'long_description', 'gallery', 'store_featured']) delete p[k];
+    db.store_categories = [];
+    (await import('./services/store.js')).clearStoreCache();
+  });
+
+  it('painel: aba Loja (nichos, mostrar na loja, destaque e editar)', async () => {
+    const { supabase } = await import('./lib/core.js');
+    const uid = '00000000-0000-4000-8000-0000000000ad';
+    db.admins = [{ user_id: uid, role: 'owner', email: 'dono@loja.com' }];
+    (supabase as any).auth.getUser = async (t: string) => (t.startsWith('eyJ') ? { data: { user: { id: uid, email: 'dono@loja.com', factors: [] } }, error: null } : { data: { user: null }, error: { message: 'x' } });
+    const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const jwt = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: uid, email: 'dono@loja.com', aal: 'aal1', exp, role: 'authenticated' })}.sig`;
+    const session = { access_token: jwt, refresh_token: 'r', token_type: 'bearer', expires_in: 3600, expires_at: exp, user: { id: uid, email: 'dono@loja.com', aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {}, factors: [] } };
+    const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, locale: 'pt-BR' });
+    await ctx.addInitScript((x: string) => localStorage.setItem('sb-fake-auth-token', x), JSON.stringify(session));
+    const p = await ctx.newPage();
+    await p.route('https://fake.supabase.co/**', (r: any) => r.fulfill({ json: {} }));
+    await p.route('https://img.test/**', (route: any) => route.fulfill({ contentType: 'image/svg+xml', body: poster(1, 'LOJA') }));
+    const errors: string[] = [];
+    p.on('pageerror', (e: Error) => errors.push(e.message));
+    try {
+      await p.goto(`${base}/admin/loja`);
+      await p.getByRole('heading', { name: 'Loja' }).waitFor({ timeout: 15_000 });
+      await p.getByText(/de \d+ produtos na loja/).waitFor();
+      if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/admin-loja.png`, fullPage: true });
+      // novo nicho
+      await p.getByRole('button', { name: 'Nichos' }).click();
+      await p.getByLabel('Nome do novo nicho').fill('Datas Comemorativas');
+      await p.getByRole('button', { name: /Novo nicho/ }).click();
+      await p.getByText('Datas Comemorativas').waitFor();
+      expect(db.store_categories.some((c) => c.slug === 'datas-comemorativas')).toBe(true);
+      // editar resumo do produto
+      await p.getByRole('button', { name: 'Produtos na loja' }).click();
+      await p.locator('li').filter({ hasText: 'Pack Etiquetas Escolares' }).getByRole('button', { name: /Editar/ }).click();
+      await p.getByLabel(/Resumo/).fill('Resumo novo da vitrine');
+      await p.getByRole('button', { name: 'Salvar', exact: true }).click();
+      await p.getByText('Produto salvo').waitFor();
+      expect(db.products.find((x) => x.id === P1)!.short_description).toBe('Resumo novo da vitrine');
+      expect(errors).toEqual([]);
+    } finally {
+      db.store_categories = db.store_categories.filter((c) => c.slug !== 'datas-comemorativas');
+      db.products.find((x) => x.id === P1)!.short_description = 'Mais de 200 etiquetas escolares editáveis no Canva: nome, materiais e cadernos.';
+      (await import('./services/store.js')).clearStoreCache();
+      await ctx.close();
+    }
+  }, 60_000);
+
+  for (const [label, viewport] of [['computador', { width: 1366, height: 900 }], ['celular', { width: 390, height: 844 }]] as const) {
+    it(`vitrine por nicho, página do produto e compra pelo popup com Pix (${label})`, async () => {
+      const ctx = await browser.newContext({ viewport, locale: 'pt-BR' });
+      const p = await ctx.newPage();
+      const errors: string[] = [];
+      p.on('pageerror', (e: Error) => errors.push(e.message));
+      const imgs: Record<string, string> = { s1: poster(1, 'ETIQUETAS', '#0f766e'), s2: poster(2, 'ETIQUETAS', '#0f766e'), s3: poster(1, 'CAPAS', '#7c2d12') };
+      await p.route('https://img.test/**', (route: any) => route.fulfill({ contentType: 'image/svg+xml', body: imgs[route.request().url().split('/').pop()!.replace('.svg', '')] ?? poster(0, '?') }));
+      try {
+        await p.goto(`${base}/loja`);
+        await p.getByRole('navigation', { name: 'Nichos' }).getByRole('link', { name: /Volta às Aulas/ }).waitFor({ timeout: 15_000 });
+        await p.getByText('2 produtos').waitFor();
+        if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/loja-${label}.png` });
+        // nicho e busca
+        await p.getByRole('navigation', { name: 'Nichos' }).getByRole('link', { name: /Bônus/ }).click();
+        await p.getByText('1 produto').waitFor();
+        expect(await p.getByRole('link', { name: 'Bônus Capas' }).count()).toBeGreaterThan(0);
+        await p.goto(`${base}/loja?q=etiquetas`);
+        await p.getByText('1 produto').waitFor();
+        ok(`[${label}] loja: nichos em abas, busca e contagem de produtos`);
+        // página do produto (dados já no HTML, título do produto)
+        await p.goto(`${base}/loja/p/pack-etiquetas`);
+        await p.getByRole('heading', { name: 'Pack Etiquetas Escolares', level: 1 }).waitFor();
+        expect(await p.title()).toContain('Pack Etiquetas Escolares');
+        await p.getByText('Arquivos editáveis').waitFor();
+        expect(await p.locator('meta[property="og:image"]').getAttribute('content')).toBe('https://img.test/s1.svg');
+        if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/loja-produto-${label}.png`, fullPage: true });
+        // compra pelo popup: sem sair da página
+        await p.getByRole('button', { name: /^Comprar (agora|por)/ }).filter({ visible: true }).first().click();
+        const sheet = p.getByRole('dialog', { name: 'Comprar' });
+        await sheet.getByLabel('Nome completo').fill('Carla Souza');
+        await sheet.getByLabel(/E-mail/).fill(`carla.loja.${label}@x.com`);
+        await sheet.getByLabel('WhatsApp').fill('11966665555');
+        await sheet.getByRole('button', { name: /Pagar .* com Pix/ }).click();
+        await sheet.getByRole('button', { name: 'Copiar código Pix' }).waitFor();
+        expect(p.url()).toContain('/loja/p/pack-etiquetas');
+        if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/loja-pix-${label}.png` });
+        const cust = db.customers.find((c) => c.email === `carla.loja.${label}@x.com`)!;
+        const o = db.orders.find((x) => x.customer_id === cust.id && x.tracking?.store === 'pack-etiquetas')!;
+        expect(o.status).toBe('pending');
+        await pay(o.id);
+        await sheet.getByText('Pagamento aprovado!').waitFor({ timeout: 15_000 });
+        await sheet.getByRole('button', { name: 'Continuar comprando' }).waitFor();
+        ok(`[${label}] loja: popup gera o Pix na própria página e mostra "Pagamento aprovado" com o acesso`);
+        expect(await p.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1)).toBe(false);
+        expect(errors).toEqual([]);
+      } finally {
+        await ctx.close();
+      }
+    }, 60_000);
+  }
+});
