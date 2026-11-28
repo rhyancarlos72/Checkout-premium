@@ -19,6 +19,8 @@ interface StoreProduct {
   club: boolean;
   price_cents: number;
   has_checkout: boolean;
+  /** entrega cadastrada (link, arquivo ou área de membros): sem ela o produto não aparece na loja */
+  has_delivery?: boolean;
   store_visible: boolean;
   store_slug: string | null;
   category_id: string | null;
@@ -121,6 +123,7 @@ function ProductsTab() {
                       {brl(p.price_cents)}
                       {p.store_slug && p.store_visible ? <> · <a href={`/loja/p/${p.store_slug}`} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline">/loja/p/{p.store_slug}</a></> : null}
                       {p.store_visible && !p.short_description && !p.description ? <span className="text-amber-600"> · sem descrição</span> : null}
+                      {p.has_delivery === false ? <span className="font-semibold text-red-600"> · sem entrega cadastrada: não aparece na loja (Produtos → Entrega)</span> : null}
                     </p>
                   </div>
                 </div>

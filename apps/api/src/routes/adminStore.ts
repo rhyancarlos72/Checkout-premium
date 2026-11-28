@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { HttpError, must, productCode } from '../lib/core.js';
 // filtro por organização: o Super Admin vê os produtos da Prime
 import { tenantDb as supabase } from '../lib/tenant.js';
-import { categorySchema, clearStoreCache, slugify, SQL_STORE, storeMissing, storeProductSchema, uniqueStoreSlug } from '../services/store.js';
+import { categorySchema, clearStoreCache, hasDelivery, slugify, SQL_STORE, storeMissing, storeProductSchema, uniqueStoreSlug } from '../services/store.js';
 
 /** Painel → Loja: nichos e os campos de cada produto na vitrine (/loja). Montado em /api/admin/store (só o Super Admin). */
 export const adminStoreRouter = Router();
@@ -72,6 +72,7 @@ adminStoreRouter.get('/products', async (_req, res) => {
         club: Boolean(p.club),
         price_cents: ck?.price_cents ?? p.price_cents,
         has_checkout: Boolean(ck),
+        has_delivery: hasDelivery(p),
         store_visible: Boolean(p.store_visible),
         store_slug: p.store_slug ?? null,
         category_id: p.category_id ?? null,

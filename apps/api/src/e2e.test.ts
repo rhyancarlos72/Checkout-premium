@@ -883,6 +883,15 @@ describe('marketplace multiusuário', () => {
     expect(page).toMatchObject({ name: p1.name, description: 'Linha 1\nLinha 2', checkout_slug: '8931442' });
     expect(page.images).toContain('https://img.test/2.webp');
     expect((await api('GET', '/api/public/store/p/nao-existe')).status).toBe(404);
+    // produto sem entrega cadastrada some da loja (o cliente pagaria e não receberia nada)
+    const prodP1 = db.products.find((x) => x.id === P1)!;
+    const savedDel = { t: prodP1.delivery_type, u: prodP1.delivery_url, m: prodP1.members_enabled };
+    Object.assign(prodP1, { delivery_type: 'none', delivery_url: null, members_enabled: false });
+    clearStoreCache();
+    expect((await api('GET', '/api/public/store')).body.products).toHaveLength(0);
+    expect((await as('owner', 'GET', '/api/admin/store/products')).body.products.find((x: any) => x.id === P1).has_delivery).toBe(false);
+    Object.assign(prodP1, { delivery_type: savedDel.t, delivery_url: savedDel.u, members_enabled: savedDel.m });
+    clearStoreCache();
     // produto escondido não vende pela loja
     const hidden = await api('POST', '/api/public/store/p/qualquer-coisa/buy', { customer: { name: 'Ana Lima', email: 'ana.loja@x.com', phone: '11955554444' } });
     expect(hidden.status).toBe(404);

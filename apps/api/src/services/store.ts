@@ -15,6 +15,9 @@ export const slugify = (s: string) =>
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 60);
+/** O produto entrega algo? Área de membros, link ou arquivo cadastrado. */
+export const hasDelivery = (p: { members_enabled?: boolean; delivery_type?: string; delivery_url?: string | null }) =>
+  Boolean(p.members_enabled || ((p.delivery_type === 'link' || p.delivery_type === 'file') && p.delivery_url && String(p.delivery_url).trim()));
 export const STORE_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$/;
 /** Erro de banco sem o SQL da loja (colunas/tabela novas). */
 export const storeMissing = (e: { message?: string } | null) => !!e && /store_|category_id|short_description|long_description|gallery|schema cache|does not exist/i.test(e.message ?? '');
@@ -55,7 +58,8 @@ async function catalog(): Promise<Catalog> {
     if (storeMissing(error)) return { categories: [], products: [], byId: new Map(), checkoutOf: new Map() };
     throw new HttpError(500, 'Loja indisponível');
   }
-  const list = ((prods ?? []) as any[]).filter((p) => !p.club && p.store_slug); // Clube (mensalidade) fica fora da loja
+  // fora da loja: Clube (mensalidade) e produto sem entrega cadastrada (o cliente pagaria e não receberia nada)
+  const list = ((prods ?? []) as any[]).filter((p) => !p.club && p.store_slug && hasDelivery(p));
   const ids = list.length ? list.map((p) => p.id) : ['00000000-0000-0000-0000-000000000000'];
   const { data: cks } = await supabase.from('checkouts').select('id, slug, product_id, price_cents, active, created_at, tracking').in('product_id', ids).eq('active', true).order('created_at', { ascending: true });
   const checkoutOf = new Map<string, any>();
