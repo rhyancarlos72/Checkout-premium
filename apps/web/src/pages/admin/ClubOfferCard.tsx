@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Gift } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Button, Card, cn, Field, Input, Select, Switch, useToast } from '@/components/ui';
+import { Button, Card, cn, Field, Input, Select, Switch, Textarea, useToast } from '@/components/ui';
 import { adminApi, ApiError } from '@/lib/api';
 import { brl } from '@/lib/format';
 
@@ -15,7 +15,7 @@ type Cfg = {
   discounts: Record<Channel, number>;
   emailDelayHours: number;
   badge: string;
-  imported: { enabled: boolean; startPerDay: number; rampPerDay: number; maxPerDay: number; productLabel: string; startedAt: string | null; paused_reason: string | null };
+  imported: { enabled: boolean; startPerDay: number; rampPerDay: number; maxPerDay: number; productLabel: string; style: 'pessoal' | 'visual'; signature: string; clubItems: string[]; startedAt: string | null; paused_reason: string | null };
 };
 type Data = {
   config: Cfg;
@@ -43,7 +43,8 @@ export function ClubOfferCard() {
     if (q.data && !c) setC(q.data.config);
   }, [q.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const save = useMutation({
-    mutationFn: (v: Cfg) => adminApi.put('/club-offer', v),
+    // linhas vazias da lista do Clube saem antes de salvar
+    mutationFn: (v: Cfg) => adminApi.put('/club-offer', { ...v, imported: { ...v.imported, clubItems: v.imported.clubItems.map((t) => t.trim()).filter((t) => t.length >= 2) } }),
     onSuccess: () => (toast.ok('Oferta do Clube salva'), qc.invalidateQueries({ queryKey: ['club-offer'] })),
     onError: (e) => toast.err(e instanceof ApiError ? e.message : 'Não foi possível salvar'),
   });
@@ -149,6 +150,20 @@ function ImportedBox({ c, setC, stats }: { c: Cfg; setC: (c: Cfg) => void; stats
         <Field label="Máximo por dia"><Input type="number" min={10} value={im.maxPerDay} onChange={(e) => set({ maxPerDay: Math.max(10, Number(e.target.value) || 10) })} /></Field>
         <Field label="Selo do produto"><Input value={im.productLabel} maxLength={40} onChange={(e) => set({ productLabel: e.target.value })} /></Field>
       </div>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <Field label="Estilo do e-mail" hint={im.style === 'pessoal' ? 'Texto simples, como um e-mail de pessoa: tende a cair na caixa principal' : 'Com imagens e botões: costuma ir para Promoções'}>
+          <Select value={im.style} onChange={(e) => set({ style: e.target.value as 'pessoal' | 'visual' })}>
+            <option value="pessoal">Pessoal (recomendado)</option>
+            <option value="visual">Visual (com imagens)</option>
+          </Select>
+        </Field>
+        <Field label="Quem assina" hint="Ex.: Rhyan, da Prime Pay (aparece também como remetente)">
+          <Input value={im.signature} maxLength={60} onChange={(e) => set({ signature: e.target.value })} placeholder="Equipe da loja" />
+        </Field>
+      </div>
+      <Field label="O que tem dentro do Clube (uma linha por item, como exemplos, sem número exato de materiais)" className="mt-3">
+        <Textarea rows={6} value={im.clubItems.join('\n')} onChange={(e) => set({ clubItems: e.target.value.split('\n').map((t) => t.trimStart()).slice(0, 8) })} />
+      </Field>
       <div className="mt-3 flex flex-col gap-2 sm:flex-row">
         <Input type="email" placeholder="seu e-mail para o teste" value={to} onChange={(e) => setTo(e.target.value)} />
         <Button variant="secondary" className="shrink-0" loading={test.isPending} disabled={!/@/.test(to)} onClick={() => test.mutate()}>Enviar teste</Button>

@@ -33,6 +33,22 @@ export const clubOfferSchema = z.object({
       maxPerDay: z.number().int().min(1).max(20000).default(1500),
       /** selo do produto no e-mail */
       productLabel: z.string().trim().max(40).default('✨ VERSÃO ATUALIZADA'),
+      /** "pessoal" (texto simples, tende a ir para a caixa principal) ou "visual" (com cards e imagens) */
+      style: z.enum(['pessoal', 'visual']).default('pessoal'),
+      /** quem assina (ex.: "Rhyan, da Prime Pay"); vazio = "Equipe {loja}" */
+      signature: z.string().trim().max(60).default(''),
+      /** o que tem dentro do Clube, como exemplos (sem números exatos de materiais) */
+      clubItems: z
+        .array(z.string().trim().min(2).max(120))
+        .max(8)
+        .default([
+          '📚 Mais de 5.500 atividades prontas para imprimir',
+          '🔤 Alfabetização: letras de A a Z, sílabas simples e complexas',
+          '➗ Matemática: geometria, números e sólidos geométricos',
+          '🏷️ Etiquetas escolares e convites editáveis no Canva',
+          '🎨 Mais de 12 mil artes para Canva e mockups',
+          '🎄 Datas comemorativas e Natal',
+        ]),
       startedAt: z.string().nullable().default(null),
       paused_reason: z.string().nullable().default(null),
     })
@@ -312,6 +328,8 @@ export async function returningEmailFor(c: Contact, to?: string) {
     : [];
   const percent = cfg.discounts.email;
   return {
+    style: cfg.imported.style,
+    signature: cfg.imported.signature || undefined,
     to: (to ?? c.email)!,
     name: c.first_name || c.name || '',
     boughtName: c.last_product || 'um material',
@@ -332,8 +350,8 @@ export async function returningEmailFor(c: Contact, to?: string) {
       firstCents: withDiscount(club.monthly_cents, percent),
       monthlyCents: club.monthly_cents,
       percent,
-      items: contents.items,
-      modules: contents.modules,
+      items: cfg.imported.clubItems.length ? cfg.imported.clubItems : contents.items,
+      modules: 0, // sem número exato de materiais no e-mail
     },
   };
 }
@@ -423,7 +441,7 @@ export async function sendImportedEmails(now = Date.now()) {
 export async function sendImportedTest(to: string) {
   const { data } = await supabase.from('wa_contacts').select('id, name, first_name, email, last_product, last_purchase').not('email', 'is', null).not('last_product', 'is', null).order('last_purchase', { ascending: false, nullsFirst: false }).limit(1);
   const c = (data?.[0] as Contact) ?? { id: '00000000-0000-4000-8000-000000000000', name: 'Cliente Teste', first_name: 'Cliente', email: to, last_product: null, last_purchase: null };
-  const mail = await returningEmailFor({ ...c, name: 'Você', first_name: 'Você' }, to);
+  const mail = await returningEmailFor(c, to);
   if (!mail) return { ok: false, message: 'Clube não encontrado' };
   const { sendReturningEmail } = await import('./email.js');
   const ok = await sendReturningEmail(mail, `imp-test-${Date.now()}`, 'imported_email_test');

@@ -525,6 +525,10 @@ export function buildClubOfferEmail(p: ClubOfferEmail, storeName: string) {
  * 2º o Clube como opção "leve tudo", com o que tem dentro e o desconto do 1º mês. Sem o produto na loja: só o Clube.
  */
 export type ReturningEmail = {
+  /** "pessoal": texto simples, sem imagens nem botões (tende a ir para a caixa principal); "visual": com cards */
+  style?: 'pessoal' | 'visual';
+  /** quem assina o e-mail pessoal (ex.: "Rhyan, da Prime Pay") */
+  signature?: string;
   to: string;
   name: string;
   boughtName: string;
@@ -532,6 +536,7 @@ export type ReturningEmail = {
   club: { name: string; image: string | null; url: string; firstCents: number; monthlyCents: number; percent: number; items: string[]; modules: number };
 };
 export function buildReturningEmail(p: ReturningEmail, storeName: string) {
+  if (p.style !== 'visual') return buildPersonalReturningEmail(p, storeName);
   const firstRaw = (p.name.trim().split(/\s+/)[0] ?? '').replace(/^./, (c) => c.toUpperCase());
   const hi = firstRaw ? `${escapeHtml(firstRaw)}, ` : '';
   const unsub = unsubscribeUrl(p.to);
@@ -543,7 +548,7 @@ export function buildReturningEmail(p: ReturningEmail, storeName: string) {
     ? `
   <tr><td style="padding:0 24px">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:2px solid #16a34a;border-radius:16px;overflow:hidden">
-      ${p.product.image ? `<tr><td style="background:#f8fafc"><img src="${escapeHtml(p.product.image)}" width="492" alt="${escapeHtml(p.product.name)}" style="display:block;width:100%;height:auto;max-height:420px;object-fit:contain"></td></tr>` : ''}
+      ${p.product.image ? `<tr><td style="background:#f8fafc"><img src="${escapeHtml(p.product.image)}" width="492" alt="${escapeHtml(p.product.name)}" style="display:block;width:100%;max-width:492px;height:auto;margin:0 auto;border:0"></td></tr>` : ''}
       <tr><td style="padding:18px 20px 6px">
         <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#dcfce7;color:#166534;font-size:12px;font-weight:700">${escapeHtml(p.product.label || '✨ VERSÃO ATUALIZADA')}</span>
         <p style="margin:10px 0 4px;font-size:20px;font-weight:800;line-height:1.3;color:#111827">${escapeHtml(p.product.name)}</p>
@@ -564,7 +569,7 @@ export function buildReturningEmail(p: ReturningEmail, storeName: string) {
           <td valign="top">
             ${c.percent ? `<span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#ea580c;color:#fff;font-size:12px;font-weight:800">${c.percent}% OFF NO 1º MÊS</span>` : ''}
             <p style="margin:8px 0 0;font-size:19px;font-weight:800;line-height:1.3;color:#111827">${escapeHtml(c.name)}</p>
-            <p style="margin:2px 0 0;font-size:13px;color:#9a3412">${c.modules ? `${c.modules} materiais · ` : ''}novidades toda semana</p>
+            <p style="margin:2px 0 0;font-size:13px;color:#9a3412">Tudo em um só lugar, com novidades toda semana</p>
           </td>
         </tr></table>
         <p style="margin:14px 0 6px;font-size:14px;font-weight:700;color:#111827">O que tem dentro:</p>
@@ -596,6 +601,45 @@ export function buildReturningEmail(p: ReturningEmail, storeName: string) {
   return { subject, html };
 }
 
+/**
+ * Versão "pessoal" do e-mail de retorno: parece um e-mail escrito por uma pessoa (sem banner, sem imagem grande,
+ * sem botões coloridos, links no texto). É o que o Gmail costuma deixar na caixa principal, e não em Promoções.
+ */
+function buildPersonalReturningEmail(p: ReturningEmail, storeName: string) {
+  const firstRaw = (p.name.trim().split(/\s+/)[0] ?? '').replace(/^./, (c) => c.toUpperCase());
+  const unsub = unsubscribeUrl(p.to);
+  const c = p.club;
+  const a = (href: string, label: string) => `<a href="${escapeHtml(href)}" style="color:#15803d;font-weight:600">${escapeHtml(label)}</a>`;
+  const para = (t: string) => `<p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#1f2937">${t}</p>`;
+  const sign = escapeHtml(p.signature || `Equipe ${storeName}`);
+  const until = new Date(Date.now() + 7 * 86_400_000).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', timeZone: 'America/Sao_Paulo' });
+  const body = [
+    para(`${firstRaw ? `Oi, ${escapeHtml(firstRaw)}! Tudo bem?` : 'Oi! Tudo bem?'}`),
+    para(`Um tempo atrás você levou o <b>${escapeHtml(p.boughtName)}</b> com a gente${p.product ? ', e passei aqui para te avisar: ele foi atualizado.' : '.'}`),
+    p.product ? para(`Se quiser baixar a versão nova, está aqui: ${a(p.product.url, `${p.product.name} (${formatBRL(p.product.priceCents)})`)}`) : '',
+    para(`${p.product ? 'E uma novidade que acho que você vai gostar:' : 'Passei aqui para te contar uma novidade:'} criamos o <b>${escapeHtml(c.name)}</b>, onde juntamos os nossos materiais em um lugar só, com coisa nova toda semana. Lá dentro tem, por exemplo:`),
+    `<ul style="margin:0 0 16px;padding-left:20px;font-size:16px;line-height:1.65;color:#1f2937">${c.items.map((t) => `<li style="margin:0 0 4px">${escapeHtml(t)}</li>`).join('')}</ul>`,
+    para(
+      c.percent
+        ? `Para quem já é cliente, o 1º mês sai por <b>${formatBRL(c.firstCents)}</b> (${c.percent}% de desconto, até ${until}), e depois ${formatBRL(c.monthlyCents)}/mês. Dá para cancelar quando quiser.`
+        : `Fica ${formatBRL(c.monthlyCents)}/mês e dá para cancelar quando quiser.`,
+    ),
+    para(`É só entrar por aqui: ${a(c.url, `quero conhecer o ${c.name}`)}`),
+    para('Qualquer dúvida, é só responder este e-mail.'),
+    para(`Um abraço,<br>${sign}`),
+  ].join('');
+  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(p.boughtName)}</title></head>
+<body style="margin:0;padding:0;background:#ffffff;font-family:Arial,Helvetica,sans-serif">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:20px 16px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px"><tr><td>
+${body}
+<p style="margin:28px 0 0;font-size:12px;line-height:1.5;color:#9ca3af">Você recebeu este e-mail porque já comprou um material nosso. Se não quiser mais receber, <a href="${escapeHtml(unsub)}" style="color:#9ca3af">clique aqui</a>.</p>
+</td></tr></table></td></tr></table></body></html>`;
+  // assunto curto e pessoal, sem "%", "OFF", preço ou emoji (sinais clássicos de Promoções)
+  const subject = p.product ? `${firstRaw ? `${firstRaw}, ` : ''}seu ${p.boughtName} foi atualizado` : `${firstRaw ? `${firstRaw}, ` : ''}uma novidade pra você`;
+  return { subject, html };
+}
+
 /** Envia o e-mail de retorno (contato importado), com o descadastro em 1 clique. */
 export async function sendReturningEmail(p: ReturningEmail, ref: string, event = 'imported_email') {
   if (await isUnsubscribed(p.to)) return false;
@@ -605,7 +649,8 @@ export async function sendReturningEmail(p: ReturningEmail, ref: string, event =
   const unsub = unsubscribeUrl(p.to);
   const from = mailConfig().from;
   return send(p.to, subject, html, null as any, event, {
-    fromName: storeName,
+    // remetente com nome de pessoa (ex.: "Rhyan | Prime Pay") ajuda a cair na caixa principal
+    fromName: p.signature ? p.signature.replace(/,\s*d[ao]\s+/i, ' | ') : storeName,
     replyTo: store.supportEmail || undefined,
     headers: {
       'List-Unsubscribe': `<${unsub}>${from ? `, <mailto:${from}?subject=descadastrar>` : ''}`,
