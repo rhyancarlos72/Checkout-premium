@@ -937,6 +937,58 @@ describe('marketplace multiusuário', () => {
     expect((await as('owner', 'PUT', '/api/admin/integrations/google', { driveApiKey: '' })).status).toBe(200);
   });
 
+  it('Clube automático: nichos da loja viram seções e os produtos viram módulos com o link (atualiza e remove sozinho)', async () => {
+    const CLUB = '00000000-0000-4000-8000-000000000003';
+    const P1 = '00000000-0000-4000-8000-000000000001';
+    const P2 = '00000000-0000-4000-8000-000000000002';
+    const now = new Date().toISOString();
+    db.store_categories = [
+      { id: '0d000000-0000-4000-8000-0000000000a1', name: 'Alfabetização', slug: 'alfabetizacao', emoji: '🔤', sort: 0, active: true, created_at: now },
+      { id: '0d000000-0000-4000-8000-0000000000a2', name: 'Odontologia', slug: 'odonto', emoji: null, sort: 1, active: true, created_at: now },
+    ];
+    const p1 = db.products.find((x) => x.id === P1)!;
+    const p2 = db.products.find((x) => x.id === P2)!;
+    const saved = [{ ...p1 }, { ...p2 }];
+    Object.assign(p1, { category_id: '0d000000-0000-4000-8000-0000000000a1', delivery_type: 'link', delivery_url: 'https://drive.google.com/drive/folders/ETIQUETAS1' });
+    Object.assign(p2, { category_id: '0d000000-0000-4000-8000-0000000000a2', delivery_type: 'link', delivery_url: 'https://drive.google.com/drive/folders/ODONTO1' });
+    db.settings = db.settings.filter((x) => x.key !== 'club_auto');
+    try {
+      expect((await as('b', 'PUT', '/api/admin/members/club-auto', { product_id: CLUB, category_ids: [] })).status).toBe(403);
+      const r = await as('owner', 'PUT', '/api/admin/members/club-auto', { product_id: CLUB, category_ids: ['0d000000-0000-4000-8000-0000000000a1'] });
+      expect(r.status).toBe(200);
+      expect(r.body.last_sync).toMatchObject({ added: 1, removed: 0 });
+      const sec = db.member_sections.find((x) => x.product_id === CLUB && x.title === '🔤 Alfabetização')!;
+      expect(sec).toBeTruthy();
+      const mod = db.member_modules.find((x) => x.section_id === sec.id)!;
+      expect(mod).toMatchObject({ product_id: CLUB, title: p1.name });
+      const les = db.member_lessons.find((x) => x.module_id === mod.id)!;
+      expect(les.attachments).toEqual([{ name: `Abrir ${p1.name}`, url: 'https://drive.google.com/drive/folders/ETIQUETAS1' }]);
+      expect(db.member_modules.some((x) => x.title === p2.name && x.product_id === CLUB)).toBe(false); // Odontologia não marcada
+      // link novo: atualiza (sem duplicar)
+      p1.delivery_url = 'https://drive.google.com/drive/folders/ETIQUETAS2';
+      const s2 = await as('owner', 'POST', '/api/admin/members/club-auto/sync', {});
+      expect(s2.body.last_sync).toMatchObject({ added: 0, updated: 1 });
+      expect(db.member_lessons.find((x) => x.module_id === mod.id)!.attachments[0].url).toBe('https://drive.google.com/drive/folders/ETIQUETAS2');
+      expect(db.member_modules.filter((x) => x.product_id === CLUB && x.section_id === sec.id)).toHaveLength(1);
+      // sem link: fica de fora e aparece na lista
+      p1.delivery_url = null;
+      const s3 = await as('owner', 'POST', '/api/admin/members/club-auto/sync', {});
+      expect(s3.body.last_sync).toMatchObject({ removed: 1, skipped: [p1.name] });
+      // desmarcar o nicho: a seção automática sai; seções feitas à mão continuam
+      const manual = db.member_sections.filter((x) => x.product_id === CLUB && x.id !== sec.id).length;
+      await as('owner', 'PUT', '/api/admin/members/club-auto', { product_id: CLUB, category_ids: [] });
+      expect(db.member_sections.some((x) => x.id === sec.id)).toBe(false);
+      expect(db.member_sections.filter((x) => x.product_id === CLUB).length).toBe(manual);
+    } finally {
+      Object.assign(p1, saved[0]);
+      Object.assign(p2, saved[1]);
+      delete p1.category_id;
+      delete p2.category_id;
+      db.store_categories = [];
+      db.settings = db.settings.filter((x) => x.key !== 'club_auto');
+    }
+  });
+
   it('produtor cria o próprio produto e não enxerga nada da Prime', async () => {
     const created = await as('b', 'POST', '/api/admin/products', { name: 'Curso do B', price_cents: 990, delivery_type: 'link', delivery_url: 'https://drive.google.com/b', active: true });
     expect(created.status).toBe(201);

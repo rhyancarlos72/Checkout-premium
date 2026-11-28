@@ -99,6 +99,7 @@ adminStoreRouter.put('/products/:id', async (req, res) => {
   const r = await supabase.from('products').update(patch).eq('id', id).select('id').single();
   fail(r.error);
   clearStoreCache();
+  if ('category_id' in b) void import('../services/clubAuto.js').then((m) => m.syncClubAuto()).catch(() => {}); // nicho mudou: atualiza o Clube
   res.json({ ok: true });
 });
 // todos de uma vez: mostrar/esconder vários produtos (ex.: "mostrar todos")

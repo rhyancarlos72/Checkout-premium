@@ -5,6 +5,7 @@ import { HttpError, must, productCode } from '../lib/core.js';
 import { currentOrgId, isOwnerOrg, tenantDb as supabase } from '../lib/tenant.js';
 import { importDrivePdf } from '../services/memberFiles.js';
 import { getMembersConfig, memberTabs, saveMembersConfig } from '../services/members.js';
+import { getClubAuto, setClubAuto, syncClubAuto } from '../services/clubAuto.js';
 import crypto from 'node:crypto';
 
 /** Painel → Área de membros: seções, módulos e aulas de cada produto. (montado em /api/admin/members) */
@@ -213,6 +214,36 @@ adminMembersRouter.post('/reorder', async (req, res) => {
   const table = { sections: 'member_sections', modules: 'member_modules', lessons: 'member_lessons' }[b.kind];
   await Promise.all(b.ids.map((id, i) => supabase.from(table).update({ sort: i }).eq('id', id)));
   res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------- Clube automático (nichos da loja → Clube). Só o Super Admin.
+const onlySuper = (req: any) => {
+  if (!req.isSuperAdmin) throw new HttpError(403, 'Só o administrador da plataforma');
+};
+adminMembersRouter.get('/club-auto', async (req, res) => {
+  onlySuper(req);
+  const [cfg, { data: cats }, { data: prods }] = await Promise.all([
+    getClubAuto(),
+    supabase.from('store_categories').select('id, name, emoji, sort').order('sort', { ascending: true }),
+    supabase.from('products').select('id, name, club, members_enabled').eq('active', true),
+  ]);
+  res.json({
+    ...cfg,
+    map: undefined,
+    modules: Object.keys(cfg.map.modules).length,
+    categories: cats ?? [],
+    clubs: ((prods ?? []) as any[]).filter((p) => p.club || p.members_enabled).map((p) => ({ id: p.id, name: p.name })),
+  });
+});
+adminMembersRouter.put('/club-auto', async (req, res) => {
+  onlySuper(req);
+  const r = await setClubAuto(req.body);
+  res.json({ ok: true, last_sync: r.last_sync });
+});
+adminMembersRouter.post('/club-auto/sync', async (req, res) => {
+  onlySuper(req);
+  const r = await syncClubAuto();
+  res.json({ ok: true, last_sync: r.last_sync });
 });
 
 // ---------------------------------------------------------------- vitrine "Produtos adicionais" da área do aluno

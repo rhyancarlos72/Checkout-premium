@@ -148,6 +148,12 @@ export async function runJobs() {
     await runSubscriptionJobs().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Rotina das assinaturas falhou'));
     await scheduleUpsell2().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Última chamada do upsell falhou'));
     await runUpsellBackfill().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Upsell para compradores antigos falhou'));
+    // Clube automático: puxa produto novo/link novo dos nichos escolhidos (no máximo 1 vez por hora)
+    await (async () => {
+      const { getClubAuto, syncClubAuto } = await import('./clubAuto.js');
+      const c = await getClubAuto();
+      if (c.product_id && c.category_ids.length && (!c.last_sync || Date.now() - new Date(c.last_sync.at).getTime() > 3600_000)) await syncClubAuto();
+    })().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Clube automático falhou'));
     await refreshPendingInvoices();
   } catch (e) {
     logger.error({ err: e }, 'Jobs falharam');

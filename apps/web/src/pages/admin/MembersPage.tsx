@@ -91,6 +91,7 @@ function CourseEditor({ productId, onBack }: { productId: string; onBack: () => 
   const refresh = () => qc.invalidateQueries({ queryKey: ['members-admin'] });
   const [newSection, setNewSection] = useState('');
   const [editingModule, setEditingModule] = useState<{ sectionId: string; module: Module | null } | null>(null);
+  const me = useMe().data;
 
   const run = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
@@ -138,6 +139,8 @@ function CourseEditor({ productId, onBack }: { productId: string; onBack: () => 
           </div>
         </div>
       </Card>
+
+      {me?.superAdmin && <ClubAutoCard productId={productId} onSynced={refresh} />}
 
       <TabsCard tabs={d.tabs} ready={d.tabs_ready} sections={d.sections} onSave={(tabs) => run.mutate(() => adminApi.put(`/members/products/${productId}/tabs`, { tabs }))} />
 
@@ -213,6 +216,64 @@ function IconBtn({ label, onClick, children, danger }: { label: string; onClick:
     <button type="button" onClick={onClick} aria-label={label} title={label} className={cn('rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-100', danger ? 'hover:text-red-600' : 'hover:text-zinc-700')}>
       {children}
     </button>
+  );
+}
+
+// ------------------------------------------------------------------ Clube automático (nichos da loja → este curso)
+type ClubAuto = {
+  product_id: string | null;
+  category_ids: string[];
+  modules: number;
+  categories: { id: string; name: string; emoji: string | null }[];
+  last_sync: { at: string; added: number; updated: number; removed: number; skipped: string[] } | null;
+};
+/** Monta o curso sozinho com os produtos dos nichos marcados (cada nicho = seção, cada produto = módulo com o link). */
+function ClubAutoCard({ productId, onSynced }: { productId: string; onSynced: () => void }) {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['members-admin', 'club-auto'], queryFn: () => adminApi.get<ClubAuto>('/members/club-auto') });
+  const [picked, setPicked] = useState<string[] | null>(null);
+  const done = (r: { last_sync: ClubAuto['last_sync'] }) => {
+    qc.invalidateQueries({ queryKey: ['members-admin', 'club-auto'] });
+    onSynced();
+    setPicked(null);
+    toast.ok(r.last_sync ? `Clube atualizado: ${r.last_sync.added} novo(s), ${r.last_sync.updated} atualizado(s), ${r.last_sync.removed} removido(s)` : 'Salvo');
+  };
+  const save = useMutation({ mutationFn: (ids: string[]) => adminApi.put<{ last_sync: ClubAuto['last_sync'] }>('/members/club-auto', { product_id: ids.length ? productId : null, category_ids: ids }), onSuccess: done, onError: (e) => toast.err(errMsg(e)) });
+  const sync = useMutation({ mutationFn: () => adminApi.post<{ last_sync: ClubAuto['last_sync'] }>('/members/club-auto/sync'), onSuccess: done, onError: (e) => toast.err(errMsg(e)) });
+  const c = q.data;
+  if (!c) return null;
+  const mine = c.product_id === productId;
+  const other = c.product_id && !mine;
+  const sel = picked ?? (mine ? c.category_ids : []);
+  const toggle = (id: string) => setPicked(sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]);
+  return (
+    <Card>
+      {toast.node}
+      <p className="font-semibold">Montar pelos nichos da loja (automático)</p>
+      <p className="mt-1 text-sm text-zinc-500">Cada nicho marcado vira uma seção e cada produto dele vira um módulo com a foto e o link do material. Produto novo, link novo ou mudança de nicho entram sozinhos (a cada hora ou no botão). As seções feitas à mão continuam como estão.</p>
+      {other && <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">Outro curso já usa o modo automático. Salvar aqui passa o automático para este curso.</p>}
+      {!c.categories.length ? (
+        <p className="mt-3 text-sm text-zinc-500">Crie os nichos em Loja → Nichos primeiro.</p>
+      ) : (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {c.categories.map((cat) => (
+            <label key={cat.id} className={cn('flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-sm transition', sel.includes(cat.id) ? 'border-blue-500 bg-blue-50 text-blue-800' : 'border-zinc-300 text-zinc-700')}>
+              <input type="checkbox" className="h-4 w-4 accent-blue-600" checked={sel.includes(cat.id)} onChange={() => toggle(cat.id)} />
+              {cat.emoji ? `${cat.emoji} ` : ''}{cat.name}
+            </label>
+          ))}
+        </div>
+      )}
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <Button size="sm" loading={save.isPending} disabled={picked === null} onClick={() => save.mutate(sel)}>Salvar e montar</Button>
+        {mine && <Button size="sm" variant="secondary" loading={sync.isPending} onClick={() => sync.mutate()}>Sincronizar agora</Button>}
+        {mine && c.last_sync && <span className="text-xs text-zinc-500">{c.modules} módulo(s) automáticos · última vez {new Date(c.last_sync.at).toLocaleString('pt-BR')}</span>}
+      </div>
+      {mine && (c.last_sync?.skipped.length ?? 0) > 0 && (
+        <p className="mt-2 text-xs text-amber-700">Sem link de entrega (entram quando você cadastrar o link em Produtos → Entrega): {c.last_sync!.skipped.join(', ')}</p>
+      )}
+    </Card>
   );
 }
 
