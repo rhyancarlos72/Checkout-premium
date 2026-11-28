@@ -15,6 +15,7 @@ type Cfg = {
   discounts: Record<Channel, number>;
   emailDelayHours: number;
   badge: string;
+  imported: { enabled: boolean; startPerDay: number; rampPerDay: number; maxPerDay: number; productLabel: string; startedAt: string | null; paused_reason: string | null };
 };
 type Data = {
   config: Cfg;
@@ -24,6 +25,7 @@ type Data = {
   clubs: { id: string; name: string }[];
   pix_auto: boolean;
   emails_30d: number;
+  imported: { sent: number; today: number; quota: number; contacts: number; remaining: number; enabled: boolean; paused_reason: string | null };
 };
 const LABEL: Record<Channel, { name: string; hint: string }> = {
   bump: { name: 'Order bump no checkout', hint: 'Caixinha “leve também” em todos os checkouts (menos o do Clube). Só aparece com o Pix Automático ligado.' },
@@ -105,9 +107,53 @@ export function ClubOfferCard() {
           </li>
         ))}
       </ul>
+      <ImportedBox c={c} setC={setC} stats={d.imported} />
+
       <div className="mt-4 flex justify-end">
         <Button loading={save.isPending} disabled={!dirty} onClick={() => save.mutate(c)}>Salvar oferta</Button>
       </div>
     </Card>
+  );
+}
+
+/** E-mail para os contatos importados (checkout antigo): produto que comprou + Clube, envio gradual. */
+function ImportedBox({ c, setC, stats }: { c: Cfg; setC: (c: Cfg) => void; stats: Data['imported'] }) {
+  const toast = useToast();
+  const [to, setTo] = useState('');
+  const im = c.imported;
+  const set = (p: Partial<Cfg['imported']>) => setC({ ...c, imported: { ...im, ...p } });
+  const test = useMutation({
+    mutationFn: () => adminApi.post<{ ok: boolean; message: string }>('/club-offer/imported/test', { to: to.trim() }),
+    onSuccess: (r) => (r.ok ? toast.ok(r.message) : toast.err(r.message)),
+    onError: (e) => toast.err(e instanceof ApiError ? e.message : 'Erro'),
+  });
+  const pct = stats.contacts ? Math.min(100, Math.round((stats.sent / stats.contacts) * 100)) : 0;
+  return (
+    <div className="mt-5 rounded-xl border border-orange-200 bg-orange-50/50 p-4">
+      {toast.node}
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <p className="font-semibold">E-mail para os contatos importados (checkout antigo)</p>
+          <p className="mt-1 text-xs text-zinc-600">Mostra o produto que a pessoa comprou (na página da loja) e o Clube com o desconto do e-mail ({c.discounts.email}%). Envio gradual para não cair no spam: das 8h às 20h, mais recentes primeiro, 1 vez por contato. Pausa sozinho se muitos e-mails falharem.</p>
+        </div>
+        <Switch checked={im.enabled} onChange={(v) => set({ enabled: v })} label={im.enabled ? 'Enviando' : 'Desligado'} />
+      </div>
+      {stats.paused_reason && <p className="mt-2 rounded-lg bg-amber-100 px-3 py-2 text-xs font-medium text-amber-800">{stats.paused_reason}</p>}
+      <div className="mt-3">
+        <div className="flex justify-between text-xs text-zinc-600"><span>{stats.sent.toLocaleString('pt-BR')} de {stats.contacts.toLocaleString('pt-BR')} enviados</span><span>hoje: {stats.today} de {stats.quota}</span></div>
+        <div className="mt-1 h-2 overflow-hidden rounded-full bg-white ring-1 ring-orange-200"><div className="h-full rounded-full bg-orange-500" style={{ width: `${pct}%` }} /></div>
+      </div>
+      <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <Field label="1º dia"><Input type="number" min={10} value={im.startPerDay} onChange={(e) => set({ startPerDay: Math.max(10, Number(e.target.value) || 10) })} /></Field>
+        <Field label="Sobe por dia"><Input type="number" min={0} value={im.rampPerDay} onChange={(e) => set({ rampPerDay: Math.max(0, Number(e.target.value) || 0) })} /></Field>
+        <Field label="Máximo por dia"><Input type="number" min={10} value={im.maxPerDay} onChange={(e) => set({ maxPerDay: Math.max(10, Number(e.target.value) || 10) })} /></Field>
+        <Field label="Selo do produto"><Input value={im.productLabel} maxLength={40} onChange={(e) => set({ productLabel: e.target.value })} /></Field>
+      </div>
+      <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+        <Input type="email" placeholder="seu e-mail para o teste" value={to} onChange={(e) => setTo(e.target.value)} />
+        <Button variant="secondary" className="shrink-0" loading={test.isPending} disabled={!/@/.test(to)} onClick={() => test.mutate()}>Enviar teste</Button>
+      </div>
+      <p className="mt-1 text-[11px] text-zinc-500">O teste usa o contato mais recente como exemplo e vai só para o e-mail informado. Ligar o envio exige clicar em “Salvar oferta”.</p>
+    </div>
   );
 }

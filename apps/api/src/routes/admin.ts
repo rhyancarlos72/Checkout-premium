@@ -1692,7 +1692,13 @@ adminRouter.get('/club-offer', async (_req, res) => {
     clubs: clubs ?? [],
     pix_auto: pixAutoConfig().enabled,
     emails_30d: emails ?? 0,
+    imported: await (await import('../services/clubOffer.js')).importedStats(),
   });
+});
+adminRouter.post('/club-offer/imported/test', async (req, res) => {
+  const to = z.object({ to: z.string().trim().email('E-mail inválido') }).parse(req.body).to;
+  const { sendImportedTest } = await import('../services/clubOffer.js');
+  res.json(await sendImportedTest(to));
 });
 adminRouter.put('/club-offer', async (req, res) => {
   const { saveClubOffer } = await import('../services/clubOffer.js');

@@ -148,6 +148,8 @@ export async function runJobs() {
     await runSubscriptionJobs().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Rotina das assinaturas falhou'));
     await scheduleUpsell2().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Última chamada do upsell falhou'));
     await runUpsellBackfill().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Upsell para compradores antigos falhou'));
+    // e-mail para os contatos importados (envio gradual, só das 8h às 20h)
+    await import('./clubOffer.js').then((m) => m.sendImportedEmails()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'E-mail para importados falhou'));
     // oferta do Clube por e-mail (algumas horas depois da compra)
     await import('./clubOffer.js').then((m) => m.sendClubOfferEmails()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'E-mail da oferta do Clube falhou'));
     // Clube automático: puxa produto novo/link novo dos nichos escolhidos (no máximo 1 vez por hora)

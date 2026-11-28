@@ -107,7 +107,7 @@ async function offerCustomerId(q: { wa?: unknown; o?: unknown; co?: unknown }) {
   let customerId: string | null = null;
   // link assinado da oferta do Clube (e-mail / área de membros): já sabe quem é
   const tok = readChannelToken(q.co);
-  if (tok) customerId = tok.customerId;
+  if (tok && !tok.contact) customerId = tok.customerId;
   if (isLinkToken(q.wa)) {
     const { data } = await supabase.from('wa_links').select('customer_id').eq('token', q.wa).maybeSingle();
     customerId = (data as any)?.customer_id ?? null;
@@ -120,6 +120,13 @@ async function offerCustomerId(q: { wa?: unknown; o?: unknown; co?: unknown }) {
 }
 async function offerCustomer(q: { wa?: unknown; o?: unknown; co?: unknown }) {
   const id = await offerCustomerId(q);
+  // contato importado pelo link do e-mail (assinado): usa os dados da lista importada
+  const ctok = readChannelToken(q.co);
+  if (!id && ctok?.contact) {
+    const { data: c } = await supabase.from('wa_contacts').select('name, email, phone').eq('id', ctok.customerId).maybeSingle();
+    const ct = c as { name: string | null; email: string | null; phone: string } | null;
+    return ct?.email && ct.name ? { name: ct.name, email: ct.email, phone: ct.phone.replace(/^55/, ''), document: null } : null;
+  }
   if (!id) {
     // contato importado (checkout antigo) que veio pelo link do áudio: usa os dados da lista importada
     if (!isLinkToken(q.wa)) return null;

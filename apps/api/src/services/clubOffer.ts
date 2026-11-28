@@ -22,7 +22,21 @@ export const clubOfferSchema = z.object({
   /** página de vendas do Clube (/oferta/slug) usada pela página de obrigado, membros e e-mail */
   page_slug: z.string().trim().max(60).default('clube'),
   channels: z.object({ bump: z.boolean().default(true), thanks: z.boolean().default(true), members: z.boolean().default(true), email: z.boolean().default(true) }).prefault({}),
-  discounts: z.object({ bump: pct.default(30), thanks: pct.default(20), members: pct.default(0), email: pct.default(20) }).prefault({}),
+  discounts: z.object({ bump: pct.default(30), thanks: pct.default(20), members: pct.default(0), email: pct.default(35) }).prefault({}),
+  /** e-mail para os contatos importados (checkout antigo): produto que a pessoa comprou + Clube. Envio gradual. */
+  imported: z
+    .object({
+      enabled: z.boolean().default(false),
+      /** 1º dia; depois sobe `rampPerDay` por dia até `maxPerDay` */
+      startPerDay: z.number().int().min(1).max(5000).default(300),
+      rampPerDay: z.number().int().min(0).max(5000).default(300),
+      maxPerDay: z.number().int().min(1).max(20000).default(1500),
+      /** selo do produto no e-mail */
+      productLabel: z.string().trim().max(40).default('✨ VERSÃO ATUALIZADA'),
+      startedAt: z.string().nullable().default(null),
+      paused_reason: z.string().nullable().default(null),
+    })
+    .prefault({}),
   emailDelayHours: z.number().int().min(1).max(168).default(2),
   badge: z.string().trim().max(40).default('🔥 Mais vendido'),
 });
@@ -45,7 +59,11 @@ async function store(v: ClubOffer) {
 }
 export async function saveClubOffer(input: unknown) {
   const cur = await getClubOffer();
-  const next: ClubOffer = { ...cur, ...clubOfferSchema.parse(input) };
+  const parsed = clubOfferSchema.parse(input);
+  // começo do envio e motivo da pausa ficam com o servidor (religar limpa a pausa)
+  parsed.imported.startedAt = cur.imported.startedAt;
+  parsed.imported.paused_reason = parsed.imported.enabled ? null : cur.imported.paused_reason;
+  const next: ClubOffer = { ...cur, ...parsed };
   await store(next);
   await ensureClubBump(next).catch((e) => logger.warn({ err: e?.message }, 'Order bump do Clube não atualizado'));
   const { clearCheckoutCache } = await import('./orders.js');
@@ -115,21 +133,22 @@ export async function clubBumpFor(checkout: { product?: any; org_id?: string | n
 // ------------------------------------------------------------------ links com desconto (página de vendas do Clube)
 const sig = (s: string) => crypto.createHmac('sha256', env.SUPABASE_SERVICE_ROLE_KEY).update(`club-offer:${s}`).digest('hex').slice(0, 20);
 /** Link assinado do canal (e-mail/membros) para um cliente: ninguém consegue inventar o desconto. Vale 7 dias. */
-export function channelToken(customerId: string, channel: Channel, days = 7) {
+export function channelToken(customerId: string, channel: Channel, days = 7, contact = false) {
   const exp = Math.floor(Date.now() / 1000) + days * 86_400;
-  const base = `${customerId}.${channel[0]}.${exp}`;
+  // "i": contato importado (checkout antigo), o id é do wa_contacts; o desconto é o do e-mail
+  const base = `${customerId}.${contact ? 'i' : channel[0]}.${exp}`;
   return `${base}.${sig(base)}`;
 }
-export function readChannelToken(t: unknown): { customerId: string; channel: Channel; exp: number } | null {
+export function readChannelToken(t: unknown): { customerId: string; channel: Channel; exp: number; contact?: boolean } | null {
   if (typeof t !== 'string' || t.length > 120) return null;
-  const m = /^([0-9a-f-]{36})\.([btme])\.(\d{9,11})\.([0-9a-f]{20})$/.exec(t);
+  const m = /^([0-9a-f-]{36})\.([btmei])\.(\d{9,11})\.([0-9a-f]{20})$/.exec(t);
   if (!m) return null;
   const base = `${m[1]}.${m[2]}.${m[3]}`;
   const good = sig(base);
   if (!crypto.timingSafeEqual(Buffer.from(m[4]), Buffer.from(good))) return null;
   if (Number(m[3]) * 1000 < Date.now()) return null;
-  const channel = ({ b: 'bump', t: 'thanks', m: 'members', e: 'email' } as const)[m[2] as 'b' | 't' | 'm' | 'e'];
-  return { customerId: m[1], channel, exp: Number(m[3]) };
+  const channel = ({ b: 'bump', t: 'thanks', m: 'members', e: 'email', i: 'email' } as const)[m[2] as 'b' | 't' | 'm' | 'e' | 'i'];
+  return { customerId: m[1], channel, exp: Number(m[3]), ...(m[2] === 'i' ? { contact: true } : {}) };
 }
 export async function clubOfferUrl(customerId: string, channel: Channel) {
   const cfg = await getClubOffer();
@@ -142,10 +161,12 @@ export async function clubOfferUrl(customerId: string, channel: Channel) {
  */
 export async function clubOfferDiscount(pageSlug: string, q: { o?: unknown; co?: unknown }) {
   const cfg = await getClubOffer();
-  if (!cfg.enabled || pageSlug !== cfg.page_slug) return null;
+  const tok = readChannelToken(q.co);
+  // link do e-mail dos importados vale com o envio ligado, mesmo com a oferta geral desligada
+  const importedLink = Boolean(tok?.contact && (cfg.imported.enabled || cfg.imported.startedAt));
+  if ((!cfg.enabled && !importedLink) || pageSlug !== cfg.page_slug) return null;
   let channel: Channel | null = null;
   let until = new Date(Date.now() + 24 * 3600_000).toISOString();
-  const tok = readChannelToken(q.co);
   if (tok) {
     channel = tok.channel;
     until = new Date(tok.exp * 1000).toISOString();
@@ -156,7 +177,7 @@ export async function clubOfferDiscount(pageSlug: string, q: { o?: unknown; co?:
       until = new Date(new Date((data as any).paid_at ?? Date.now()).getTime() + 48 * 3600_000).toISOString();
     }
   }
-  if (!channel || !cfg.channels[channel]) return null;
+  if (!channel || (!cfg.channels[channel] && !importedLink)) return null;
   const percent = cfg.discounts[channel];
   if (!percent) return null;
   const p = await clubProduct(cfg);
@@ -252,4 +273,159 @@ export async function sendClubOfferEmails(now = Date.now()) {
     if (ok) sent++;
   }
   return sent;
+}
+
+// ------------------------------------------------------------------ e-mail para os contatos importados (checkout antigo)
+type Contact = { id: string; name: string | null; first_name: string | null; email: string | null; last_product: string | null; last_purchase: string | null };
+const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+/** Produto da loja com o mesmo nome do que a pessoa comprou (com página na loja e entrega), ou null. */
+async function storeProductByName(name: string | null) {
+  if (!name) return null;
+  const { data } = await supabase.from('products').select('*').eq('active', true).eq('store_visible', true);
+  const { hasDelivery } = await import('./store.js');
+  const p = ((data ?? []) as any[]).find((x) => x.store_slug && norm(x.name) === norm(name) && hasDelivery(x));
+  if (!p) return null;
+  const { data: ck } = await supabase.from('checkouts').select('price_cents').eq('product_id', p.id).eq('active', true).order('created_at', { ascending: true }).limit(1);
+  return { ...p, price: ((ck?.[0] as any)?.price_cents ?? p.price_cents) as number };
+}
+/** O que tem dentro do Clube (seções com material), para a lista do e-mail. */
+async function clubContents(clubId: string) {
+  const [{ data: secs }, { data: mods }] = await Promise.all([
+    supabase.from('member_sections').select('id, title, sort').eq('product_id', clubId).order('sort', { ascending: true }),
+    supabase.from('member_modules').select('section_id').eq('product_id', clubId),
+  ]);
+  const count = (id: string) => ((mods ?? []) as any[]).filter((m) => m.section_id === id).length;
+  const items = ((secs ?? []) as any[]).filter((s) => count(s.id) > 0 && !/^sess[aã]o \d+$/i.test(s.title)).map((s) => `${s.title} (${count(s.id)} ${count(s.id) === 1 ? 'material' : 'materiais'})`);
+  return { items: items.slice(0, 7), modules: ((mods ?? []) as any[]).length };
+}
+
+/** Monta o e-mail de um contato (produto que comprou + Clube com o desconto do e-mail). */
+export async function returningEmailFor(c: Contact, to?: string) {
+  const cfg = await getClubOffer();
+  const club = await clubProduct(cfg);
+  if (!club || !(to ?? c.email)) return null;
+  const prod = await storeProductByName(c.last_product);
+  const contents = await clubContents(club.id);
+  const bullets = prod?.short_description
+    ? String(prod.short_description).split(/(?<=[.!])\s+|\s*[•;]\s*/).map((t: string) => t.replace(/[.!]$/, '').trim()).filter((t: string) => t.length > 3).slice(0, 3)
+    : [];
+  const percent = cfg.discounts.email;
+  return {
+    to: (to ?? c.email)!,
+    name: c.first_name || c.name || '',
+    boughtName: c.last_product || 'um material',
+    product: prod
+      ? {
+          name: prod.name,
+          image: prod.image_url ? String(prod.image_url).split('#')[0] : null,
+          url: `${env.PUBLIC_URL}/loja/p/${prod.store_slug}?utm_source=email&utm_medium=retorno&utm_campaign=importados`,
+          priceCents: prod.price,
+          bullets: bullets.length ? bullets : ['Material completo, pronto para usar', 'Acesso imediato no e-mail e no WhatsApp', 'Pagamento único no Pix'],
+          label: cfg.imported.productLabel,
+        }
+      : null,
+    club: {
+      name: club.name,
+      image: club.image_url ? String(club.image_url).split('#')[0] : null,
+      url: `${env.PUBLIC_URL}/oferta/${cfg.page_slug}?co=${channelToken(c.id, 'email', 7, true)}&utm_source=email&utm_medium=retorno&utm_campaign=clube`,
+      firstCents: withDiscount(club.monthly_cents, percent),
+      monthlyCents: club.monthly_cents,
+      percent,
+      items: contents.items,
+      modules: contents.modules,
+    },
+  };
+}
+
+/** Quantos podem sair hoje: começa em `startPerDay` e sobe `rampPerDay` por dia até `maxPerDay`. */
+export function importedQuota(cfg: ClubOffer, now = Date.now()) {
+  const im = cfg.imported;
+  if (!im.startedAt) return im.startPerDay;
+  const days = Math.max(0, Math.floor((now - new Date(im.startedAt).getTime()) / 86_400_000));
+  return Math.min(im.maxPerDay, im.startPerDay + days * im.rampPerDay);
+}
+const spDayStart = (now: number) => {
+  const d = new Date(now - 3 * 3600_000);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) + 3 * 3600_000;
+};
+const spHour = (now: number) => new Date(now - 3 * 3600_000).getUTCHours();
+
+export async function importedStats(now = Date.now()) {
+  const cfg = await getClubOffer();
+  const [{ count: total }, { count: today }, { count: withEmail }] = await Promise.all([
+    supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'imported_email'),
+    supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'imported_email').gte('created_at', new Date(spDayStart(now)).toISOString()),
+    supabase.from('wa_contacts').select('id', { count: 'exact', head: true }).not('email', 'is', null),
+  ]);
+  return { sent: total ?? 0, today: today ?? 0, quota: importedQuota(cfg, now), contacts: withEmail ?? 0, remaining: Math.max(0, (withEmail ?? 0) - (total ?? 0)), enabled: cfg.imported.enabled, paused_reason: cfg.imported.paused_reason };
+}
+
+/**
+ * Envio gradual (rodado pelos jobs): das 8h às 20h, em lotes de até 40 por rodada, até a cota do dia.
+ * Mais recentes primeiro; 1 e-mail por contato; pula descadastrados e quem já tem o Clube.
+ * Pausa sozinho se mais de 30% dos últimos 50 envios falharem.
+ */
+export async function sendImportedEmails(now = Date.now()) {
+  const cfg = await getClubOffer();
+  if (!cfg.imported.enabled) return 0;
+  const h = spHour(now);
+  if (h < 8 || h >= 20) return 0;
+  if (!cfg.imported.startedAt) await store({ ...cfg, imported: { ...cfg.imported, startedAt: new Date(now).toISOString() } });
+  const stats = await importedStats(now);
+  const room = Math.min(40, stats.quota - stats.today);
+  if (room <= 0) return 0;
+  // anda pela lista (mais recentes primeiro) até achar contatos ainda não enviados
+  const todo: Contact[] = [];
+  for (let page = 0; page < 40 && todo.length < room * 2; page++) {
+    const { data: cand } = await supabase
+      .from('wa_contacts')
+      .select('id, name, first_name, email, last_product, last_purchase')
+      .not('email', 'is', null)
+      .order('last_purchase', { ascending: false, nullsFirst: false })
+      .order('id', { ascending: true })
+      .range(page * 1000, page * 1000 + 999);
+    const list = ((cand ?? []) as Contact[]).filter((c) => c.email && /@/.test(c.email));
+    if (!(cand ?? []).length) break;
+    const sentIds = new Set<string>();
+    for (let i = 0; i < list.length; i += 200) {
+      const { data } = await supabase.from('events').select('session_id').eq('type', 'imported_email').in('session_id', list.slice(i, i + 200).map((c) => `c:${c.id}`));
+      for (const e of (data ?? []) as any[]) sentIds.add(String(e.session_id).slice(2));
+    }
+    todo.push(...list.filter((c) => !sentIds.has(c.id)));
+  }
+  const { isUnsubscribed, sendReturningEmail } = await import('./email.js');
+  let sent = 0;
+  for (const c of todo) {
+    if (sent >= room) break;
+    // marca antes de enviar: nunca duas vezes para o mesmo contato
+    await supabase.from('events').insert({ type: 'imported_email', session_id: `c:${c.id}`, data: { product: c.last_product } });
+    if (await isUnsubscribed(c.email!)) continue;
+    const { data: cust } = await supabase.from('customers').select('id').eq('email', c.email!.toLowerCase()).maybeSingle();
+    if ((cust as any)?.id && (await ownsClub((cust as any).id))) continue;
+    const mail = await returningEmailFor(c);
+    if (!mail) continue;
+    await sendReturningEmail(mail, `imp-${c.id}`).catch(() => false);
+    sent++; // conta a tentativa (o erro fica no log e entra na pausa automática)
+  }
+  // pausa automática: muitos erros seguidos (servidor de e-mail recusando)
+  const { data: last } = await supabase.from('integration_logs').select('ok').eq('integration', 'email').eq('event', 'imported_email').order('created_at', { ascending: false }).limit(50);
+  const fails = ((last ?? []) as any[]).filter((l) => !l.ok).length;
+  if ((last ?? []).length >= 20 && fails / (last ?? []).length > 0.3) {
+    const c2 = await getClubOffer();
+    await store({ ...c2, imported: { ...c2.imported, enabled: false, paused_reason: `Pausado sozinho: ${fails} de ${(last ?? []).length} envios falharam. Confira o e-mail em Integrações.` } });
+    logger.warn({ fails }, 'E-mail para importados pausado: muitas falhas');
+  }
+  return sent;
+}
+
+/** Teste: monta o e-mail do contato mais recente e manda para o e-mail informado. */
+export async function sendImportedTest(to: string) {
+  const { data } = await supabase.from('wa_contacts').select('id, name, first_name, email, last_product, last_purchase').not('email', 'is', null).not('last_product', 'is', null).order('last_purchase', { ascending: false, nullsFirst: false }).limit(1);
+  const c = (data?.[0] as Contact) ?? { id: '00000000-0000-4000-8000-000000000000', name: 'Cliente Teste', first_name: 'Cliente', email: to, last_product: null, last_purchase: null };
+  const mail = await returningEmailFor({ ...c, name: 'Você', first_name: 'Você' }, to);
+  if (!mail) return { ok: false, message: 'Clube não encontrado' };
+  const { sendReturningEmail } = await import('./email.js');
+  const ok = await sendReturningEmail(mail, `imp-test-${Date.now()}`, 'imported_email_test');
+  return { ok, message: ok ? `Teste enviado para ${to} (exemplo: quem comprou ${c.last_product ?? 'um material'})` : 'Não foi possível enviar: confira o e-mail em Integrações' };
 }

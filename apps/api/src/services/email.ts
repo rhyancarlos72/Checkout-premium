@@ -528,7 +528,7 @@ export type ReturningEmail = {
   to: string;
   name: string;
   boughtName: string;
-  product: { name: string; image: string | null; url: string; priceCents: number; bullets: string[] } | null;
+  product: { name: string; image: string | null; url: string; priceCents: number; bullets: string[]; label?: string } | null;
   club: { name: string; image: string | null; url: string; firstCents: number; monthlyCents: number; percent: number; items: string[]; modules: number };
 };
 export function buildReturningEmail(p: ReturningEmail, storeName: string) {
@@ -545,7 +545,7 @@ export function buildReturningEmail(p: ReturningEmail, storeName: string) {
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:2px solid #16a34a;border-radius:16px;overflow:hidden">
       ${p.product.image ? `<tr><td style="background:#f8fafc"><img src="${escapeHtml(p.product.image)}" width="492" alt="${escapeHtml(p.product.name)}" style="display:block;width:100%;height:auto;max-height:420px;object-fit:contain"></td></tr>` : ''}
       <tr><td style="padding:18px 20px 6px">
-        <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#dcfce7;color:#166534;font-size:12px;font-weight:700">✨ VERSÃO ATUALIZADA</span>
+        <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#dcfce7;color:#166534;font-size:12px;font-weight:700">${escapeHtml(p.product.label || '✨ VERSÃO ATUALIZADA')}</span>
         <p style="margin:10px 0 4px;font-size:20px;font-weight:800;line-height:1.3;color:#111827">${escapeHtml(p.product.name)}</p>
         <table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0">${p.product.bullets.map((b) => check(escapeHtml(b))).join('')}</table>
         <p style="margin:6px 0 0;font-size:26px;font-weight:800;color:#111827">${formatBRL(p.product.priceCents)} <span style="font-size:13px;font-weight:500;color:#6b7280">pagamento único no Pix</span></p>
@@ -594,4 +594,23 @@ export function buildReturningEmail(p: ReturningEmail, storeName: string) {
 </table></td></tr></table></body></html>`;
   const subject = p.product ? `${firstRaw ? `${firstRaw}, ` : ''}seu ${p.boughtName} ganhou uma versão nova` : `${firstRaw ? `${firstRaw}, ` : ''}lembra da gente? ${c.percent}% off no ${c.name}`;
   return { subject, html };
+}
+
+/** Envia o e-mail de retorno (contato importado), com o descadastro em 1 clique. */
+export async function sendReturningEmail(p: ReturningEmail, ref: string, event = 'imported_email') {
+  if (await isUnsubscribed(p.to)) return false;
+  const { store } = await getSettings();
+  const storeName = store.name && store.name !== 'Minha Loja' ? store.name : mailConfig().fromName;
+  const { subject, html } = buildReturningEmail(p, storeName);
+  const unsub = unsubscribeUrl(p.to);
+  const from = mailConfig().from;
+  return send(p.to, subject, html, null as any, event, {
+    fromName: storeName,
+    replyTo: store.supportEmail || undefined,
+    headers: {
+      'List-Unsubscribe': `<${unsub}>${from ? `, <mailto:${from}?subject=descadastrar>` : ''}`,
+      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      'X-Entity-Ref-ID': ref,
+    },
+  });
 }

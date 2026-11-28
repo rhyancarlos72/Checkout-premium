@@ -1011,7 +1011,7 @@ describe('marketplace multiusuário', () => {
       const bump = db.order_bumps.find((b) => b.id === put.body.config.bump_id)!;
       expect(bump).toMatchObject({ product_id: P3, price_cents: 700, compare_at_cents: 1000, recurring: true, recurring_price_cents: 1000, active: true });
       const view = (await as('owner', 'GET', '/api/admin/club-offer')).body;
-      expect(view.prices).toEqual({ bump: 700, thanks: 800, members: 1000, email: 800 });
+      expect(view.prices).toEqual({ bump: 700, thanks: 800, members: 1000, email: 650 });
       // order bump: só aparece com o Pix Automático ligado (senão viraria compra única com acesso para sempre)
       expect(await co.clubBumpFor({ product: { club: false }, org_id: OWNER_ORG }, false)).toBeNull();
       expect((await co.clubBumpFor({ product: { club: false }, org_id: OWNER_ORG }, true))?.id).toBe(bump.id);
@@ -1036,11 +1036,11 @@ describe('marketplace multiusuário', () => {
       expect((await api('GET', '/api/public/offers/clube-teste/prefill?co=falso.e.123.abc')).body.discount).toBeNull();
       // link do e-mail (assinado): desconto + compra a um toque, com o cupom aplicado no servidor
       const tok = co.channelToken(o.customer_id, 'email');
-      expect((await api('GET', `/api/public/offers/clube-teste/prefill?co=${tok}`)).body).toMatchObject({ customer: { email: 'bia.clube@x.com' }, discount: { first_cents: 800, channel: 'email' } });
+      expect((await api('GET', `/api/public/offers/clube-teste/prefill?co=${tok}`)).body).toMatchObject({ customer: { email: 'bia.clube@x.com' }, discount: { first_cents: 650, channel: 'email' } });
       const buy = await api('POST', '/api/public/offers/clube-teste/buy', { co: tok, tracking: {} });
       expect(buy.status).toBe(201);
       const ob = db.orders.find((x) => x.public_token === buy.body.token)!;
-      expect(ob.total_cents).toBe(800);
+      expect(ob.total_cents).toBe(650);
       // cupom do canal não vale digitado no checkout
       const code = db.coupons.find((c) => /^CLUBE-/.test(c.code))!.code;
       expect((await api('POST', '/api/public/orders', { checkout_slug: '7777790', customer: { name: 'Zé Silva', email: 'ze.cupom@x.com', phone: '11955550001' }, bump_ids: [], coupon_code: code, tracking: {} })).status).toBe(400);
@@ -1073,6 +1073,70 @@ describe('marketplace multiusuário', () => {
       db.order_bumps = db.order_bumps.filter((b) => b.product_id !== P3 || !b.recurring);
       co.clearClubOfferCache();
       clearCheckoutCache();
+    }
+  });
+
+  it('e-mail para contatos importados: produto da loja + Clube 35%, envio gradual (cota do dia, 1 por contato, horário), descadastro e link com desconto', async () => {
+    const P1 = '00000000-0000-4000-8000-000000000001';
+    const P3 = '00000000-0000-4000-8000-000000000003';
+    const CKC = '00000000-0000-4000-8000-0000000000ea';
+    const now0 = new Date().toISOString();
+    const p1 = db.products.find((x) => x.id === P1)!;
+    const p3 = db.products.find((x) => x.id === P3)!;
+    const saved = { p1: { ...p1 }, p3: { ...p3 } };
+    Object.assign(p1, { store_visible: true, store_slug: 'pack-etiquetas', delivery_type: 'link', delivery_url: 'https://drive.google.com/x', short_description: 'Etiquetas novas para 2026. Editáveis no Canva.' });
+    Object.assign(p3, { club: true, members_enabled: true, price_cents: 1000, active: true, org_id: OWNER_ORG });
+    db.checkouts.push({ id: CKC, product_id: P3, org_id: OWNER_ORG, slug: '7777791', name: 'Clube', price_cents: null, active: true, provider: 'woovi', pix_expires_minutes: 30, theme: {}, fields: { phone: true }, tracking: {}, created_at: now0 });
+    db.upsell_pages = (db.upsell_pages ?? []).filter((x) => x.slug !== 'clube-imp');
+    db.upsell_pages.push({ id: '0e000000-0000-4000-8000-0000000000c2', slug: 'clube-imp', checkout_id: CKC, title: 'Clube', headline: 'Entre no Clube', cta_text: 'Quero', bullets: [], button_delay_seconds: 0, active: true, created_at: now0, updated_at: now0 });
+    const savedContacts = db.wa_contacts;
+    const mk = (n: number, product: string, date: string) => ({ id: `0f000000-0000-4000-8000-00000000000${n}`, phone: `55119000000${n}`, name: `Contato ${n}`, first_name: `Contato${n}`, email: `imp${n}@x.com`, last_product: product, last_purchase: date, status: 'pending', list_name: 'Woo', created_at: now0 });
+    db.wa_contacts = [mk(1, p1.name, '2026-11-01'), mk(2, 'Produto Antigo Que Não Existe', '2026-10-01'), mk(3, p1.name, '2026-09-01'), mk(4, p1.name, '2026-08-01')];
+    db.events.push({ type: 'email_unsubscribe', session_id: 'imp3@x.com', data: {}, created_at: now0 });
+    const co = await import('./services/clubOffer.js');
+    db.settings = db.settings.filter((x) => x.key !== 'club_offer');
+    co.clearClubOfferCache();
+    db.events = db.events.filter((e) => e.type !== 'imported_email');
+    const noon = Date.UTC(2026, 10, 28, 15, 0, 0); // 12h em São Paulo
+    try {
+      // desligado: nada sai; prévia/teste vai só para o e-mail informado
+      expect(await co.sendImportedEmails(noon)).toBe(0);
+      const putR = await as('owner', 'PUT', '/api/admin/club-offer', { enabled: false, product_id: P3, page_slug: 'clube-imp', imported: { enabled: true, startPerDay: 2, rampPerDay: 1, maxPerDay: 10 } });
+      expect(putR.status, JSON.stringify(putR.body)).toBe(200);
+      const mail = await co.returningEmailFor(db.wa_contacts[0] as any);
+      expect(mail!.product).toMatchObject({ name: p1.name, url: expect.stringContaining('/loja/p/pack-etiquetas'), bullets: ['Etiquetas novas para 2026', 'Editáveis no Canva'] });
+      expect(mail!.club).toMatchObject({ percent: 35, firstCents: 650, monthlyCents: 1000 });
+      expect((await co.returningEmailFor(db.wa_contacts[1] as any))!.product).toBeNull(); // produto que não existe mais: só o Clube
+      // fora do horário: espera
+      expect(await co.sendImportedEmails(Date.UTC(2026, 10, 28, 2, 0, 0))).toBe(0);
+      // 1º dia: cota 2, mais recentes primeiro
+      await co.sendImportedEmails(noon);
+      const sentTo = () => db.events.filter((e) => e.type === 'imported_email').map((e) => e.session_id);
+      expect(sentTo()).toEqual(['c:0f000000-0000-4000-8000-000000000001', 'c:0f000000-0000-4000-8000-000000000002']);
+      expect(db.integration_logs.filter((l) => l.event === 'imported_email').length).toBe(2);
+      await co.sendImportedEmails(noon + 600_000);
+      expect(sentTo()).toHaveLength(2); // cota do dia cheia
+      // dia seguinte: cota 3; o descadastrado é marcado mas não recebe
+      await co.sendImportedEmails(noon + 86_400_000);
+      expect(sentTo()).toHaveLength(4);
+      expect(db.integration_logs.filter((l) => l.event === 'imported_email').length).toBe(3);
+      // link do e-mail: dados do contato já preenchidos + 35% no 1º mês, mesmo com a oferta geral desligada
+      const tok = mail!.club.url.match(/co=([^&]+)/)![1];
+      const pre = (await api('GET', `/api/public/offers/clube-imp/prefill?co=${tok}`)).body;
+      expect(pre).toMatchObject({ customer: { email: 'imp1@x.com', name: 'Contato 1' }, discount: { first_cents: 650, channel: 'email' } });
+      const stats = (await as('owner', 'GET', '/api/admin/club-offer')).body.imported;
+      expect(stats).toMatchObject({ sent: 4, contacts: 4, remaining: 0 });
+    } finally {
+      Object.assign(p1, saved.p1);
+      Object.assign(p3, saved.p3);
+      for (const k of ['store_visible', 'store_slug', 'short_description']) if (!(k in saved.p1)) delete p1[k];
+      delete p3.club;
+      db.wa_contacts = savedContacts;
+      db.checkouts = db.checkouts.filter((c) => c.id !== CKC);
+      db.upsell_pages = db.upsell_pages.filter((x) => x.slug !== 'clube-imp');
+      db.settings = db.settings.filter((x) => x.key !== 'club_offer');
+      db.events = db.events.filter((e) => e.type !== 'imported_email' && e.session_id !== 'imp3@x.com');
+      co.clearClubOfferCache();
     }
   });
 
