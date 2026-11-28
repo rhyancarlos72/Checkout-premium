@@ -35,7 +35,7 @@ adminRouter.use(requireAdmin);
 // a partir daqui, toda consulta usa a organização de quem está logado
 adminRouter.use((req, _res, next) => tenantCtx.run({ orgId: req.orgId ?? null }, () => next()));
 // gateways, credenciais, WhatsApp da plataforma, equipe da Prime, jobs e gestão da plataforma: só o Super Admin
-export const SUPER_ADMIN_PATH = /^\/(gateways|whatsapp|team|jobs|platform|subscriptions|club|upsell-pages|store)(\/|$)|^\/integrations\/?$|^\/integrations\/(email|efi|google)(\/|$)/i;
+export const SUPER_ADMIN_PATH = /^\/(gateways|whatsapp|team|jobs|platform|subscriptions|club|club-offer|upsell-pages|store)(\/|$)|^\/integrations\/?$|^\/integrations\/(email|efi|google)(\/|$)/i;
 // webhooks/PayTracking e nota fiscal da própria organização: só o dono da organização (não a equipe)
 export const OWNER_ONLY_PATH = /^\/webhooks(\/|$)|^\/integrations\/(invoices|paytracking)(\/|$)/i;
 adminRouter.use((req, res, next) => (SUPER_ADMIN_PATH.test(req.path) ? requireSuperAdmin(req, res, next) : OWNER_ONLY_PATH.test(req.path) ? requireOwner(req, res, next) : next()));
@@ -1673,6 +1673,33 @@ adminRouter.post('/webhooks/:id/test', async (req, res) => {
   res.json(r);
 });
 // ------------------------------------------------------------------ SMTP (e-mail) pelo painel — só o Super Admin
+// ---------------------------------------------------------------- oferta do Clube nos 4 canais (order bump, obrigado, membros, e-mail)
+adminRouter.get('/club-offer', async (_req, res) => {
+  const { getClubOffer, clubProduct, withDiscount } = await import('../services/clubOffer.js');
+  const cfg = await getClubOffer();
+  const [p, { data: pages }, { data: clubs }] = await Promise.all([
+    clubProduct(cfg),
+    supabase.from('upsell_pages').select('slug, title, active').order('created_at', { ascending: false }),
+    supabase.from('products').select('id, name').eq('club', true).eq('active', true),
+  ]);
+  const { pixAutoConfig } = await import('../services/gateways.js');
+  const { count: emails } = await supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'club_offer_email').gte('created_at', new Date(Date.now() - 30 * 86_400_000).toISOString());
+  res.json({
+    config: { ...cfg, coupons: undefined },
+    product: p ? { id: p.id, name: p.name, monthly_cents: p.monthly_cents, image_url: p.image_url ?? null } : null,
+    prices: p ? Object.fromEntries((['bump', 'thanks', 'members', 'email'] as const).map((c) => [c, withDiscount(p.monthly_cents, cfg.discounts[c])])) : null,
+    pages: pages ?? [],
+    clubs: clubs ?? [],
+    pix_auto: pixAutoConfig().enabled,
+    emails_30d: emails ?? 0,
+  });
+});
+adminRouter.put('/club-offer', async (req, res) => {
+  const { saveClubOffer } = await import('../services/clubOffer.js');
+  const v = await saveClubOffer(req.body);
+  res.json({ ok: true, config: { ...v, coupons: undefined } });
+});
+
 // ---------------------------------------------------------------- Google Drive (chave de API, só no servidor)
 adminRouter.get('/integrations/google', async (_req, res) => {
   const g = googleConfig();

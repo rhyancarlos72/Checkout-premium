@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { HttpError, supabase } from '../lib/core.js';
 import { createOrder } from './orders.js';
 import { isLinkToken, upsell2Coupon, upsell2Discount } from './waAudio.js';
+import { clubOfferCoupon, clubOfferDiscount, readChannelToken } from './clubOffer.js';
 
 /**
  * Páginas de vendas de upsell: título + vídeo (VSL) + botão; o pagamento acontece na própria página
@@ -102,8 +103,11 @@ export function publicOffer(p: any) {
  * Dados da pessoa para já vir preenchido: veio do link do áudio (?wa=TOKEN) ou de um pedido pago (?o=token do pedido).
  * Só nome, e-mail e WhatsApp (o CPF a pessoa confirma na hora).
  */
-async function offerCustomerId(q: { wa?: unknown; o?: unknown }) {
+async function offerCustomerId(q: { wa?: unknown; o?: unknown; co?: unknown }) {
   let customerId: string | null = null;
+  // link assinado da oferta do Clube (e-mail / área de membros): já sabe quem é
+  const tok = readChannelToken(q.co);
+  if (tok) customerId = tok.customerId;
   if (isLinkToken(q.wa)) {
     const { data } = await supabase.from('wa_links').select('customer_id').eq('token', q.wa).maybeSingle();
     customerId = (data as any)?.customer_id ?? null;
@@ -114,7 +118,7 @@ async function offerCustomerId(q: { wa?: unknown; o?: unknown }) {
   }
   return customerId;
 }
-async function offerCustomer(q: { wa?: unknown; o?: unknown }) {
+async function offerCustomer(q: { wa?: unknown; o?: unknown; co?: unknown }) {
   const id = await offerCustomerId(q);
   if (!id) {
     // contato importado (checkout antigo) que veio pelo link do áudio: usa os dados da lista importada
@@ -129,12 +133,19 @@ async function offerCustomer(q: { wa?: unknown; o?: unknown }) {
   const { data } = await supabase.from('customers').select('name, email, phone, document').eq('id', id).maybeSingle();
   return (data as { name: string; email: string; phone: string | null; document: string | null } | null) ?? null;
 }
-/** Última chamada (?wa= de um link de upsell 2 ainda válido): o 1º mês sai pelo preço da campanha. */
-export async function offerDiscount(q: { wa?: unknown }) {
-  return upsell2Discount(q.wa).catch(() => null);
+/**
+ * Desconto do 1º mês na página: última chamada do WhatsApp (?wa=) ou oferta do Clube pelo canal
+ * (pedido pago ?o= → página de obrigado; link assinado ?co= → e-mail/área de membros).
+ */
+export async function offerDiscount(q: { wa?: unknown; o?: unknown; co?: unknown }, slug?: string): Promise<{ first_cents: number; until: string; channel?: string } | null> {
+  const u2 = await upsell2Discount(q.wa).catch(() => null);
+  if (u2) return u2;
+  if (!slug) return null;
+  const c = await clubOfferDiscount(slug, q).catch(() => null);
+  return c ? { first_cents: c.first_cents, until: c.until, channel: c.channel } : null;
 }
 
-export async function offerPrefill(q: { wa?: unknown; o?: unknown }) {
+export async function offerPrefill(q: { wa?: unknown; o?: unknown; co?: unknown }) {
   const c = await offerCustomer(q);
   // o CPF nunca sai do servidor: só avisa se já está no cadastro (compra a um toque sem pedir de novo)
   return c ? { name: c.name ?? '', email: c.email ?? '', phone: c.phone ?? '', has_document: Boolean(c.document && c.document.length >= 11) } : null;
@@ -146,7 +157,7 @@ export async function offerPrefill(q: { wa?: unknown; o?: unknown }) {
  */
 export async function buyOffer(
   slug: string,
-  body: { o?: unknown; wa?: unknown; document?: unknown; tracking?: unknown; customer?: { name: string; email: string; phone?: string | null } | null },
+  body: { o?: unknown; wa?: unknown; co?: unknown; document?: unknown; tracking?: unknown; customer?: { name: string; email: string; phone?: string | null } | null },
   meta: { ip: string | null; userAgent: string | null; geo?: Record<string, string> },
 ) {
   const p = await loadOffer(slug);
@@ -156,7 +167,15 @@ export async function buyOffer(
   if (!c?.email || !c.name) throw new HttpError(400, 'Preencha seus dados para continuar');
   const doc = typeof body.document === 'string' && body.document.replace(/\D/g, '').length >= 11 ? body.document : c.document;
   // última chamada: o desconto do 1º mês vale só pelo link válido (o cupom nunca aparece na página)
-  const coupon = (await offerDiscount(body)) ? await upsell2Coupon(p.checkout.slug).catch(() => null) : null;
+  const disc = await offerDiscount(body, p.slug);
+  let coupon: string | null = null;
+  if (disc && !disc.channel) coupon = await upsell2Coupon(p.checkout.slug).catch(() => null);
+  else if (disc?.channel) {
+    // oferta do Clube: desconto = preço do checkout − 1º mês do canal
+    const { loadCheckout } = await import('./orders.js');
+    const ck = await loadCheckout(p.checkout.slug);
+    coupon = await clubOfferCoupon(ck.id, ck.org_id ?? null, ck.price_cents - disc.first_cents, disc.channel as any).catch(() => null);
+  }
   const tracking = body.tracking && typeof body.tracking === 'object' ? (body.tracking as Record<string, unknown>) : {};
   return createOrder(
     {

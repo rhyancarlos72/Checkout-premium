@@ -452,3 +452,54 @@ export async function sendSubscriptionEmail(p: { to: string; name: string; order
   const html = layout(first ? `${first}, ${p.title.charAt(0).toLowerCase()}${p.title.slice(1)}` : p.title, inner);
   return send(p.to, p.subject, html, p.orderId as any, p.event, { fromName: storeName, replyTo: store.supportEmail || undefined });
 }
+
+/**
+ * Oferta do Clube por e-mail (algumas horas depois de uma compra): o que a pessoa comprou + o Clube com o desconto do
+ * 1º mês, um único botão e o descadastro em 1 clique (List-Unsubscribe).
+ */
+export async function sendClubOfferEmail(p: { to: string; name: string; orderId: string; boughtName: string; clubName: string; clubImage: string | null; firstCents: number; monthlyCents: number; percent: number; url: string; modules: number }) {
+  if (await isUnsubscribed(p.to)) return false;
+  const { store } = await getSettings();
+  const storeName = store.name && store.name !== 'Minha Loja' ? store.name : mailConfig().fromName;
+  const firstRaw = (p.name.trim().split(/\s+/)[0] ?? '').replace(/^./, (c) => c.toUpperCase());
+  const unsub = unsubscribeUrl(p.to);
+  const from = mailConfig().from;
+  const club = escapeHtml(p.clubName);
+  const priceLine = p.percent
+    ? `<span style="text-decoration:line-through;color:#9ca3af;font-weight:400;font-size:14px">${formatBRL(p.monthlyCents)}</span> ${formatBRL(p.firstCents)} <span style="font-size:13px;font-weight:400;color:#6b7280">no 1º mês · depois ${formatBRL(p.monthlyCents)}/mês</span>`
+    : `${formatBRL(p.monthlyCents)} <span style="font-size:13px;font-weight:400;color:#6b7280">por mês</span>`;
+  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${club}</title></head>
+<body style="margin:0;padding:0;background:#f4f5f7;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1f2937">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">${escapeHtml(`Quem levou ${p.boughtName} também aproveita o ${p.clubName}${p.percent ? ` com ${p.percent}% off no 1º mês` : ''}.`)}${'&nbsp;&zwnj;'.repeat(40)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7"><tr><td align="center" style="padding:28px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:540px;background:#ffffff;border-radius:16px;border:1px solid #e5e7eb">
+  <tr><td style="padding:28px 28px 8px">
+    <p style="margin:0 0 6px;font-size:13px;color:#6b7280">${escapeHtml(storeName)}</p>
+    <h1 style="margin:0 0 14px;font-size:22px;line-height:1.3;color:#111827">${firstRaw ? `${escapeHtml(firstRaw)}, que` : 'Que'} tal ter tudo isso todo mês?</h1>
+    <p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#374151">Obrigado por levar <b>${escapeHtml(p.boughtName)}</b>! Muita gente que comprou o mesmo material entrou no <b>${club}</b>: atividades de alfabetização, matemática, kits e artes em um só lugar${p.modules ? ` (já são ${p.modules} materiais)` : ''}, com novidades toda semana.</p>
+  </td></tr>
+  <tr><td style="padding:0 28px">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e5e7eb;border-radius:12px">
+      <tr>
+        ${p.clubImage ? `<td width="76" style="padding:14px 0 14px 14px"><img src="${escapeHtml(p.clubImage)}" width="64" height="64" alt="" style="display:block;width:64px;height:64px;border-radius:10px;object-fit:cover;border:1px solid #e5e7eb"></td>` : ''}
+        <td style="padding:14px">
+          <p style="margin:0;font-size:15px;font-weight:600;color:#111827">${club}${p.percent ? ` <span style="display:inline-block;margin-left:4px;padding:2px 8px;border-radius:999px;background:#dcfce7;color:#166534;font-size:12px">${p.percent}% OFF</span>` : ''}</p>
+          <p style="margin:6px 0 0;font-size:18px;font-weight:700;color:#16a34a">${priceLine}</p>
+        </td>
+      </tr>
+    </table>
+  </td></tr>
+  <tr><td style="padding:22px 28px 6px"><a href="${escapeHtml(p.url)}" style="display:inline-block;background:#16a34a;color:#fff;text-decoration:none;font-weight:700;padding:14px 26px;border-radius:12px;font-size:16px">Quero entrar no Clube</a></td></tr>
+  <tr><td style="padding:6px 28px 24px"><p style="margin:0;font-size:13px;line-height:1.6;color:#6b7280">Pagamento pelo Pix, acesso na hora. Cancele quando quiser, direto na área de membros.${p.percent ? ' O desconto vale por 7 dias, só por este link.' : ''}</p></td></tr>
+  <tr><td style="padding:16px 28px;background:#f9fafb;border-radius:0 0 16px 16px;color:#6b7280;font-size:12px;line-height:1.5">Você recebeu este e-mail porque comprou em ${escapeHtml(new URL(env.PUBLIC_URL).host)}. <a href="${escapeHtml(unsub)}" style="color:#6b7280">Não quero mais receber ofertas</a>.</td></tr>
+</table></td></tr></table></body></html>`;
+  return send(p.to, `${firstRaw ? `${firstRaw}, ` : ''}${p.percent ? `${p.percent}% off no ${p.clubName}` : `conheça o ${p.clubName}`}`, html, p.orderId, 'club_offer', {
+    fromName: storeName,
+    replyTo: store.supportEmail || undefined,
+    headers: {
+      'List-Unsubscribe': `<${unsub}>${from ? `, <mailto:${from}?subject=descadastrar>` : ''}`,
+      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      'X-Entity-Ref-ID': `club-${p.orderId}`,
+    },
+  });
+}

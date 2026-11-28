@@ -86,10 +86,11 @@ export default function OfferPage() {
     staleTime: 60_000,
   });
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
-  const from = { o: params.get('o') ?? '', wa: params.get('wa') ?? '' };
+  // co: link assinado da oferta do Clube (e-mail / área de membros) com o desconto do canal
+  const from = { o: params.get('o') ?? '', wa: params.get('wa') ?? '', co: params.get('co') ?? '' };
   const prefill = useQuery({
     queryKey: ['offer-prefill', slug],
-    enabled: Boolean(from.o || from.wa),
+    enabled: Boolean(from.o || from.wa || from.co),
     queryFn: () => publicApi.get<{ customer: Prefill | null; discount?: Discount | null }>(`/offers/${slug}/prefill?${new URLSearchParams(from)}`),
     staleTime: Infinity,
   });
@@ -405,7 +406,7 @@ function Vsl({ offer, onReach }: { offer: Offer; onReach?: () => void }) {
 }
 
 /** Painel de pagamento: compra em um toque (cadastro conhecido) ou formulário → Pix na página → acesso liberado. */
-function PaySheet({ offer, price, normal, discounted, from, prefill, onClose }: { offer: Offer; price: number; normal: number; discounted: boolean; from: { o: string; wa: string }; prefill: Prefill | null; onClose: () => void }) {
+function PaySheet({ offer, price, normal, discounted, from, prefill, onClose }: { offer: Offer; price: number; normal: number; discounted: boolean; from: { o: string; wa: string; co: string }; prefill: Prefill | null; onClose: () => void }) {
   const club = offer.checkout.club;
   const needCpf = Boolean(club?.auto);
   const [editing, setEditing] = useState(!prefill);
@@ -436,6 +437,7 @@ function PaySheet({ offer, price, normal, discounted, from, prefill, onClose }: 
       return publicApi.post<{ token: string; order: Order }>(`/offers/${offer.slug}/buy`, {
         ...(from.o ? { o: from.o } : {}),
         ...(from.wa ? { wa: from.wa } : {}),
+        ...(from.co ? { co: from.co } : {}),
         ...(askCpf ? { document: digits(v.document) } : {}),
         ...(oneTap ? {} : { customer: { name: v.name.trim(), email: v.email.trim(), phone: nationalPhone(v.phone) } }),
         tracking,

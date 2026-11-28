@@ -7,6 +7,7 @@ import { adminApi, ApiError } from '@/lib/api';
 import { brl, contrastText } from '@/lib/format';
 import { supabase } from '@/lib/supabase';
 import { PageHeader } from './AdminApp';
+import { ClubOfferCard } from './ClubOfferCard';
 
 /**
  * Páginas de vendas de upsell (/oferta/slug): título + vídeo (VSL) + botão; o pagamento acontece na própria página.
@@ -108,6 +109,7 @@ export default function UpsellPagesPage() {
         subtitle="Página de vendas curta: vídeo da oferta + botão, e o Pix na própria página. Depois de pagar, a pessoa já entra na área de membros."
         action={<Button disabled={!data.ready} onClick={() => setEditing({ id: null, form: empty(club?.id ?? '') })}><Plus className="h-4 w-4" /> Nova página</Button>}
       />
+      {data.ready && <ClubOfferCard />}
       {data.ready && data.design_ready === false && (
         <Card className="mb-4 border-amber-300 bg-amber-50">
           <p className="text-sm font-medium text-amber-800">Rode no Supabase o SQL dos modelos de página (supabase/migrations/20261124000000_upsell_page_design.sql). Até lá, o modelo Destaque não é salvo.</p>

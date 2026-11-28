@@ -989,6 +989,93 @@ describe('marketplace multiusuário', () => {
     }
   });
 
+  it('oferta do Clube: order bump 30% (só com Pix Automático), página de obrigado/e-mail/membros com desconto pelo link do canal', async () => {
+    const P3 = '00000000-0000-4000-8000-000000000003';
+    const CKC = '00000000-0000-4000-8000-0000000000e9';
+    const now = new Date().toISOString();
+    const p3 = db.products.find((x) => x.id === P3)!;
+    const saved = { ...p3 };
+    Object.assign(p3, { club: true, members_enabled: true, price_cents: 1000, active: true, org_id: OWNER_ORG });
+    db.checkouts.push({ id: CKC, product_id: P3, org_id: OWNER_ORG, slug: '7777790', name: 'Clube', price_cents: null, active: true, provider: 'woovi', pix_expires_minutes: 30, theme: {}, fields: { phone: true }, tracking: {}, created_at: now });
+    db.upsell_pages = (db.upsell_pages ?? []).filter((x) => x.slug !== 'clube-teste');
+    db.upsell_pages.push({ id: '0e000000-0000-4000-8000-0000000000c1', slug: 'clube-teste', checkout_id: CKC, title: 'Clube', headline: 'Entre no Clube', cta_text: 'Quero', bullets: [], button_delay_seconds: 0, active: true, created_at: now, updated_at: now });
+    const { clearCheckoutCache } = await import('./services/orders.js');
+    const co = await import('./services/clubOffer.js');
+    db.settings = db.settings.filter((x) => x.key !== 'club_offer');
+    co.clearClubOfferCache();
+    try {
+      // painel: só o Super Admin; salvar cria o order bump do Clube (1º mês com 30%, depois o preço cheio)
+      expect((await as('b', 'PUT', '/api/admin/club-offer', { enabled: true })).status).toBe(403);
+      const put = await as('owner', 'PUT', '/api/admin/club-offer', { enabled: true, product_id: P3, page_slug: 'clube-teste' });
+      expect(put.status).toBe(200);
+      const bump = db.order_bumps.find((b) => b.id === put.body.config.bump_id)!;
+      expect(bump).toMatchObject({ product_id: P3, price_cents: 700, compare_at_cents: 1000, recurring: true, recurring_price_cents: 1000, active: true });
+      const view = (await as('owner', 'GET', '/api/admin/club-offer')).body;
+      expect(view.prices).toEqual({ bump: 700, thanks: 800, members: 1000, email: 800 });
+      // order bump: só aparece com o Pix Automático ligado (senão viraria compra única com acesso para sempre)
+      expect(await co.clubBumpFor({ product: { club: false }, org_id: OWNER_ORG }, false)).toBeNull();
+      expect((await co.clubBumpFor({ product: { club: false }, org_id: OWNER_ORG }, true))?.id).toBe(bump.id);
+      expect(await co.clubBumpFor({ product: { club: true }, org_id: OWNER_ORG }, true)).toBeNull(); // nunca no checkout do próprio Clube
+      clearCheckoutCache();
+
+      // compra paga de outro produto (sem upsell próprio: o do produto tem prioridade)
+      const ownUps = (db.upsells ?? []).filter((u) => u.active);
+      ownUps.forEach((u) => (u.active = false));
+      const r = await api('POST', '/api/public/orders', { checkout_slug: '8931442', customer: { name: 'Bia Clube', email: 'bia.clube@x.com', phone: '11955557777' }, bump_ids: [], tracking: {} });
+      const o = db.orders.find((x) => x.public_token === r.body.token)!;
+      charges.get(o.id)!.status = 'COMPLETED';
+      await api('POST', '/api/webhooks/woovi', { charge: { correlationID: o.id } });
+      await settle();
+      // página de obrigado: sem upsell próprio → página de vendas do Clube
+      const pub = (await api('GET', `/api/public/orders/${r.body.token}`)).body;
+      expect(pub.upsell?.page_slug).toBe('clube-teste');
+      ownUps.forEach((u) => (u.active = true));
+      // desconto da página de obrigado (?o= pedido pago): 20% no 1º mês
+      const pre = (await api('GET', `/api/public/offers/clube-teste/prefill?o=${r.body.token}`)).body;
+      expect(pre.discount).toMatchObject({ first_cents: 800, channel: 'thanks' });
+      expect((await api('GET', '/api/public/offers/clube-teste/prefill?co=falso.e.123.abc')).body.discount).toBeNull();
+      // link do e-mail (assinado): desconto + compra a um toque, com o cupom aplicado no servidor
+      const tok = co.channelToken(o.customer_id, 'email');
+      expect((await api('GET', `/api/public/offers/clube-teste/prefill?co=${tok}`)).body).toMatchObject({ customer: { email: 'bia.clube@x.com' }, discount: { first_cents: 800, channel: 'email' } });
+      const buy = await api('POST', '/api/public/offers/clube-teste/buy', { co: tok, tracking: {} });
+      expect(buy.status).toBe(201);
+      const ob = db.orders.find((x) => x.public_token === buy.body.token)!;
+      expect(ob.total_cents).toBe(800);
+      // cupom do canal não vale digitado no checkout
+      const code = db.coupons.find((c) => /^CLUBE-/.test(c.code))!.code;
+      expect((await api('POST', '/api/public/orders', { checkout_slug: '7777790', customer: { name: 'Zé Silva', email: 'ze.cupom@x.com', phone: '11955550001' }, bump_ids: [], coupon_code: code, tracking: {} })).status).toBe(400);
+
+      // e-mail: só para quem pagou há mais de 2 h (e uma vez só)
+      const { sendClubOfferEmails } = co;
+      expect(await sendClubOfferEmails(Date.now())).toBe(0);
+      o.paid_at = new Date(Date.now() - 3 * 3600_000).toISOString();
+      db.events = db.events.filter((e) => e.type !== 'club_offer_email');
+      await sendClubOfferEmails(Date.now());
+      expect(db.events.filter((e) => e.type === 'club_offer_email' && e.session_id === o.customer_id)).toHaveLength(1);
+      expect(db.integration_logs.some((l) => l.event === 'club_offer' && l.order_id === o.id)).toBe(true);
+      await sendClubOfferEmails(Date.now());
+      expect(db.events.filter((e) => e.type === 'club_offer_email' && e.session_id === o.customer_id)).toHaveLength(1); // 1 a cada 7 dias
+
+      // área de membros: o Clube em primeiro na vitrine, com o selo e o link do canal
+      const { memberHome } = await import('./services/members.js');
+      const home = await memberHome(o.customer_id);
+      expect(home.extras[0]).toMatchObject({ id: P3, badge: '🔥 Mais vendido', price_cents: 1000 });
+      expect(home.extras[0].checkout_url).toMatch(/\/oferta\/clube-teste\?co=/);
+    } finally {
+      Object.assign(p3, saved);
+      delete p3.club;
+      db.checkouts = db.checkouts.filter((c) => c.id !== CKC);
+      db.upsell_pages = db.upsell_pages.filter((x) => x.slug !== 'clube-teste');
+      db.settings = db.settings.filter((x) => x.key !== 'club_offer');
+      // pedidos deste teste não entram nos testes seguintes (ex.: compradores antigos)
+      const ids = new Set(db.customers.filter((c) => ['bia.clube@x.com', 'ze.cupom@x.com'].includes(c.email)).map((c) => c.id));
+      db.orders = db.orders.filter((x) => !ids.has(x.customer_id));
+      db.order_bumps = db.order_bumps.filter((b) => b.product_id !== P3 || !b.recurring);
+      co.clearClubOfferCache();
+      clearCheckoutCache();
+    }
+  });
+
   it('produtor cria o próprio produto e não enxerga nada da Prime', async () => {
     const created = await as('b', 'POST', '/api/admin/products', { name: 'Curso do B', price_cents: 990, delivery_type: 'link', delivery_url: 'https://drive.google.com/b', active: true });
     expect(created.status).toBe(201);

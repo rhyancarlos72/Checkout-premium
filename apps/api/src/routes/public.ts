@@ -14,7 +14,7 @@ import { unsubscribe, unsubscribeSig } from '../services/email.js';
 import { buyOffer, loadOffer, offerDiscount, offerPrefill, publicOffer } from '../services/offers.js';
 
 /** Cupom da última chamada (ULTIMA-…): vale só pelo link do WhatsApp, nunca digitado no checkout. */
-const linkOnlyCoupon = (code?: string | null) => /^ULTIMA-/i.test(code ?? '');
+const linkOnlyCoupon = (code?: string | null) => /^(ULTIMA|CLUBE)-/i.test(code ?? ''); // cupons que só valem pelo link do canal
 
 export const publicRouter = Router();
 
@@ -98,7 +98,8 @@ publicRouter.get('/offers/:slug', async (req, res) => {
 /** Já preenchido: veio do link do áudio (?wa=) ou de um pedido pago (?o=). */
 publicRouter.get('/offers/:slug/prefill', pollLimiter, async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  const [customer, discount] = await Promise.all([offerPrefill({ wa: req.query.wa, o: req.query.o }), offerDiscount({ wa: req.query.wa })]);
+  const q = { wa: req.query.wa, o: req.query.o, co: req.query.co };
+  const [customer, discount] = await Promise.all([offerPrefill(q), offerDiscount(q, String(req.params.slug))]);
   res.json({ customer, discount });
 });
 
@@ -108,6 +109,7 @@ publicRouter.post('/offers/:slug/buy', orderIpLimiter, orderLimiter, async (req,
     .object({
       o: z.string().max(64).optional(),
       wa: z.string().max(64).optional(),
+      co: z.string().max(120).optional(), // link assinado da oferta do Clube (e-mail / área de membros)
       document: z.string().max(20).optional(),
       tracking: z.record(z.string(), z.unknown()).optional(),
       customer: createOrderSchema.shape.customer.optional(),

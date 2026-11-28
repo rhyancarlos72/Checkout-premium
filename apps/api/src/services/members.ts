@@ -63,6 +63,27 @@ export function memberTabs(v: unknown): { id: string; title: string }[] {
 
 type ModuleRow = { id: string; product_id: string; section_id: string; title: string; subtitle: string | null; cover_url: string | null; sort: number };
 
+/** Card do Clube na vitrine da área de membros (quem ainda não tem o Clube). */
+async function clubMemberOffer(customerId: string, owned: Set<string>, skip: Set<string>) {
+  const { getClubOffer, clubProduct, clubOfferUrl, withDiscount } = await import('./clubOffer.js');
+  const cfg = await getClubOffer();
+  if (!cfg.enabled || !cfg.channels.members) return null;
+  const p = await clubProduct(cfg);
+  if (!p || owned.has(p.id) || skip.has(p.id)) return null;
+  const { count } = await supabase.from('member_modules').select('id', { count: 'exact', head: true }).eq('product_id', p.id);
+  return {
+    id: p.id as string,
+    name: p.name as string,
+    description: (p.description ?? null) as string | null,
+    cover_url: (p.image_url ?? null) as string | null,
+    modules: count ?? 0,
+    checkout_url: await clubOfferUrl(customerId, 'members'),
+    code: productCode(p.number),
+    badge: (cfg.badge || null) as string | null,
+    price_cents: withDiscount(p.monthly_cents, cfg.discounts.members) as number | null,
+  };
+}
+
 /** Monta a área do aluno: cursos liberados (seções → módulos) e cursos adicionais bloqueados. */
 export async function memberHome(customerId: string) {
   const owned = await ownedProductIds(customerId);
@@ -152,7 +173,11 @@ export async function memberHome(customerId: string) {
     return [{ id: p.id, name: p.name, description: p.description, cover_url: mods[0]?.cover_url ?? p.image_url, modules: mods.length, checkout_url: url, code: productCode(p.number), badge: 'Renovar assinatura' as string | null, price_cents: null as number | null }];
   });
   const renewIds = new Set(renew.map((r) => r.id));
-  return { customer, courses, extras: [...renew, ...extras.filter((x) => !renewIds.has(x.id))], offers };
+  // oferta do Clube: em primeiro na vitrine, com selo e o link do canal (desconto da área de membros, se houver)
+  const club = await clubMemberOffer(customerId, owned, renewIds).catch(() => null);
+  const rest = extras.filter((x) => !renewIds.has(x.id) && x.id !== club?.id);
+  if (club && !extras.length && !renew.length) offers = { title: 'Leve também', subtitle: 'Mais materiais para a sua sala de aula' };
+  return { customer, courses, extras: [...renew, ...(club ? [club] : []), ...rest], offers };
 }
 
 // ------------------------------------------------------------------ vitrine de produtos adicionais

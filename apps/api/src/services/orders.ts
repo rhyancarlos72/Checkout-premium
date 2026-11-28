@@ -141,6 +141,14 @@ async function loadCheckoutFresh(slug: string) {
   ) as any;
   if (!checkout.product?.active) throw new HttpError(404, 'Produto indisponível');
   const bumps = visibleBumps(checkout.checkout_bumps);
+  // oferta do Clube: order bump automático em todos os checkouts da Prime (só com o Pix Automático ligado)
+  try {
+    const { clubBumpFor } = await import('./clubOffer.js');
+    const cb = await clubBumpFor(checkout, subscriptionsAvailable(await isOwnerOrg(checkout.org_id ?? null)));
+    if (cb && !bumps.some((b: any) => b.id === cb.id || b.product_id === cb.product_id)) bumps.push(cb);
+  } catch {
+    /* sem a oferta: segue com os order bumps de sempre */
+  }
   // Clube (área de membros recorrente): o preço é o do plano à venda (fundador, padrão...) e fica travado na assinatura
   const clubPlan = checkout.product.club ? await clubPlanOnSale(checkout.product.id) : null;
   return { ...checkout, bumps, club_plan: clubPlan, price_cents: clubPlan?.price_cents ?? checkout.price_cents ?? checkout.product.price_cents };
@@ -751,7 +759,15 @@ export async function renewOrder(token: string): Promise<{ token: string; renewe
 }
 
 /** Oferta de upsell para um pedido pago (null se não houver ou se já foi comprada). */
-export async function upsellOfferFor(order: { id: string; status: string; tracking?: any; customer_id?: string | null; items: { kind: string; product_id?: string | null }[] }) {
+type UpsellOrder = { id: string; status: string; tracking?: any; customer_id?: string | null; items: { kind: string; product_id?: string | null }[] };
+/** Oferta da página de obrigado: o upsell do produto; sem ele (ou já aproveitado), a oferta do Clube. */
+export async function upsellOfferFor(order: UpsellOrder) {
+  const own = await productUpsellFor(order);
+  if (own || order.status !== 'paid' || order.tracking?.upsell_of) return own;
+  const main = order.items.find((i) => i.kind === 'main')?.product_id;
+  return main ? clubThanksOffer(order, main) : null;
+}
+async function productUpsellFor(order: UpsellOrder) {
   if (order.status !== 'paid' || order.tracking?.upsell_of) return null; // pedido de upsell não oferece outro upsell
   const mainProduct = order.items.find((i) => i.kind === 'main')?.product_id;
   if (!mainProduct) return null;
@@ -783,6 +799,23 @@ export async function upsellOfferFor(order: { id: string; status: string; tracki
     /** página de vendas upsell: a página do pedido redireciona para /oferta/{page_slug}?o={token} */
     page_slug: page,
   };
+}
+
+/** Página de obrigado sem upsell próprio: oferece o Clube (página de vendas com o desconto do canal). */
+async function clubThanksOffer(order: { id: string; customer_id?: string | null }, mainProduct: string) {
+  try {
+    const { getClubOffer, clubProduct, ownsClub } = await import('./clubOffer.js');
+    const cfg = await getClubOffer();
+    if (!cfg.enabled || !cfg.channels.thanks || !order.customer_id) return null;
+    const p = await clubProduct(cfg);
+    if (!p || p.id === mainProduct) return null;
+    const { data: page } = await supabase.from('upsell_pages').select('slug, active').eq('slug', cfg.page_slug).maybeSingle();
+    if (!(page as any)?.active) return null;
+    if (await ownsClub(order.customer_id)) return null;
+    return { id: `clube-${p.id}`, headline: 'Oferta especial', title: p.name, description: p.description ?? null, image_url: p.image_url ?? null, price_cents: p.monthly_cents, compare_at_cents: null, cta_text: null, pending_token: null, page_slug: cfg.page_slug };
+  } catch {
+    return null;
+  }
 }
 
 /**
