@@ -32,6 +32,15 @@ const fake = http.createServer((req, res) => {
   req.on('end', () => {
     const body = b ? JSON.parse(b) : null;
     const json = (s: number, v: unknown) => res.writeHead(s, { 'Content-Type': 'application/json' }).end(JSON.stringify(v));
+    // API do Google Drive simulada: chave BOA funciona; RUIM é recusada; pasta PASTA123 tem 2 subpastas e 1 PDF
+    if (req.url!.startsWith('/gdrive/')) {
+      const u = new URL(req.url!, 'http://x');
+      const key = u.searchParams.get('key');
+      if (key !== 'AIzaChaveBoa_123') return json(400, { error: { message: 'API key not valid. Please pass a valid API key.' } });
+      if (u.pathname === '/gdrive/files' && (u.searchParams.get('q') ?? '').includes("'PASTA1234567' in parents"))
+        return json(200, { files: [{ id: 'SUB1aaaaaaaa', name: '01 Alfabetização', mimeType: 'application/vnd.google-apps.folder' }, { id: 'SUB2aaaaaaaa', name: '02 Matemática', mimeType: 'application/vnd.google-apps.folder' }, { id: 'ARQ1aaaaaaaa', name: 'Leia-me.pdf', mimeType: 'application/pdf' }] });
+      return json(404, { error: { message: 'File not found' } });
+    }
     // Google Drive simulado: arquivo compartilhado devolve o PDF; arquivo privado devolve a página de login (HTML)
     if (req.url!.startsWith('/drive/download')) {
       const id = new URL(req.url!, 'http://x').searchParams.get('id');
@@ -907,6 +916,25 @@ describe('marketplace multiusuário', () => {
     for (const p of db.products) { delete p.store_visible; delete p.store_slug; delete p.category_id; delete p.store_featured; delete p.gallery; delete p.short_description; delete p.long_description; }
     db.store_categories = [];
     clearStoreCache();
+  });
+
+  it('Google Drive: chave só no servidor, testada ao salvar, e leitura de pasta pelo link', async () => {
+    const { DRIVE_API } = await import('./services/drive.js');
+    DRIVE_API.base = `${ext}/gdrive`;
+    expect((await as('b', 'PUT', '/api/admin/integrations/google', { driveApiKey: 'AIzaChaveBoa_123' })).status).toBe(403);
+    const bad = await as('owner', 'PUT', '/api/admin/integrations/google', { driveApiKey: 'AIzaChaveRuim_9' });
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toMatch(/Chave inválida/);
+    expect((await as('owner', 'PUT', '/api/admin/integrations/google', { driveApiKey: 'AIzaChaveBoa_123' })).status).toBe(200);
+    const st = (await as('owner', 'GET', '/api/admin/integrations/google')).body;
+    expect(st.configured).toBe(true);
+    expect(JSON.stringify(st)).not.toContain('AIzaChaveBoa_123'); // a chave nunca volta inteira
+    const t = (await as('owner', 'POST', '/api/admin/integrations/google/test', { folder: 'https://drive.google.com/drive/folders/PASTA1234567?usp=sharing' })).body;
+    expect(t).toEqual({ ok: true, message: 'Chave funcionando: a pasta tem 2 subpasta(s) e 1 arquivo(s)' });
+    const nf = (await as('owner', 'POST', '/api/admin/integrations/google/test', { folder: 'https://drive.google.com/drive/folders/OUTRA1234567' })).body;
+    expect(nf.ok).toBe(false);
+    expect(nf.message).toMatch(/não encontrada ou não compartilhada/);
+    expect((await as('owner', 'PUT', '/api/admin/integrations/google', { driveApiKey: '' })).status).toBe(200);
   });
 
   it('produtor cria o próprio produto e não enxerga nada da Prime', async () => {

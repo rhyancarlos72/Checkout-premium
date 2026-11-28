@@ -14,7 +14,8 @@ import { supabase as rawDb } from '../lib/core.js';
 import { clearAuthCache, requireAdmin, requireOwner, requireSuperAdmin } from '../middleware/auth.js';
 import { emitInvoice, getInvoiceSettings, invoiceFile, refreshInvoice, saveInvoiceSettings, testSpedy } from '../services/invoices.js';
 import { efi, providerStatus, woovi } from '../providers/index.js';
-import { efiConfig, mailConfig, mask as gwMask, patchGateways, randomSecret, refreshGateways, validatePfx, wooviConfig } from '../services/gateways.js';
+import { testDriveKey } from '../services/drive.js';
+import { efiConfig, googleConfig, mailConfig, mask as gwMask, patchGateways, randomSecret, refreshGateways, validatePfx, wooviConfig } from '../services/gateways.js';
 import { RECOVERY_ORDER_SELECT, sendRecoveryForOrder, testEmail } from '../services/email.js';
 import { emailDeliverability } from '../services/deliverability.js';
 import { runJobs } from '../services/jobs.js';
@@ -34,7 +35,7 @@ adminRouter.use(requireAdmin);
 // a partir daqui, toda consulta usa a organização de quem está logado
 adminRouter.use((req, _res, next) => tenantCtx.run({ orgId: req.orgId ?? null }, () => next()));
 // gateways, credenciais, WhatsApp da plataforma, equipe da Prime, jobs e gestão da plataforma: só o Super Admin
-export const SUPER_ADMIN_PATH = /^\/(gateways|whatsapp|team|jobs|platform|subscriptions|club|upsell-pages|store)(\/|$)|^\/integrations\/?$|^\/integrations\/(email|efi)(\/|$)/i;
+export const SUPER_ADMIN_PATH = /^\/(gateways|whatsapp|team|jobs|platform|subscriptions|club|upsell-pages|store)(\/|$)|^\/integrations\/?$|^\/integrations\/(email|efi|google)(\/|$)/i;
 // webhooks/PayTracking e nota fiscal da própria organização: só o dono da organização (não a equipe)
 export const OWNER_ONLY_PATH = /^\/webhooks(\/|$)|^\/integrations\/(invoices|paytracking)(\/|$)/i;
 adminRouter.use((req, res, next) => (SUPER_ADMIN_PATH.test(req.path) ? requireSuperAdmin(req, res, next) : OWNER_ONLY_PATH.test(req.path) ? requireOwner(req, res, next) : next()));
@@ -1672,6 +1673,27 @@ adminRouter.post('/webhooks/:id/test', async (req, res) => {
   res.json(r);
 });
 // ------------------------------------------------------------------ SMTP (e-mail) pelo painel — só o Super Admin
+// ---------------------------------------------------------------- Google Drive (chave de API, só no servidor)
+adminRouter.get('/integrations/google', async (_req, res) => {
+  const g = googleConfig();
+  res.json({ configured: g.configured, masked: g.driveApiKey ? gwMask(g.driveApiKey) : '', savedAt: g.savedAt });
+});
+adminRouter.put('/integrations/google', async (req, res) => {
+  const b = z.object({ driveApiKey: z.string().trim().max(200).regex(/^[A-Za-z0-9_-]*$/, 'Chave inválida: só letras, números, - e _').default('') }).parse(req.body);
+  if (b.driveApiKey) {
+    const t = await testDriveKey(b.driveApiKey);
+    if (!t.ok) throw new HttpError(400, t.message);
+  }
+  await patchGateways((g) => ({ ...g, google: b.driveApiKey ? { driveApiKey: b.driveApiKey, savedAt: new Date().toISOString() } : undefined }));
+  res.json({ ok: true, message: b.driveApiKey ? 'Chave do Google Drive salva e testada' : 'Chave do Google Drive removida' });
+});
+adminRouter.post('/integrations/google/test', async (req, res) => {
+  const key = googleConfig().driveApiKey;
+  if (!key) throw new HttpError(400, 'Cadastre a chave primeiro');
+  const folder = z.object({ folder: z.string().trim().max(600).optional().nullable() }).parse(req.body ?? {}).folder;
+  res.json(await testDriveKey(key, folder || null));
+});
+
 adminRouter.get('/integrations/email/smtp', async (_req, res) => {
   await refreshGateways(true);
   const m = mailConfig();

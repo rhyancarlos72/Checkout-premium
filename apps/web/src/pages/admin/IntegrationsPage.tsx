@@ -10,6 +10,7 @@ import { GatewayCards } from './GatewayCards';
 import { WebhooksCard } from './WebhooksCard';
 import { WhatsAppCard } from './WhatsAppCard';
 import { InvoicesCard } from './InvoicesCard';
+import { GoogleDriveCard } from './GoogleDriveCard';
 import { useMe } from '@/lib/me';
 
 interface Integrations {
@@ -129,6 +130,8 @@ function PlatformIntegrations() {
         <InvoicesCard toast={toast} />
 
         <WebhooksCard toast={toast} />
+
+        <GoogleDriveCard toast={toast} />
 
         <Card title="E-mail (entrega e recuperação)" action={<Status ok={data.email.configured} />}>
           <div className="space-y-3 text-sm">

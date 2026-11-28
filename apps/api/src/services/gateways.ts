@@ -17,6 +17,8 @@ export interface GatewaySettings {
   pixExpiresMinutes?: number;
   /** SMTP do e-mail (entrega, recuperação, códigos). Painel tem prioridade; as variáveis SMTP_* ficam de reserva. */
   smtp?: { host?: string; port?: number; secure?: boolean; user?: string; pass?: string; from?: string; fromName?: string };
+  /** Google Drive (chave de API, só leitura de pastas públicas): montar a área de membros pelas pastas */
+  google?: { driveApiKey?: string; savedAt?: string };
   /** Cartão de crédito (Super Admin): gateway e máximo de parcelas sem juros para o cliente */
   card?: { enabled?: boolean; provider?: 'woovi' | 'efi'; maxInstallments?: number };
   woovi?: { appId?: string; webhookSecret?: string };
@@ -172,6 +174,12 @@ export function validatePfx(pfx: Buffer, passphrase: string): string | null {
 /** Nome/data do certificado enviado pelo painel (para exibir). */
 export function efiCertMeta() {
   return { name: snap.efi?.certName ?? (snap.efi?.certBase64 ? 'certificado.p12' : env.EFI_CERT_PATH ? 'variável de ambiente' : 'EFI_CERT_BASE64'), uploadedAt: snap.efi?.certUploadedAt ?? null };
+}
+
+/** Chave da API do Google Drive (Integrações → Google Drive). Fica só no servidor. */
+export function googleConfig() {
+  const key = snap.google?.driveApiKey || '';
+  return { driveApiKey: key, configured: Boolean(key), savedAt: snap.google?.savedAt ?? null };
 }
 
 /** SMTP em uso: o do painel (Integrações → E-mail) ou, se vazio, o das variáveis SMTP_*. */

@@ -245,6 +245,8 @@ export class EfiProvider implements PixProvider {
       if (!code) throw new Error('a Efí não devolveu o copia e cola do Pix Automático');
       return { ...charge, pixCode: code, qrImage: null, recId: rec.idRec };
     } catch (e: any) {
+      // permissão (escopo) liberada depois na Efí: o token antigo não tem o escopo novo → pede outro na próxima
+      if (/insufficient scope/i.test(String(e?.message ?? ''))) this.token = null;
       logger.warn({ err: e?.message, txid }, 'Pix Automático indisponível: segue com o Pix normal (renovação por lembrete)');
       return { ...charge, recId: null, recError: String(e?.message ?? e).slice(0, 300) };
     }
@@ -264,9 +266,11 @@ export class EfiProvider implements PixProvider {
         await fn();
         steps.push({ step, ok: true });
       } catch (e: any) {
-        steps.push({ step, ok: false, error: String(e?.message ?? e).slice(0, 300) });
+        const msg = String(e?.message ?? e);
+        steps.push({ step, ok: false, error: (/insufficient scope/i.test(msg) ? 'Permissão não liberada na aplicação da Efí (escopo). ' : '') + msg.slice(0, 300) });
       }
     };
+    this.token = null; // token novo: pega as permissões (escopos) atuais da aplicação na Efí
     await run('Login na Efí (credenciais e certificado)', () => this.accessToken());
     await run('Cobrança Pix imediata (cob)', () => this.authed('GET', `/v2/cob?${q}`));
     await run('Locations de recorrência (locrec)', () => this.authed('GET', `/v2/locrec?${q}`));
