@@ -74,3 +74,25 @@ describe('e-mail de retorno estilo pincel', () => {
     expect(baseName('Guia inglês com Música')).toBe('guia ingles com musica');
   });
 });
+
+describe('rastreio do e-mail (abertura e clique)', () => {
+  it('troca os links do site por links rastreados, mantém o descadastro e põe o pixel', async () => {
+    const { withTracking, readTrackToken, unsubscribeUrl } = await import('./email.js');
+    const unsub = unsubscribeUrl('a@b.com');
+    const html = `<body><a href="https://checkout.loja.com/c/kit?utm_source=email&amp;utm_medium=retorno">x</a><a href="https://outro.com/x">y</a><a href="${unsub}">sair</a></body>`;
+    const out = withTracking(html, 'imp-123');
+    expect(out).toContain('/api/public/e/c/');
+    expect(out).toContain('href="https://outro.com/x"'); // site de fora: sem rastreio
+    expect(out).toContain(`href="${unsub}"`); // descadastro intacto
+    expect(out).toMatch(/\/api\/public\/e\/o\/[^"]+\.gif/);
+    // o token só vale para a URL original (ninguém troca o destino)
+    const m = /e\/c\/([^?]+)\?u=([^"]+)"/.exec(out)!;
+    const url = decodeURIComponent(m[2].replace(/&amp;/g, '&'));
+    expect(url).toBe('https://checkout.loja.com/c/kit?utm_source=email&utm_medium=retorno');
+    expect(readTrackToken('c', m[1], url)).toBe('imp-123');
+    expect(readTrackToken('c', m[1], 'https://golpe.com')).toBeNull();
+    const o = /e\/o\/([^"]+)"/.exec(out)![1];
+    expect(readTrackToken('o', o)).toBe('imp-123');
+    expect(readTrackToken('o', 'lixo.gif')).toBeNull();
+  });
+});

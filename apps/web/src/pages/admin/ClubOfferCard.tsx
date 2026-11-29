@@ -25,7 +25,7 @@ type Data = {
   clubs: { id: string; name: string }[];
   pix_auto: boolean;
   emails_30d: number;
-  imported: { sent: number; today: number; quota: number; contacts: number; remaining: number; enabled: boolean; paused_reason: string | null };
+  imported: { sent: number; today: number; quota: number; contacts: number; remaining: number; enabled: boolean; paused_reason: string | null; funnel?: { opened: number; clicked: number; orders: number; paid: number; revenue_cents: number } };
 };
 const LABEL: Record<Channel, { name: string; hint: string }> = {
   bump: { name: 'Order bump no checkout', hint: 'Caixinha “leve também” em todos os checkouts (menos o do Clube). Só aparece com o Pix Automático ligado.' },
@@ -118,6 +118,37 @@ export function ClubOfferCard() {
 }
 
 /** E-mail para os contatos importados (checkout antigo): produto que comprou + Clube, envio gradual. */
+/** Funil do e-mail: enviados → abriram → clicaram → Pix gerados → pagos (com a taxa de cada etapa). */
+function Funnel({ f, sent }: { f: NonNullable<Data['imported']['funnel']>; sent: number }) {
+  const pct = (a: number, b: number) => (b ? `${((a / b) * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%` : '—');
+  const steps: [string, number, string][] = [
+    ['Enviados', sent, ''],
+    ['Abriram*', f.opened, pct(f.opened, sent)],
+    ['Clicaram', f.clicked, pct(f.clicked, sent)],
+    ['Pix gerados', f.orders, pct(f.orders, f.clicked)],
+    ['Pagos', f.paid, pct(f.paid, f.clicked)],
+  ];
+  return (
+    <div className="mt-3">
+      <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+        {steps.map(([label, v, rate]) => (
+          <div key={label} className="rounded-lg bg-white px-2 py-2 text-center ring-1 ring-orange-200">
+            <p className="text-[11px] text-zinc-500">{label}</p>
+            <p className="text-base font-bold text-zinc-900">{v.toLocaleString('pt-BR')}</p>
+            {rate && <p className="text-[11px] text-orange-700">{rate}</p>}
+          </div>
+        ))}
+        <div className="rounded-lg bg-white px-2 py-2 text-center ring-1 ring-orange-200">
+          <p className="text-[11px] text-zinc-500">Faturamento</p>
+          <p className="text-base font-bold text-emerald-700">{brl(f.revenue_cents)}</p>
+          <p className="text-[11px] text-orange-700">conv. {pct(f.paid, sent)}</p>
+        </div>
+      </div>
+      <p className="mt-1 text-[11px] text-zinc-500">*Abertura é aproximada (iPhone e Gmail às vezes abrem sozinhos). Cliques e vendas são exatos. Pix gerados e pagos: % sobre quem clicou; conv. = pagos ÷ enviados.</p>
+    </div>
+  );
+}
+
 function ImportedBox({ c, setC, stats }: { c: Cfg; setC: (c: Cfg) => void; stats: Data['imported'] }) {
   const toast = useToast();
   const [to, setTo] = useState('');
@@ -144,6 +175,7 @@ function ImportedBox({ c, setC, stats }: { c: Cfg; setC: (c: Cfg) => void; stats
         <div className="flex justify-between text-xs text-zinc-600"><span>{stats.sent.toLocaleString('pt-BR')} de {stats.contacts.toLocaleString('pt-BR')} enviados</span><span>hoje: {stats.today} de {stats.quota}</span></div>
         <div className="mt-1 h-2 overflow-hidden rounded-full bg-white ring-1 ring-orange-200"><div className="h-full rounded-full bg-orange-500" style={{ width: `${pct}%` }} /></div>
       </div>
+      {stats.funnel && <Funnel f={stats.funnel} sent={stats.sent} />}
       <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Field label="1º dia"><Input type="number" min={10} value={im.startPerDay} onChange={(e) => set({ startPerDay: Math.max(10, Number(e.target.value) || 10) })} /></Field>
         <Field label="Sobe por dia"><Input type="number" min={0} value={im.rampPerDay} onChange={(e) => set({ rampPerDay: Math.max(0, Number(e.target.value) || 0) })} /></Field>

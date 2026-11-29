@@ -10,7 +10,7 @@ import { clientIp, geoFromHeaders, HttpError, must, productCode, supabase } from
 import { cardOptionFor, createOrder, createOrderSchema, createUpsellOrder, renewOrder, upsellOfferFor, deliveryItems, loadCheckout, quote, syncOrderWithProvider } from '../services/orders.js';
 import { getSettings } from '../services/settings.js';
 import { isOwnerOrg, ownerOrgId, runAsOrg } from '../lib/tenant.js';
-import { unsubscribe, unsubscribeSig } from '../services/email.js';
+import { readTrackToken, unsubscribe, unsubscribeSig } from '../services/email.js';
 import { buyOffer, loadOffer, offerDiscount, offerPrefill, publicOffer } from '../services/offers.js';
 
 /** Cupom da última chamada (ULTIMA-…): vale só pelo link do WhatsApp, nunca digitado no checkout. */
@@ -43,6 +43,23 @@ const unsubHandler = async (req: any, res: any) => {
 };
 publicRouter.get('/unsubscribe', unsubHandler);
 publicRouter.post('/unsubscribe', unsubHandler);
+
+// rastreio do e-mail: abertura (imagem de 1 pixel) e clique (grava e redireciona). Falha no banco não atrapalha o cliente.
+const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+const trackLimiter = rl(60 * 1000, 120, ipOf);
+const openLimiter = rl(60 * 1000, 3000, ipOf); // o Gmail abre as imagens pelos servidores dele (muitas aberturas no mesmo IP)
+publicRouter.get('/e/o/:token', openLimiter, async (req, res) => {
+  const ref = readTrackToken('o', String(req.params.token));
+  if (ref) await supabase.from('events').insert({ type: 'email_open', session_id: ref.slice(0, 64), data: {} }).then(() => {}, () => {});
+  res.set({ 'Content-Type': 'image/gif', 'Cache-Control': 'no-store, max-age=0' }).send(GIF);
+});
+publicRouter.get('/e/c/:token', trackLimiter, async (req, res) => {
+  const url = String(req.query.u ?? '');
+  const ref = readTrackToken('c', String(req.params.token), url);
+  const safe = ref && /^https?:\/\//i.test(url) ? url : '/';
+  if (ref && safe !== '/') await supabase.from('events').insert({ type: 'email_click', session_id: ref.slice(0, 64), data: { path: new URL(safe).pathname.slice(0, 200) } }).then(() => {}, () => {});
+  res.redirect(302, safe);
+});
 
 // miniaturas das imagens do Storage (order bumps, produto): WebP pequeno, cache de 1 ano
 publicRouter.get('/img', thumbHandler);
@@ -273,7 +290,7 @@ publicRouter.post('/orders/:token/refresh', pollLimiter, async (req, res) => {
 
 const eventSchema = z.object({
   checkout_slug: z.string().regex(/^[a-z0-9-]{3,60}$/),
-  type: z.enum(['page_view', 'initiate_checkout', 'add_bump', 'remove_bump', 'coupon_applied', 'pix_copied', 'payment_page_view', 'offer_view', 'offer_click']),
+  type: z.enum(['page_view', 'initiate_checkout', 'add_bump', 'remove_bump', 'coupon_applied', 'pix_copied', 'payment_page_view', 'offer_view', 'offer_click', 'store_view']),
   session_id: z.string().max(64).optional(),
   data: z.record(z.string(), z.unknown()).optional().default({}),
 });

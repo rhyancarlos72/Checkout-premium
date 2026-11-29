@@ -35,7 +35,7 @@ adminRouter.use(requireAdmin);
 // a partir daqui, toda consulta usa a organização de quem está logado
 adminRouter.use((req, _res, next) => tenantCtx.run({ orgId: req.orgId ?? null }, () => next()));
 // gateways, credenciais, WhatsApp da plataforma, equipe da Prime, jobs e gestão da plataforma: só o Super Admin
-export const SUPER_ADMIN_PATH = /^\/(gateways|whatsapp|team|jobs|platform|subscriptions|club|club-offer|upsell-pages|store)(\/|$)|^\/integrations\/?$|^\/integrations\/(email|efi|google)(\/|$)/i;
+export const SUPER_ADMIN_PATH = /^\/(gateways|whatsapp|team|jobs|platform|subscriptions|club|club-offer|upsell-pages|store)(\/|$)|^\/integrations\/?$|^\/integrations\/(email|efi|google|utm)(\/|$)/i;
 // webhooks/PayTracking e nota fiscal da própria organização: só o dono da organização (não a equipe)
 export const OWNER_ONLY_PATH = /^\/webhooks(\/|$)|^\/integrations\/(invoices|paytracking)(\/|$)/i;
 adminRouter.use((req, res, next) => (SUPER_ADMIN_PATH.test(req.path) ? requireSuperAdmin(req, res, next) : OWNER_ONLY_PATH.test(req.path) ? requireOwner(req, res, next) : next()));
@@ -1707,6 +1707,14 @@ adminRouter.put('/club-offer', async (req, res) => {
 });
 
 // ---------------------------------------------------------------- Google Drive (chave de API, só no servidor)
+// relatório de origens (UTMs): visitantes, Pix gerados, pagos, faturamento e conversão por origem
+adminRouter.get('/integrations/utm', async (req, res) => {
+  const days = Math.min(365, Math.max(1, Number(req.query.days) || 30));
+  const to = new Date();
+  const from = new Date(to.getTime() - days * 86_400_000);
+  const { utmReport } = await import('../services/utmReport.js');
+  res.json({ days, ...(await utmReport(from, to)) });
+});
 adminRouter.get('/integrations/google', async (_req, res) => {
   const g = googleConfig();
   res.json({ configured: g.configured, masked: g.driveApiKey ? gwMask(g.driveApiKey) : '', savedAt: g.savedAt });

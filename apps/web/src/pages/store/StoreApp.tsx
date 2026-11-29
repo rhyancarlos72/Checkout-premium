@@ -7,7 +7,7 @@ import { ApiError, publicApi } from '@/lib/api';
 import { BrandMark, useBrand } from '@/lib/brand';
 import { brl, digits, maskPhone, nationalPhone } from '@/lib/format';
 import { thumbProps } from '@/lib/img';
-import { collectTracking, initMetaPixel, pixel, setPixelUser, visitorExternalId } from '@/lib/tracking';
+import { collectTracking, initMetaPixel, pixel, setPixelUser, track, visitorExternalId } from '@/lib/tracking';
 
 /**
  * Loja (/loja): vitrine dos produtos por nicho, busca, página do produto e compra pelo popup
@@ -278,6 +278,7 @@ function ProductPage() {
     document.title = p.name;
     initMetaPixel(p.pixel_id, { externalId: visitorExternalId() });
     pixel('ViewContent', { value: p.price_cents / 100, currency: 'BRL', content_type: 'product', content_ids: [p.code], content_name: p.name });
+    track(p.checkout_slug, 'store_view', { store: p.slug }); // visita com UTM (relatório de origens)
   }, [p]);
 
   if (isLoading) return <><Header categories={home.data?.categories} /><div className="flex h-[60vh] items-center justify-center"><span className="h-8 w-8 animate-spin rounded-full border-2 border-zinc-200 border-t-zinc-900" /></div></>;

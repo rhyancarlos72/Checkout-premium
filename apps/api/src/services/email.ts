@@ -81,6 +81,36 @@ function htmlToText(html: string) {
     .trim();
 }
 
+// ------------------------------------------------------------------ rastreio do e-mail (abertura e clique)
+/**
+ * Abertura: imagem invisível de 1 pixel. Clique: o link passa pelo nosso servidor, grava o clique e redireciona.
+ * Tudo assinado (HMAC), para ninguém forjar cliques nem usar o link para mandar para outro site.
+ * A abertura é aproximada (iPhone e Gmail às vezes carregam a imagem sozinhos); o clique é preciso.
+ */
+const trackHmac = (s: string) => crypto.createHmac('sha256', env.SUPABASE_SERVICE_ROLE_KEY).update(`track:${s}`).digest('base64url').slice(0, 22);
+const b64 = (s: string) => Buffer.from(s).toString('base64url');
+export const openPixelUrl = (ref: string) => `${env.PUBLIC_URL}/api/public/e/o/${b64(ref)}.${trackHmac(`o|${ref}`)}.gif`;
+export const clickUrl = (ref: string, url: string) => `${env.PUBLIC_URL}/api/public/e/c/${b64(ref)}.${trackHmac(`c|${ref}|${url}`)}?u=${encodeURIComponent(url)}`;
+/** Confere o token do rastreio; devolve o ref (ex.: "imp-<contato>") ou null. */
+export function readTrackToken(kind: 'o' | 'c', token: string, url = '') {
+  const m = /^([A-Za-z0-9_-]{1,200})\.([A-Za-z0-9_-]{22})(?:\.gif)?$/.exec(token);
+  if (!m) return null;
+  const ref = Buffer.from(m[1], 'base64url').toString();
+  const good = trackHmac(kind === 'o' ? `o|${ref}` : `c|${ref}|${url}`);
+  return crypto.timingSafeEqual(Buffer.from(m[2]), Buffer.from(good)) ? ref : null;
+}
+/** Troca os links do nosso site por links rastreados e põe o pixel de abertura (o descadastro fica sem rastreio). */
+export function withTracking(html: string, ref: string) {
+  const base = env.PUBLIC_URL.replace(/\/$/, '');
+  const out = html.replace(/href="([^"]+)"/g, (all, raw: string) => {
+    const url = raw.replace(/&amp;/g, '&');
+    if (!url.startsWith(`${base}/`) || url.includes('/api/public/unsubscribe')) return all;
+    return `href="${escapeHtml(clickUrl(ref, url))}"`;
+  });
+  const pixel = `<img src="${escapeHtml(openPixelUrl(ref))}" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0;opacity:0">`;
+  return out.includes('</body>') ? out.replace('</body>', `${pixel}</body>`) : out + pixel;
+}
+
 // ------------------------------------------------------------------ descadastro (exigido por Gmail/Yahoo para e-mails em volume)
 export const unsubscribeSig = (email: string) => crypto.createHmac('sha256', env.SUPABASE_SERVICE_ROLE_KEY).update(`unsub:${email.toLowerCase()}`).digest('hex').slice(0, 32);
 export const unsubscribeUrl = (email: string) => `${env.PUBLIC_URL}/api/public/unsubscribe?e=${encodeURIComponent(email.toLowerCase())}&s=${unsubscribeSig(email)}`;
@@ -725,7 +755,9 @@ export async function sendReturningEmail(p: ReturningEmail, ref: string, event =
   if (await isUnsubscribed(p.to)) return false;
   const { store } = await getSettings();
   const storeName = store.name && store.name !== 'Minha Loja' ? store.name : mailConfig().fromName;
-  const { subject, html } = buildReturningEmail(p, storeName);
+  const built = buildReturningEmail(p, storeName);
+  const subject = built.subject;
+  const html = withTracking(built.html, ref); // abertura + cliques (relatório no card do Clube)
   const unsub = unsubscribeUrl(p.to);
   const from = mailConfig().from;
   return send(p.to, subject, html, null as any, event, {

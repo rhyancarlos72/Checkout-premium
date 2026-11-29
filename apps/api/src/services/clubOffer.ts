@@ -382,7 +382,33 @@ export async function importedStats(now = Date.now()) {
     supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'imported_email').gte('created_at', new Date(spDayStart(now)).toISOString()),
     supabase.from('wa_contacts').select('id', { count: 'exact', head: true }).not('email', 'is', null),
   ]);
-  return { sent: total ?? 0, today: today ?? 0, quota: importedQuota(cfg, now), contacts: withEmail ?? 0, remaining: Math.max(0, (withEmail ?? 0) - (total ?? 0)), enabled: cfg.imported.enabled, paused_reason: cfg.imported.paused_reason };
+  const funnel = await importedFunnel();
+  return { sent: total ?? 0, today: today ?? 0, quota: importedQuota(cfg, now), contacts: withEmail ?? 0, remaining: Math.max(0, (withEmail ?? 0) - (total ?? 0)), enabled: cfg.imported.enabled, paused_reason: cfg.imported.paused_reason, funnel };
+}
+
+/** Pessoas distintas (ref "imp-<contato>") com o evento; o teste ("imp-test-…") fica de fora. */
+async function distinctRefs(type: string) {
+  const seen = new Set<string>();
+  for (let page = 0; page < 100; page++) {
+    const { data } = await supabase.from('events').select('session_id').eq('type', type).like('session_id', 'imp-%').order('created_at', { ascending: true }).range(page * 1000, page * 1000 + 999);
+    for (const r of (data ?? []) as any[]) if (r.session_id && !r.session_id.startsWith('imp-test')) seen.add(r.session_id);
+    if (!data || data.length < 1000) break;
+  }
+  return seen.size;
+}
+/**
+ * Funil do e-mail dos importados: abriram (aproximado), clicaram (preciso), Pix gerados, vendas pagas e faturamento.
+ * As vendas são os pedidos que chegaram com utm_source=email e utm_medium=retorno (os links do e-mail levam essas UTMs).
+ */
+export async function importedFunnel() {
+  const [opened, clicked, { data: ords }] = await Promise.all([
+    distinctRefs('email_open'),
+    distinctRefs('email_click'),
+    supabase.from('orders').select('status, total_cents, tracking').eq('tracking->>utm_source', 'email').eq('tracking->>utm_medium', 'retorno').limit(1000),
+  ]);
+  const list = ((ords ?? []) as any[]).filter((o) => o.tracking?.utm_source === 'email' && o.tracking?.utm_medium === 'retorno');
+  const paid = list.filter((o) => o.status === 'paid');
+  return { opened, clicked, orders: list.length, paid: paid.length, revenue_cents: paid.reduce((s, o) => s + (o.total_cents ?? 0), 0) };
 }
 
 /**
