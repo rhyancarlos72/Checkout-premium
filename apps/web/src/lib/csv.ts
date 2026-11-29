@@ -62,17 +62,19 @@ export function normalizePhoneBR(raw: string) {
   return '';
 }
 
-const ALIASES: Record<keyof ContactRow | 'total_spent', string[]> = {
-  phone: ['telefone', 'whatsapp', 'celular', 'phone', 'fone', 'tel', 'numero', 'billing_phone', 'billing phone', 'telefone (cobranca)', 'telefone de cobranca'],
+const ALIASES: Record<keyof ContactRow | 'total_spent' | 'last_name' | 'status', string[]> = {
+  phone: ['telefone', 'whatsapp', 'celular', 'phone', 'fone', 'tel', 'numero', 'billing_phone', 'billing phone', 'phone (billing)', 'telefone (cobranca)', 'telefone de cobranca'],
   name: ['nome', 'name', 'nome_completo', 'cliente', 'customer', 'customer name', 'nome do cliente', 'billing_name'],
-  first_name: ['primeiro_nome', 'first_name', 'primeironome', 'billing_first_name', 'billing first name', 'first name', 'nome (cobranca)'],
-  email: ['email', 'e-mail', 'e_mail', 'billing_email', 'billing email', 'customer email', 'email (cobranca)', 'e-mail de cobranca', 'customer_email'],
+  first_name: ['primeiro_nome', 'first_name', 'primeironome', 'billing_first_name', 'billing first name', 'first name (billing)', 'first name', 'nome (cobranca)'],
+  email: ['email', 'e-mail', 'e_mail', 'billing_email', 'billing email', 'email (billing)', 'customer email', 'email (cobranca)', 'e-mail de cobranca', 'customer_email'],
   last_product: ['ultimo_produto', 'produto', 'product', 'ultimo produto', 'item name', 'product name', 'nome do produto', 'item', 'itens', 'order items', 'product_name'],
   products: ['produtos_comprados', 'produtos', 'products'],
   last_purchase: ['ultima_data', 'data', 'data_compra', 'ultima_compra', 'date', 'order date', 'order_date', 'data do pedido', 'date created', 'paid date', 'data de pagamento'],
   orders_count: ['pedidos_aprovados', 'pedidos', 'compras', 'orders'],
   total_spent: ['total_gasto', 'total', 'valor_total'],
   total_spent_cents: [],
+  last_name: ['sobrenome', 'last_name', 'billing_last_name', 'last name (billing)', 'last name'],
+  status: ['order status', 'status', 'status do pedido', 'order_status'],
 };
 const key = (h: string) => h.normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
 
@@ -156,6 +158,10 @@ export interface EmailPreview {
   total: number;
   invalid: number;
   duplicated: number;
+  /** pedidos cancelados, reembolsados ou pendentes (ficam de fora) */
+  unpaid: number;
+  /** e-mails com erro de digitação no domínio que foram corrigidos (gmal.com → gmail.com) */
+  fixed: number;
   columns: { found: string[]; missing: string[] };
 }
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -167,28 +173,41 @@ export function previewEmailContacts(text: string): EmailPreview {
   const grid = parseCsv(text);
   const header = (grid[0] ?? []).map(key);
   const col = (k: keyof typeof ALIASES) => header.findIndex((h) => ALIASES[k].includes(h));
-  const idx = { email: col('email'), name: col('name'), first_name: col('first_name'), phone: col('phone'), last_product: col('last_product'), products: col('products'), last_purchase: col('last_purchase') };
-  const labels: Record<string, string> = { email: 'e-mail', name: 'nome', phone: 'telefone', last_product: 'produto', last_purchase: 'data da compra' };
-  const found = Object.entries(labels).filter(([k]) => (idx as any)[k] >= 0).map(([, l]) => l);
-  const missing = Object.entries(labels).filter(([k]) => (idx as any)[k] < 0).map(([, l]) => l);
+  const idx = { email: col('email'), name: col('name'), first_name: col('first_name'), last_name: col('last_name'), phone: col('phone'), last_product: col('last_product'), products: col('products'), last_purchase: col('last_purchase'), status: col('status') };
+  const labels: Record<string, string> = { email: 'e-mail', first_name: 'nome', phone: 'telefone', last_product: 'produto', last_purchase: 'data da compra', status: 'status do pedido' };
+  if (idx.first_name < 0 && idx.name >= 0) idx.first_name = -2; // só o nome completo: também vale como "nome"
+  const found = Object.entries(labels).filter(([k]) => (idx as any)[k] !== -1).map(([, l]) => l);
+  const missing = Object.entries(labels).filter(([k]) => (idx as any)[k] === -1).map(([, l]) => l);
   const get = (r: string[], i: number) => (i >= 0 ? (r[i] ?? '').trim() : '');
   const byEmail = new Map<string, EmailRow & { _p: Set<string> }>();
   let invalid = 0;
   let duplicated = 0;
+  let unpaid = 0;
+  let fixed = 0;
   for (const r of grid.slice(1)) {
     if (!r.some((c) => c.trim())) continue; // linha vazia
-    const email = get(r, idx.email).toLowerCase();
+    // pedido cancelado, reembolsado, pendente ou falhou: não é comprador
+    if (/cancel|reembols|refund|falh|fail|pendent|pending|aguard|on-hold|lixeira|trash|rascunho|draft/i.test(get(r, idx.status))) {
+      unpaid++;
+      continue;
+    }
+    const typed = get(r, idx.email).toLowerCase().replace(/\s+/g, '');
+    const email = fixEmailTypo(typed);
     if (!EMAIL_RE.test(email)) {
       invalid++;
       continue;
     }
-    const name = get(r, idx.name) || null;
-    const product = get(r, idx.last_product).slice(0, 200) || null;
+    if (email !== typed) fixed++;
+    const first = get(r, idx.first_name);
+    const name = (get(r, idx.name) || [first, get(r, idx.last_name)].filter(Boolean).join(' ')) || null;
+    // a célula do produto pode ter vários itens do pedido (um por linha): o 1º é o principal
+    const items = get(r, idx.last_product).split(/\r?\n|\s\|\s/).map((t) => t.trim()).filter(Boolean);
+    const product = items[0]?.slice(0, 200) || null;
     const date = isoDate(get(r, idx.last_purchase));
     const cur = byEmail.get(email);
     if (cur) {
       duplicated++;
-      if (product) cur._p.add(product);
+      for (const t of items) cur._p.add(t);
       if (date && (!cur.last_purchase || date > cur.last_purchase)) {
         cur.last_purchase = date;
         if (product) cur.last_product = product; // o produto da compra mais recente
@@ -199,14 +218,30 @@ export function previewEmailContacts(text: string): EmailPreview {
     byEmail.set(email, {
       email,
       name: name?.slice(0, 160) ?? null,
-      first_name: (get(r, idx.first_name) || name?.split(/\s+/)[0] || '').slice(0, 60) || null,
+      first_name: (first || name?.split(/\s+/)[0] || '').slice(0, 60) || null,
       phone: normalizePhoneBR(get(r, idx.phone)) || null,
       last_product: product,
       products: get(r, idx.products).slice(0, 2000) || null,
       last_purchase: date,
-      _p: new Set(product ? [product] : []),
+      _p: new Set(items),
     });
   }
   const rows: EmailRow[] = [...byEmail.values()].map(({ _p, ...r }) => ({ ...r, products: r.products ?? ([..._p].join(' | ').slice(0, 2000) || null) }));
-  return { rows, total: Math.max(0, grid.length - 1), invalid, duplicated, columns: { found, missing } };
+  return { rows, total: Math.max(0, grid.length - 1), invalid, duplicated, unpaid, fixed, columns: { found, missing } };
+}
+
+/** Corrige erros de digitação comuns no domínio (gmal.com, gamil.com, gmail.com.br, hotmal.com…). */
+const TYPO: [RegExp, string][] = [
+  [/@(gmal|gamil|gmial|gmaill|gnail|gmail1|gmai|gmali)\.com$/, '@gmail.com'],
+  [/@gmail\.(co|cm|om|con|comm|com\.br|cpm)$/, '@gmail.com'],
+  [/@(hotmal|hotmial|hotmai|hotamil|hotmil)\.com(\.br)?$/, '@hotmail.com$2'],
+  [/@hotmail\.(co|con|cm)$/, '@hotmail.com'],
+  [/@(outlok|outloo|outlook)\.?com(\.br)?$/, '@outlook.com$2'],
+  [/@(outlok|outloo)\.com$/, '@outlook.com'],
+  [/@(yaho|yahooo)\.com(\.br)?$/, '@yahoo.com$2'],
+];
+export function fixEmailTypo(email: string) {
+  let e = email;
+  for (const [re, to] of TYPO) e = e.replace(re, to.replace('$2', e.match(re)?.[2] ?? ''));
+  return e;
 }

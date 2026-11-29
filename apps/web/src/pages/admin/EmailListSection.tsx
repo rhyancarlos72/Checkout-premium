@@ -133,6 +133,12 @@ function ListsTab() {
               <Mini label="Repetidos (juntados)" value={preview.duplicated} />
               <Mini label="Linhas" value={preview.total} />
             </div>
+            {(preview.unpaid > 0 || preview.fixed > 0) && (
+              <p className="text-xs text-zinc-600">
+                {preview.unpaid > 0 && <>{preview.unpaid.toLocaleString('pt-BR')} pedido(s) cancelado(s), reembolsado(s) ou pendente(s) ficaram de fora. </>}
+                {preview.fixed > 0 && <>{preview.fixed.toLocaleString('pt-BR')} e-mail(s) com erro de digitação no domínio foram corrigidos (ex.: gmal.com → gmail.com).</>}
+              </p>
+            )}
             <p className="text-xs text-zinc-500">
               Arquivo: <b>{preview.file}</b> · colunas reconhecidas: {preview.columns.found.join(', ')}
               {preview.columns.missing.length ? ` · sem: ${preview.columns.missing.join(', ')}` : ''}. O mesmo e-mail em várias linhas vira um contato só (fica a compra mais recente). Quem já está na lista não é duplicado.
