@@ -22,11 +22,26 @@ type Stats = { days: number; checkouts: { id: string; slug: string; name: string
 
 export default function FunnelPage() {
   const q = useQuery({ queryKey: ['funnels'], queryFn: () => adminApi.get<List>('/funnels') });
-  const [pid, setPid] = useState<string>('');
+  // produto aberto fica guardado (ao voltar para a aba, abre no mesmo)
+  const [pid, setPidState] = useState<string>(() => {
+    try {
+      return localStorage.getItem('funnel_pid') ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const setPid = (v: string) => {
+    setPidState(v);
+    try {
+      localStorage.setItem('funnel_pid', v);
+    } catch {
+      /* ignore */
+    }
+  };
   const exitAll = useQuery({ queryKey: ['funnels', 'exit-offer'], queryFn: () => adminApi.get<ExitCfg>('/funnels/exit-offer') });
   useEffect(() => {
-    if (!pid && q.data?.products.length) setPid(q.data.products[0].id);
-  }, [q.data, pid]);
+    if (q.data?.products.length && !q.data.products.some((x) => x.id === pid)) setPid(q.data.products[0].id);
+  }, [q.data, pid]); // eslint-disable-line react-hooks/exhaustive-deps
   if (q.isLoading) return <PageLoader />;
   const products = q.data?.products ?? [];
   const p = products.find((x) => x.id === pid) ?? null;
@@ -39,6 +54,7 @@ export default function FunnelPage() {
       ) : (
         <>
           <ExitOfferAllCard />
+          <SavedFunnels products={products} onOpen={(id) => (setPid(id), window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }))} />
           <div className="mb-5 max-w-md">
             <Field label="Produto">
               <Select value={pid} onChange={(e) => setPid(e.target.value)}>
@@ -306,5 +322,50 @@ function UpsellModal({ p, products, onClose }: { p: Product; products: Product[]
         <p className="text-xs text-zinc-500">Para mudar o visual (vídeo enviado, cores, modelo Destaque), edite a página em Páginas upsell.</p>
       </div>
     </Modal>
+  );
+}
+
+/** Todos os produtos com upsell/downsell salvos: cada produto principal com a oferta dele. */
+function SavedFunnels({ products, onOpen }: { products: Product[]; onOpen: (id: string) => void }) {
+  const rows = products.filter((p) => p.upsell?.active || p.downsell?.active);
+  const nameOf = (id?: string) => products.find((x) => x.id === id)?.name ?? '—';
+  return (
+    <Card title={`Funis salvos (${rows.length})`} className="mb-6">
+      {!rows.length ? (
+        <p className="text-sm text-zinc-500">Nenhum produto com upsell ainda. Escolha um produto abaixo e clique em “Criar” no Upsell.</p>
+      ) : (
+        <div className="-mx-2 overflow-x-auto">
+          <table className="w-full min-w-[640px] text-sm">
+            <thead>
+              <tr className="border-b border-zinc-200 text-left text-xs uppercase tracking-wide text-zinc-500">
+                <th className="px-2 py-2">Produto principal</th>
+                <th className="px-2 py-2">Upsell</th>
+                <th className="px-2 py-2">Downsell</th>
+                <th className="px-2 py-2" />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((p) => (
+                <tr key={p.id} className="border-b border-zinc-100">
+                  <td className="px-2 py-2 font-medium text-zinc-900">{p.name}</td>
+                  <td className="px-2 py-2">
+                    {p.upsell?.active ? (
+                      <>
+                        {p.upsell.name ?? nameOf(p.upsell.offer_product_id)} · <b>{brl(p.upsell.price_cents)}</b>
+                        <span className="block text-xs text-zinc-500">{p.upsell.page?.slug ? `página /oferta/${p.upsell.page.slug}` : 'popup na página de obrigado'}</span>
+                      </>
+                    ) : (
+                      <span className="text-zinc-400">—</span>
+                    )}
+                  </td>
+                  <td className="px-2 py-2">{p.downsell?.active ? <>{p.downsell.title || nameOf(p.downsell.offer_product_id)} · <b>{brl(p.downsell.price_cents)}</b></> : <span className="text-zinc-400">—</span>}</td>
+                  <td className="px-2 py-2 text-right"><button type="button" className="text-xs font-semibold text-blue-600 hover:underline" onClick={() => onOpen(p.id)}>Abrir</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
   );
 }
