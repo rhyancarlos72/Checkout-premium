@@ -10,14 +10,14 @@ import { HttpError, logger, supabase } from '../lib/core.js';
  */
 const KEY = 'funnel_emails';
 // estilo de cada etapa: o que mais converte em cada momento (pessoal cai mais na caixa principal; pincel mostra o produto)
-const stepSchema = (hours: number, subject: string, text: string, style: 'pessoal' | 'pincel') =>
+const stepSchema = (hours: number, subject: string, text: string, style: 'pessoal' | 'misto' | 'pincel') =>
   z
     .object({
       enabled: z.boolean().default(true),
       hours: z.number().int().min(1).max(24 * 30).default(hours),
       subject: z.string().trim().min(2).max(140).default(subject),
       text: z.string().trim().min(2).max(2000).default(text),
-      style: z.enum(['pessoal', 'pincel']).default(style),
+      style: z.enum(['pessoal', 'misto', 'pincel']).default(style),
     })
     .prefault({});
 export const funnelEmailsSchema = z.object({
@@ -26,9 +26,9 @@ export const funnelEmailsSchema = z.object({
   signature: z.string().trim().max(60).default(''),
   steps: z
     .object({
-      upsell: stepSchema(3, '{nome}, separei uma coisa pra você', 'Oi, {nome}! Tudo bem?\n\nVi que você levou o {produto}. Ótima escolha!\n\nQuem leva o {produto} também costuma aproveitar o {oferta}. Por ser cliente, separei um valor especial pra você:', 'pessoal'),
+      upsell: stepSchema(3, '{nome}, separei uma coisa pra você', 'Oi, {nome}! Tudo bem?\n\nVi que você levou o {produto}. Ótima escolha!\n\nQuem leva o {produto} também costuma aproveitar o {oferta}. Por ser cliente, separei um valor especial pra você:', 'misto'),
       downsell: stepSchema(24, '{nome}, consegui uma condição melhor pra você', 'Oi, {nome}!\n\nSei que nem sempre é o momento. Por isso consegui uma condição bem mais em conta, só pra quem já é cliente:', 'pincel'),
-      last: stepSchema(72, '{nome}, último dia dessa condição', 'Oi, {nome}!\n\nPassando só pra avisar: essa condição especial termina hoje. Depois volta ao preço normal.', 'pessoal'),
+      last: stepSchema(72, '{nome}, último dia dessa condição', 'Oi, {nome}!\n\nPassando só pra avisar: essa condição especial termina hoje. Depois volta ao preço normal.', 'misto'),
     })
     .prefault({}),
 });

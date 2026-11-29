@@ -15,7 +15,7 @@ import { PageHeader } from './AdminApp';
 type Downsell = { active: boolean; offer_product_id: string; price_cents: number; compare_at_cents: number | null; headline: string; title: string; description: string; image_url: string | null; cta_text: string };
 type UpsellInfo = { active: boolean; offer_product_id: string; name: string | null; price_cents: number; headline: string | null; page_id: string | null; page: { slug: string; subheadline: string | null; bullets: string[] | null; cta_text: string | null; video_url: string | null; active: boolean } | null };
 type Product = { id: string; name: string; image_url: string | null; upsell: UpsellInfo | null; downsell: Downsell | null };
-type EmailStep = { enabled: boolean; hours: number; subject: string; text: string; style: 'pessoal' | 'pincel' };
+type EmailStep = { enabled: boolean; hours: number; subject: string; text: string; style: 'pessoal' | 'misto' | 'pincel' };
 type EmailCfg = { enabled: boolean; signature: string; steps: { upsell: EmailStep; downsell: EmailStep; last: EmailStep } };
 type EmailData = { config: EmailCfg; stats: Record<'upsell' | 'downsell' | 'last', { sent: number; clicked: number }> };
 type ExitCfg = { enabled: boolean; percent: number; title: string; text: string; minutes: number };
@@ -424,10 +424,21 @@ function FunnelEmailsCard() {
             </div>
             <p className="mt-0.5 text-xs text-zinc-500">{STEP_INFO[k].hint}</p>
             {st && <p className="mt-1 text-xs font-medium text-zinc-700">{st[k].sent} enviados · {st[k].clicked} clicaram (30 dias)</p>}
-            <Field label="Estilo" className="mt-2" hint={f.steps[k].style === 'pessoal' ? 'Só texto, como e-mail de pessoa: cai mais na caixa principal' : 'Foto, preço e botão: mostra o produto (costuma ir para Promoções)'}>
-              <Select value={f.steps[k].style} onChange={(e) => setStep(k, { style: e.target.value as 'pessoal' | 'pincel' })}>
+            <Field
+              label="Estilo"
+              className="mt-2"
+              hint={
+                f.steps[k].style === 'pessoal'
+                  ? 'Só texto, como e-mail de pessoa: o que mais cai na caixa principal'
+                  : f.steps[k].style === 'misto'
+                    ? 'Conversa + 1 foto do produto + botão discreto: gancho visual sem cara de propaganda'
+                    : 'Pincel completo: foto, preço grande e botão laranja (costuma ir para Promoções)'
+              }
+            >
+              <Select value={f.steps[k].style} onChange={(e) => setStep(k, { style: e.target.value as 'pessoal' | 'misto' | 'pincel' })}>
+                <option value="misto">Pessoal com foto (recomendado)</option>
                 <option value="pessoal">Pessoal (só texto)</option>
-                <option value="pincel">Pincel (com foto e botão)</option>
+                <option value="pincel">Pincel (foto, preço e botão)</option>
               </Select>
             </Field>
             <Field label="Enviar depois da compra (horas)" className="mt-2"><Input type="number" min={1} max={720} value={f.steps[k].hours} onChange={(e) => setStep(k, { hours: Math.max(1, Number(e.target.value) || 1) })} /></Field>

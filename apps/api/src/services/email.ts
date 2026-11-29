@@ -793,12 +793,12 @@ export type FunnelEmail = {
   offer: { name: string; image: string | null; priceCents: number; compareCents: number | null; url: string };
   signature?: string;
   /** "pessoal": só texto, link na frase (tende a cair na caixa principal); "pincel": foto, preço e botão */
-  style?: 'pessoal' | 'pincel';
+  style?: 'pessoal' | 'misto' | 'pincel';
 };
 const fill = (t: string, p: FunnelEmail) => t.replace(/\{nome\}/gi, (p.name.trim().split(/\s+/)[0] ?? '').replace(/^./, (c) => c.toUpperCase())).replace(/\{produto\}/gi, p.boughtName).replace(/\{oferta\}/gi, p.offer.name);
 /** E-mail do funil no estilo Pincel: conversa, foto da oferta, preço e um botão para a página/Pix. */
 export function buildFunnelEmail(p: FunnelEmail, storeName: string) {
-  if (p.style === 'pessoal') return buildPersonalFunnelEmail(p, storeName);
+  if (p.style === 'pessoal' || p.style === 'misto') return buildPersonalFunnelEmail(p, storeName, p.style === 'misto');
   const unsub = unsubscribeUrl(p.to);
   const brush = `${env.PUBLIC_URL}/email/pincel-${p.step === 'upsell' ? 'amarelo' : p.step === 'downsell' ? 'rosa' : 'verde'}.png`;
   const label = p.step === 'upsell' ? 'separei pra você ✨' : p.step === 'downsell' ? 'condição especial 💛' : 'última chance ⏰';
@@ -830,14 +830,22 @@ ${p.offer.image ? `<tr><td align="center" style="padding:16px 24px 0"><a href="$
  * E-mail do funil no estilo pessoal: parece escrito por uma pessoa (sem foto, sem botão colorido, preço na frase e
  * link no texto). É o formato que o Gmail mais deixa na caixa principal.
  */
-function buildPersonalFunnelEmail(p: FunnelEmail, storeName: string) {
+function buildPersonalFunnelEmail(p: FunnelEmail, storeName: string, withPhoto = false) {
   const unsub = unsubscribeUrl(p.to);
   const sign = escapeHtml(p.signature || `Equipe ${storeName}`);
   const para = (t: string) => `<p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#1f2937">${t}</p>`;
   const body = fill(p.text, p).split(/\n{2,}/).map((t) => para(escapeHtml(t).replace(/\n/g, '<br>'))).join('');
   const price = p.offer.compareCents && p.offer.compareCents > p.offer.priceCents ? `de ${formatBRL(p.offer.compareCents)} por <b>${formatBRL(p.offer.priceCents)}</b>` : `por <b>${formatBRL(p.offer.priceCents)}</b>`;
   const link = `<a href="${escapeHtml(p.offer.url)}" style="color:#15803d;font-weight:700">${p.step === 'last' ? 'garantir antes de acabar' : `quero o ${escapeHtml(p.offer.name)}`}</a>`;
-  const offerLine = para(`👉 <b>${escapeHtml(p.offer.name)}</b> ${price}. É só tocar aqui: ${link}`);
+  // "Pessoal com foto": a conversa continua na frente, com UMA foto do produto e um botão discreto (o gancho visual)
+  const photo =
+    withPhoto && p.offer.image
+      ? `<p style="margin:0 0 12px"><a href="${escapeHtml(p.offer.url)}"><img src="${escapeHtml(p.offer.image)}" width="260" alt="${escapeHtml(p.offer.name)}" style="display:block;width:100%;max-width:260px;height:auto;border-radius:12px;border:0"></a></p>`
+      : '';
+  const button = withPhoto
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 18px"><tr><td style="border:2px solid #15803d;border-radius:10px"><a href="${escapeHtml(p.offer.url)}" style="display:inline-block;padding:11px 20px;font-size:16px;font-weight:700;color:#15803d;text-decoration:none">${p.step === 'last' ? 'Garantir antes de acabar →' : `Quero o ${escapeHtml(p.offer.name)} →`}</a></td></tr></table>`
+    : '';
+  const offerLine = withPhoto ? `${photo}${para(`👉 <b>${escapeHtml(p.offer.name)}</b> ${price}.`)}${button}` : para(`👉 <b>${escapeHtml(p.offer.name)}</b> ${price}. É só tocar aqui: ${link}`);
   const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(p.offer.name)}</title></head>
 <body style="margin:0;padding:0;background:#ffffff;font-family:Arial,Helvetica,sans-serif">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:20px 16px">
