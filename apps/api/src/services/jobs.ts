@@ -152,6 +152,8 @@ export async function runJobs() {
     await import('./clubOffer.js').then((m) => m.sendImportedEmails()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'E-mail para importados falhou'));
     // oferta do Clube por e-mail (algumas horas depois da compra)
     await import('./clubOffer.js').then((m) => m.sendClubOfferEmails()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'E-mail da oferta do Clube falhou'));
+    // funil por e-mail: upsell (3 h), downsell (24 h) e última chance (3 dias) para quem não levou
+    await import('./funnelEmails.js').then((m) => m.sendFunnelEmails()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'Funil por e-mail falhou'));
     // Clube automático: puxa produto novo/link novo dos nichos escolhidos (no máximo 1 vez por hora)
     await (async () => {
       const { getClubAuto, syncClubAuto } = await import('./clubAuto.js');

@@ -15,6 +15,9 @@ import { PageHeader } from './AdminApp';
 type Downsell = { active: boolean; offer_product_id: string; price_cents: number; compare_at_cents: number | null; headline: string; title: string; description: string; image_url: string | null; cta_text: string };
 type UpsellInfo = { active: boolean; offer_product_id: string; name: string | null; price_cents: number; headline: string | null; page_id: string | null; page: { slug: string; subheadline: string | null; bullets: string[] | null; cta_text: string | null; video_url: string | null; active: boolean } | null };
 type Product = { id: string; name: string; image_url: string | null; upsell: UpsellInfo | null; downsell: Downsell | null };
+type EmailStep = { enabled: boolean; hours: number; subject: string; text: string };
+type EmailCfg = { enabled: boolean; signature: string; steps: { upsell: EmailStep; downsell: EmailStep; last: EmailStep } };
+type EmailData = { config: EmailCfg; stats: Record<'upsell' | 'downsell' | 'last', { sent: number; clicked: number }> };
 type ExitCfg = { enabled: boolean; percent: number; title: string; text: string; minutes: number };
 type List = { ready: boolean; sql_hint: string | null; products: Product[] };
 type Step = { key: string; label: string; count: number; rate?: number | null; revenue_cents?: number };
@@ -54,6 +57,7 @@ export default function FunnelPage() {
       ) : (
         <>
           <ExitOfferAllCard />
+          <FunnelEmailsCard />
           <SavedFunnels products={products} onOpen={(id) => (setPid(id), window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }))} />
           <div className="mb-5 max-w-md">
             <Field label="Produto">
@@ -366,6 +370,78 @@ function SavedFunnels({ products, onOpen }: { products: Product[]; onOpen: (id: 
           </table>
         </div>
       )}
+    </Card>
+  );
+}
+
+const STEP_INFO: Record<'upsell' | 'downsell' | 'last', { title: string; hint: string }> = {
+  upsell: { title: '1º e-mail: upsell', hint: 'A oferta do upsell do produto (página de vendas ou popup).' },
+  downsell: { title: '2º e-mail: downsell', hint: 'A oferta menor do downsell do produto.' },
+  last: { title: '3º e-mail: última chance', hint: 'O downsell de novo, avisando que termina hoje.' },
+};
+/** Funil por e-mail: depois da compra, quem não levou o upsell recebe upsell → downsell → última chance. */
+function FunnelEmailsCard() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['funnels', 'emails'], queryFn: () => adminApi.get<EmailData>('/funnels/emails') });
+  const [f, setF] = useState<EmailCfg | null>(null);
+  const [to, setTo] = useState('');
+  const [testStep, setTestStep] = useState<'upsell' | 'downsell' | 'last'>('upsell');
+  useEffect(() => {
+    if (q.data && !f) setF(q.data.config);
+  }, [q.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const fail = (e: unknown) => toast.err(e instanceof ApiError ? e.message : 'Não foi possível salvar');
+  const save = useMutation({
+    mutationFn: (v: EmailCfg) => adminApi.put<EmailCfg>('/funnels/emails', v),
+    onSuccess: (v) => (setF(v), toast.ok(v.enabled ? 'Funil por e-mail salvo e ligado' : 'Funil por e-mail salvo'), qc.invalidateQueries({ queryKey: ['funnels', 'emails'] })),
+    onError: fail,
+  });
+  const test = useMutation({
+    mutationFn: () => adminApi.post<{ ok: boolean; message: string }>('/funnels/emails/test', { to: to.trim(), step: testStep }),
+    onSuccess: (r) => (r.ok ? toast.ok(r.message) : toast.err(r.message)),
+    onError: fail,
+  });
+  if (!f) return null;
+  const setStep = (k: keyof EmailCfg['steps'], x: Partial<EmailStep>) => setF({ ...f, steps: { ...f.steps, [k]: { ...f.steps[k], ...x } } });
+  const st = q.data?.stats;
+  return (
+    <Card className="mb-6">
+      {toast.node}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <p className="font-semibold">Funil por e-mail (depois da compra)</p>
+          <p className="mt-1 text-sm text-zinc-500">Quem comprou o produto principal e não levou o upsell recebe os e-mails abaixo, com a oferta configurada no funil de cada produto. Para sozinho quando a pessoa compra ou se descadastra. Envio das 7h às 23h. Use {'{nome}'}, {'{produto}'} (o que comprou) e {'{oferta}'} no texto.</p>
+        </div>
+        <Switch checked={f.enabled} onChange={(v) => save.mutate({ ...f, enabled: v })} label={f.enabled ? 'Ligado' : 'Desligado'} />
+      </div>
+      <Field label="Quem assina (vazio = o da Lista de e-mail)" className="mt-4 max-w-sm"><Input value={f.signature} maxLength={60} onChange={(e) => setF({ ...f, signature: e.target.value })} placeholder="Rhyan, da Prime Pay" /></Field>
+      <div className="mt-4 grid gap-3 lg:grid-cols-3">
+        {(['upsell', 'downsell', 'last'] as const).map((k) => (
+          <div key={k} className={cn('rounded-xl border p-3', f.steps[k].enabled ? 'border-zinc-200' : 'border-dashed border-zinc-200 opacity-70')}>
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-semibold">{STEP_INFO[k].title}</p>
+              <Switch checked={f.steps[k].enabled} onChange={(v) => setStep(k, { enabled: v })} />
+            </div>
+            <p className="mt-0.5 text-xs text-zinc-500">{STEP_INFO[k].hint}</p>
+            {st && <p className="mt-1 text-xs font-medium text-zinc-700">{st[k].sent} enviados · {st[k].clicked} clicaram (30 dias)</p>}
+            <Field label="Enviar depois da compra (horas)" className="mt-2"><Input type="number" min={1} max={720} value={f.steps[k].hours} onChange={(e) => setStep(k, { hours: Math.max(1, Number(e.target.value) || 1) })} /></Field>
+            <Field label="Assunto" className="mt-2"><Input value={f.steps[k].subject} maxLength={140} onChange={(e) => setStep(k, { subject: e.target.value })} /></Field>
+            <Field label="Texto" className="mt-2"><Textarea rows={6} value={f.steps[k].text} maxLength={2000} onChange={(e) => setStep(k, { text: e.target.value })} /></Field>
+          </div>
+        ))}
+      </div>
+      <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+        <div className="flex flex-1 flex-col gap-2 sm:flex-row sm:items-end">
+          <Field label="Testar no seu e-mail" className="flex-1"><Input type="email" value={to} onChange={(e) => setTo(e.target.value)} placeholder="seu@email.com" /></Field>
+          <Select value={testStep} onChange={(e) => setTestStep(e.target.value as 'upsell' | 'downsell' | 'last')} className="sm:w-44">
+            <option value="upsell">1º: upsell</option>
+            <option value="downsell">2º: downsell</option>
+            <option value="last">3º: última chance</option>
+          </Select>
+          <Button variant="secondary" loading={test.isPending} disabled={!/@/.test(to)} onClick={() => test.mutate()}>Enviar teste</Button>
+        </div>
+        <Button loading={save.isPending} onClick={() => save.mutate(f)}>Salvar funil por e-mail</Button>
+      </div>
     </Card>
   );
 }

@@ -779,3 +779,61 @@ export async function sendReturningEmail(p: ReturningEmail, ref: string, event =
     },
   });
 }
+
+// ------------------------------------------------------------------ funil por e-mail (upsell / downsell / última chance)
+export type FunnelEmail = {
+  to: string;
+  name: string;
+  /** o que a pessoa comprou (para lembrar de onde nos conhece) */
+  boughtName: string;
+  step: 'upsell' | 'downsell' | 'last';
+  subject: string;
+  /** texto do e-mail; {nome}, {produto} e {oferta} são trocados */
+  text: string;
+  offer: { name: string; image: string | null; priceCents: number; compareCents: number | null; url: string };
+  signature?: string;
+};
+const fill = (t: string, p: FunnelEmail) => t.replace(/\{nome\}/gi, (p.name.trim().split(/\s+/)[0] ?? '').replace(/^./, (c) => c.toUpperCase())).replace(/\{produto\}/gi, p.boughtName).replace(/\{oferta\}/gi, p.offer.name);
+/** E-mail do funil no estilo Pincel: conversa, foto da oferta, preço e um botão para a página/Pix. */
+export function buildFunnelEmail(p: FunnelEmail, storeName: string) {
+  const unsub = unsubscribeUrl(p.to);
+  const brush = `${env.PUBLIC_URL}/email/pincel-${p.step === 'upsell' ? 'amarelo' : p.step === 'downsell' ? 'rosa' : 'verde'}.png`;
+  const label = p.step === 'upsell' ? 'separei pra você ✨' : p.step === 'downsell' ? 'condição especial 💛' : 'última chance ⏰';
+  const sans = 'font-family:Arial,Helvetica,sans-serif';
+  const serif = "font-family:Georgia,'Times New Roman',serif";
+  const sign = (p.signature || `Equipe ${storeName}`).split(/,\s*d[ao]\s+/i);
+  const paras = fill(p.text, p)
+    .split(/\n{2,}/)
+    .map((t) => `<p style="margin:0 0 14px;font-size:16px;line-height:1.6;${serif}">${escapeHtml(t).replace(/\n/g, '<br>')}</p>`)
+    .join('');
+  const off = p.offer.compareCents && p.offer.compareCents > p.offer.priceCents ? `<span style="color:#7a716a;text-decoration:line-through">${formatBRL(p.offer.compareCents)}</span> ` : '';
+  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${escapeHtml(p.offer.name)}</title></head>
+<body style="margin:0;padding:0;background:#f3ece1;${serif};color:#2b2622">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">${escapeHtml(`${p.offer.name} por ${formatBRL(p.offer.priceCents)}`)}${'&nbsp;&zwnj;'.repeat(40)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3ece1"><tr><td align="center" style="padding:18px 10px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fffaf2;border-radius:14px;color:#2b2622">
+<tr><td style="padding:24px 24px 4px">${paras}</td></tr>
+<tr><td style="padding:0 24px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td background="${brush}" style="background-image:url('${brush}');background-position:center;background-size:100% 100%;background-repeat:no-repeat;padding:7px 20px;${serif};font-size:24px;font-weight:bold;font-style:italic;color:#2b2622">${label}</td></tr></table></td></tr>
+${p.offer.image ? `<tr><td align="center" style="padding:16px 24px 0"><a href="${escapeHtml(p.offer.url)}"><img src="${escapeHtml(p.offer.image)}" width="240" alt="${escapeHtml(p.offer.name)}" style="display:block;width:100%;max-width:240px;height:auto;border-radius:12px;border:0"></a></td></tr>` : ''}
+<tr><td align="center" style="padding:14px 24px 0;font-size:18px;line-height:1.5;${serif}"><b>${escapeHtml(p.offer.name)}</b><br>${off}<b style="font-size:26px;color:#2e7d6f">${formatBRL(p.offer.priceCents)}</b></td></tr>
+<tr><td style="padding:16px 24px 4px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" bgcolor="#ea580c" style="background:#ea580c;border-radius:30px"><a href="${escapeHtml(p.offer.url)}" style="display:block;padding:15px 20px;color:#ffffff;${sans};font-size:17px;font-weight:bold;text-decoration:none;text-align:center">${p.step === 'last' ? 'Aproveitar antes de acabar →' : 'Quero aproveitar →'}</a></td></tr></table></td></tr>
+<tr><td style="padding:22px 24px 26px;font-size:16px;line-height:1.6;${serif}">Qualquer dúvida, é só responder este e-mail. 💛<br>Um abraço,<br><span style="font-family:'Brush Script MT','Segoe Script',cursive;font-size:28px;color:#2e7d6f">${escapeHtml(sign[0])}</span>${sign[1] ? `<br><span style="${sans};font-size:13px;color:#7a716a">${escapeHtml(sign[1])}</span>` : ''}</td></tr>
+</table>
+<p style="margin:0;padding:14px;${sans};font-size:11px;line-height:1.5;color:#9a8f85">Você recebeu porque comprou com a gente. <a href="${escapeHtml(unsub)}" style="color:#9a8f85">Não quero mais receber</a></p>
+</td></tr></table></body></html>`;
+  return { subject: fill(p.subject, p), html };
+}
+/** Envia o e-mail do funil (com rastreio de abertura/clique e descadastro de 1 clique). */
+export async function sendFunnelEmail(p: FunnelEmail, orderId: string, ref: string) {
+  if (await isUnsubscribed(p.to)) return false;
+  const { store } = await getSettings();
+  const storeName = store.name && store.name !== 'Minha Loja' ? store.name : mailConfig().fromName;
+  const built = buildFunnelEmail(p, storeName);
+  const unsub = unsubscribeUrl(p.to);
+  const from = mailConfig().from;
+  return send(p.to, built.subject, withTracking(built.html, ref), orderId as any, `funnel_${p.step}`, {
+    fromName: p.signature ? p.signature.replace(/,\s*d[ao]\s+/i, ' | ') : storeName,
+    replyTo: store.supportEmail || undefined,
+    headers: { 'List-Unsubscribe': `<${unsub}>${from ? `, <mailto:${from}?subject=descadastrar>` : ''}`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click', 'X-Entity-Ref-ID': ref },
+  });
+}

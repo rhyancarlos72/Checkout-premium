@@ -222,6 +222,16 @@ export default function PaymentPage() {
   });
   // voltou da página de vendas pelo "Não quero, obrigado" (?upsell=nao): mostra o acesso e não redireciona de novo
   const declinedByLink = useRef(new URLSearchParams(window.location.search).get('upsell') === 'nao');
+  // veio do e-mail do funil (?oferta=upsell|downsell): mostra a oferta de novo, mesmo se fechou antes neste aparelho
+  useState(() => {
+    const of = new URLSearchParams(window.location.search).get('oferta');
+    if (of !== 'upsell' && of !== 'downsell') return;
+    try {
+      localStorage.removeItem(of === 'upsell' ? `ck_upsell_${token}` : `ck_down_${token}`);
+    } catch {
+      /* ignore */
+    }
+  });
   // upsell e downsell têm "fechado" separado: recusar o upsell abre o downsell (se houver), recusar o downsell some
   const keyFor = (id?: string | null) => (id && id.startsWith('down-') ? `ck_down_${token}` : `ck_upsell_${token}`);
   const [closedKeys, setClosedKeys] = useState<Record<string, boolean>>({});

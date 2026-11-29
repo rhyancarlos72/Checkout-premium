@@ -1763,6 +1763,19 @@ adminRouter.put('/funnels/default', async (req, res) => {
   const { saveDefaultFunnel } = await import('../services/funnels.js');
   res.json(await saveDefaultFunnel(req.body));
 });
+// funil por e-mail (upsell / downsell / última chance depois da compra)
+adminRouter.get('/funnels/emails', async (req, res) => {
+  const { getFunnelEmails, funnelEmailStats } = await import('../services/funnelEmails.js');
+  res.json({ config: await getFunnelEmails(), stats: await funnelEmailStats(Math.min(365, Math.max(1, Number(req.query.days) || 30))) });
+});
+adminRouter.put('/funnels/emails', async (req, res) => {
+  const { saveFunnelEmails } = await import('../services/funnelEmails.js');
+  res.json(await saveFunnelEmails(req.body));
+});
+adminRouter.post('/funnels/emails/test', async (req, res) => {
+  const { sendFunnelTest } = await import('../services/funnelEmails.js');
+  res.json(await sendFunnelTest(String(req.body?.to ?? ''), String(req.body?.step ?? 'upsell') as any));
+});
 // cupom de saída em todos os checkouts (um botão)
 adminRouter.get('/funnels/exit-offer', async (_req, res) => {
   const { getExitOfferAll } = await import('../services/exitOffer.js');

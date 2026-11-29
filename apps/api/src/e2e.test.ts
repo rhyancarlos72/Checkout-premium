@@ -375,6 +375,30 @@ describe('venda completa', () => {
     }
   });
 
+  it('funil por e-mail: 3 h depois manda o upsell, 24 h depois o downsell; não repete e respeita o horário', async () => {
+    const o = db.orders.find((x) => x.id === orderId)!;
+    const oldPaid = o.paid_at;
+    const noon = Date.UTC(2027, 0, 15, 15, 0, 0); // 12h em Brasília (longe dos outros pedidos do teste)
+    o.paid_at = new Date(noon - 4 * 3600_000).toISOString();
+    db.settings.push({ key: 'funnel_emails', value: { enabled: true } });
+    db.funnels = [{ id: '00000000-0000-4000-8000-0000000000f2', product_id: '00000000-0000-4000-8000-000000000001', active: true, steps: { downsell: { active: true, offer_product_id: '00000000-0000-4000-8000-000000000003', price_cents: 490, compare_at_cents: null, title: 'Kit Convites Básico', headline: 'x', description: '', image_url: null, cta_text: 'Quero' } }, created_at: new Date().toISOString() }];
+    const fe = await import('./services/funnelEmails.js');
+    try {
+      expect(await fe.sendFunnelEmails(Date.UTC(2027, 0, 15, 3, 0, 0))).toBe(0); // meia-noite em Brasília: não envia
+      expect(await fe.sendFunnelEmails(noon)).toBe(1); // só o upsell (3 h) venceu
+      expect(await fe.sendFunnelEmails(noon)).toBe(0); // não repete
+      expect(await fe.sendFunnelEmails(noon + 24 * 3600_000)).toBe(1); // 28 h depois: o downsell
+      expect(db.events.filter((e) => e.type === 'funnel_email' && e.order_id === orderId).map((e) => e.data.step)).toEqual(['upsell', 'downsell']);
+      expect(db.events.some((e) => e.order_id === orderId && e.type === 'upsell_declined')).toBe(true); // o link do e-mail abre o downsell
+      expect(db.integration_logs.filter((l) => l.event === 'funnel_upsell' || l.event === 'funnel_downsell').length).toBe(2);
+    } finally {
+      o.paid_at = oldPaid;
+      db.settings = db.settings.filter((x) => x.key !== 'funnel_emails');
+      db.funnels = [];
+      db.events = db.events.filter((e) => !(e.order_id === orderId && (e.type === 'funnel_email' || /^(upsell|downsell)_declined$/.test(e.type))));
+    }
+  });
+
   let upToken = '';
   it('upsell aceito gera Pix só do adicional; clicar de novo não duplica', async () => {
     const r = await api('POST', `/api/public/orders/${token}/upsell`);
