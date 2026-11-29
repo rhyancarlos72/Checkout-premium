@@ -16,6 +16,7 @@ import { sendDeliveryEmail, type DeliveryItem } from './email.js';
 import { sendWhatsAppApproved } from './whatsapp.js';
 import { resolveWaTracking, scheduleUpsell } from './waAudio.js';
 import { checkCoupon, computeTotals, type CouponRow, type PriceLine } from './pricing.js';
+import { checkExitCode, isExitCode, readExitOffer } from './exitOffer.js';
 import { sendPayTracking, type OrderForTracking, type PayTrackingEvent } from './paytracking.js';
 import { addMonths, bumpIsRecurring, bumpMonthlyCents, createSubscriptionForOrder, issueAutoCharge, monthlyCentsOf, onOrderPaid, onRenewalPaid, recurringLines, subscriptionsAvailable } from './subscriptions.js';
 
@@ -186,6 +187,16 @@ export async function quote(slug: string, bumpIds: string[], couponCode?: string
   let coupon: CouponRow | null = null;
   let discount = 0;
   let couponError: string | null = null;
+  const exitOffer = readExitOffer((checkout as any).exit_offer);
+  if (couponCode && isExitCode(couponCode)) {
+    // cupom de saída (popup): código assinado, só deste checkout e dentro do prazo
+    const c = exitOffer ? checkExitCode(couponCode, checkout.id) : ({ ok: false, reason: 'Cupom inválido' } as const);
+    if (c.ok) {
+      discount = Math.min(subtotal - 1, Math.round((subtotal * exitOffer!.percent) / 100));
+      coupon = { id: null, code: couponCode.toUpperCase(), type: 'percent', value: exitOffer!.percent } as any;
+    } else couponError = c.reason;
+    return { checkout, lines, coupon, couponError, exit: Boolean(coupon), ...computeTotals(lines, discount) };
+  }
   if (couponCode) {
     coupon = await findCoupon(couponCode, checkout.org_id ?? null);
     const c = checkCoupon(coupon, checkout.id, subtotal);
@@ -195,7 +206,7 @@ export async function quote(slug: string, bumpIds: string[], couponCode?: string
       coupon = null;
     }
   }
-  return { checkout, lines, coupon, couponError, ...computeTotals(lines, discount) };
+  return { checkout, lines, coupon, couponError, exit: false, ...computeTotals(lines, discount) };
 }
 
 /** Usos do cupom = pagos + Pix ainda válidos (das últimas 24 h). Bateu o limite: recusa. */
@@ -263,6 +274,7 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
 
   // geo vem só do servidor (cabeçalhos da CDN), nunca do navegador
   const tracking: Record<string, string> = { ...sanitizeTracking(input.tracking), ...(meta.geo ?? {}) };
+  if ((q as any).exit) tracking.exit_offer = '1'; // venda salva pelo cupom de saída (relatório)
   const waLink = await resolveWaTracking(tracking).catch(() => null); // veio do link do áudio? grava de qual
 
   const order = must(

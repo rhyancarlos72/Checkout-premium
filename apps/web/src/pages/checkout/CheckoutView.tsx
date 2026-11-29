@@ -12,6 +12,7 @@ import { brl, contrastText, digits, maskDocument, maskPhone, nationalPhone, prod
 import { thumbProps } from '@/lib/img';
 import { collectTracking, ensureMetaCookies, initMetaPixel, pixel, setPixelUser, track, visitorExternalId } from '@/lib/tracking';
 import { themeDefaults, themeStyle, usePrefersDark, type PublicCheckout } from './theme';
+import { ExitOffer } from './ExitOffer';
 import { emptyCard, EfiCardFields, submitThreeDS, tokenizeEfiCard, validateCard, type EfiCardData } from './EfiCard';
 
 function makeSchema(fields: PublicCheckout['fields'], card = false) {
@@ -281,21 +282,22 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
 
   async function applyCoupon(code = couponInput, bumpIds = bumps) {
     const c = code.trim().toUpperCase();
-    if (!c) return;
+    if (!c) return false;
     setCouponMsg(null);
-    if (preview) return setCouponMsg('Cupons funcionam no checkout publicado.');
+    if (preview) return (setCouponMsg('Cupons funcionam no checkout publicado.'), false);
     try {
       const r = await quote.mutateAsync({ code: c, bump_ids: bumpIds });
       if (r.coupon) {
         setCoupon({ code: r.coupon.code, discount: r.discount_cents });
         track(checkout.slug, 'coupon_applied', { code: r.coupon.code });
-      } else {
-        setCoupon(null);
-        setCouponMsg(r.coupon_error ?? 'Cupom inválido');
+        return true;
       }
+      setCoupon(null);
+      setCouponMsg(r.coupon_error ?? 'Cupom inválido');
     } catch (e) {
       setCouponMsg(e instanceof ApiError ? e.message : 'Não foi possível validar o cupom');
     }
+    return false;
   }
 
   function toggleBump(id: string) {
@@ -406,7 +408,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
     <div className="border-t border-dashed border-ck-border pt-4">
       {coupon ? (
         <div className="flex items-center justify-between rounded-[calc(var(--ck-r)*.6)] bg-emerald-500/10 px-3 py-2.5 text-sm">
-          <span className="flex items-center gap-2 font-medium text-emerald-600"><Tag className="h-4 w-4" /> {coupon.code} aplicado</span>
+          <span className="flex items-center gap-2 font-medium text-emerald-600"><Tag className="h-4 w-4" /> {/^SAIDA-/.test(coupon.code) ? `Desconto de ${checkout.exit_offer?.percent ?? ''}% aplicado` : `${coupon.code} aplicado`}</span>
           <button type="button" className="rounded p-1 text-emerald-700 hover:bg-emerald-500/10" aria-label="Remover cupom" onClick={() => (setCoupon(null), setCouponInput(''))}><X className="h-4 w-4" /></button>
         </div>
       ) : !couponOpen ? (
@@ -480,6 +482,10 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
 
   return (
     <div style={themeStyle(t, prefersDark)} className={cn('@container relative bg-ck-bg font-checkout text-ck-text antialiased [overflow:clip]', preview ? 'min-h-full' : 'min-h-screen')}>
+      {/* cupom de saída: só no checkout publicado, quando a pessoa tenta sair */}
+      {!preview && checkout.exit_offer && (
+        <ExitOffer offer={checkout.exit_offer} slug={checkout.slug} disabled={Boolean(coupon) || submit.isPending || submit.isSuccess} onApply={(code) => applyCoupon(code)} />
+      )}
       {/* Barra de anúncio / cronômetro */}
       {(t.showTimer || t.announcement) && (
         <div className={cn(!validHex(t.timerBgColor) && 'bg-brand text-brand-fg')} style={validHex(t.timerBgColor) ? { background: t.timerBgColor!, color: validHex(t.timerTextColor) ? t.timerTextColor! : contrastText(t.timerBgColor!) } : validHex(t.timerTextColor) ? { color: t.timerTextColor! } : undefined}>

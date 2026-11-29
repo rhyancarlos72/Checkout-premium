@@ -28,7 +28,11 @@ export interface Checkout {
   active: boolean;
   product?: { name: string; price_cents: number; number?: number | null };
   checkout_bumps?: { bump_id: string; sort: number }[];
+  exit_offer?: ExitOfferCfg | null;
 }
+/** Cupom de saída: popup com X% OFF quando a pessoa tenta sair do checkout. */
+interface ExitOfferCfg { enabled: boolean; percent: number; title: string; text: string; minutes: number }
+const exitDefaults: ExitOfferCfg = { enabled: false, percent: 10, title: 'Espera! Não vai embora 😢', text: 'Temos um cupom especial para você finalizar a compra agora:', minutes: 15 };
 
 const slugify = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
 /** Código numérico aleatório de 7 dígitos (ex.: 9452229) para /checkout?produto_id=… */
@@ -116,6 +120,7 @@ export function CheckoutEditor({ checkout, products, bumps, onClose, onSave }: {
   const [theme, setTheme] = useState<Theme>({ ...themeDefaults, testimonials: [], ...checkout?.theme });
   // texto livre do preço “De”: não reformata enquanto digita
   const [compareInput, setCompareInput] = useState(centsToInput(checkout?.theme?.compareAtCents ?? null));
+  const [exitOffer, setExitOffer] = useState<ExitOfferCfg>({ ...exitDefaults, ...(checkout?.exit_offer ?? {}) });
   const [bumpIds, setBumpIds] = useState<string[]>([...(checkout?.checkout_bumps ?? [])].sort((a, b) => a.sort - b.sort).map((b) => b.bump_id));
   const settings = useQuery({ queryKey: ['settings'], queryFn: () => adminApi.get<{ store: { name: string; supportEmail: string; document: string } }>('/settings') });
   const set = (patch: Partial<typeof f>) => setF((p) => ({ ...p, ...patch }));
@@ -172,6 +177,7 @@ export function CheckoutEditor({ checkout, products, bumps, onClose, onSave }: {
         tracking: { metaPixelId: f.metaPixelId },
         theme: { ...theme, logoUrl: theme.logoUrl || null, bannerUrl: theme.bannerUrl || null, mockupUrl: theme.mockupUrl || null, testimonials: (theme.testimonials ?? []).filter((x) => x.name || x.text) },
         bump_ids: bumpIds,
+        exit_offer: { ...exitOffer, percent: Math.min(90, Math.max(1, Math.round(exitOffer.percent) || 10)), minutes: Math.min(1440, Math.max(1, Math.round(exitOffer.minutes) || 15)) },
       });
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Erro ao salvar');
@@ -425,6 +431,22 @@ export function CheckoutEditor({ checkout, products, bumps, onClose, onSave }: {
                       </button>
                     ))}
                   </>
+                )}
+              </Group>
+            )}
+
+            {tab === 'Ofertas' && (
+              <Group title="Cupom de saída" desc="Quando a pessoa tenta sair do checkout (botão voltar ou o mouse indo fechar a aba), aparece um popup com desconto. Só aparece 1 vez por pessoa, nunca por tempo. O cupom é gerado na hora e só vale neste checkout, pelo prazo abaixo.">
+                <Switch checked={exitOffer.enabled} onChange={(v) => setExitOffer({ ...exitOffer, enabled: v })} label={exitOffer.enabled ? 'Ligado' : 'Desligado'} />
+                {exitOffer.enabled && (
+                  <div className="mt-3 space-y-3">
+                    <div className="grid grid-cols-2 gap-3">
+                      <Field label="Desconto (%)"><Input type="number" min={1} max={90} value={exitOffer.percent} onChange={(e) => setExitOffer({ ...exitOffer, percent: Number(e.target.value) })} /></Field>
+                      <Field label="Vale por (minutos)"><Input type="number" min={1} max={1440} value={exitOffer.minutes} onChange={(e) => setExitOffer({ ...exitOffer, minutes: Number(e.target.value) })} /></Field>
+                    </div>
+                    <Field label="Título do popup"><Input value={exitOffer.title} maxLength={80} onChange={(e) => setExitOffer({ ...exitOffer, title: e.target.value })} /></Field>
+                    <Field label="Texto"><Input value={exitOffer.text} maxLength={240} onChange={(e) => setExitOffer({ ...exitOffer, text: e.target.value })} /></Field>
+                  </div>
                 )}
               </Group>
             )}

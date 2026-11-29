@@ -904,3 +904,8 @@ on conflict (email) do nothing;
 -- busca de cliques/aberturas do e-mail por pessoa
 create index if not exists events_type_session_idx on public.events (type, session_id);
 notify pgrst, 'reload schema';
+
+-- ============================================================ 20261129100000_exit_offer.sql
+-- Cupom de saída: popup com X% OFF quando a pessoa tenta sair do checkout (configurado em cada checkout)
+alter table public.checkouts add column if not exists exit_offer jsonb;
+notify pgrst, 'reload schema';

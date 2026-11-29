@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { adminMembersRouter } from './adminMembers.js';
 import { adminStoreRouter } from './adminStore.js';
+import { exitOfferSchema } from '../services/exitOffer.js';
 import { z } from 'zod';
 import { env, isProd } from '../config/env.js';
 import { HttpError, must, productCode } from '../lib/core.js';
@@ -542,7 +543,19 @@ const checkoutSchema = z.object({
   pix_expires_minutes: z.number().int().min(5).max(1440).default(120),
   active: z.boolean().default(true),
   bump_ids: z.array(uuid).max(10).default([]),
+  // cupom de saída (popup quando a pessoa tenta sair do checkout)
+  exit_offer: exitOfferSchema.optional(),
 });
+/** Salva o checkout; sem o SQL do cupom de saída, salva o resto e avisa. */
+async function saveCheckoutRow(run: (row: Record<string, unknown>) => PromiseLike<any>, data: Record<string, unknown>) {
+  let r = await run(data);
+  if (r.error && /exit_offer/i.test(r.error.message ?? '')) {
+    const { exit_offer: _x, ...rest } = data;
+    r = await run(rest);
+    if (!r.error && _x && (_x as any).enabled) throw new HttpError(409, 'Checkout salvo, mas o cupom de saída precisa do SQL: alter table public.checkouts add column if not exists exit_offer jsonb;');
+  }
+  return r;
+}
 
 const checkoutSelect = '*, product:products(name, price_cents, number), checkout_bumps(bump_id, sort)';
 
@@ -565,7 +578,7 @@ function slugConflict(e: { code?: string; message: string } | null) {
 
 adminRouter.post('/checkouts', async (req, res) => {
   const { bump_ids, ...data } = checkoutSchema.parse(req.body);
-  const r = await supabase.from('checkouts').insert(data).select().single();
+  const r = await saveCheckoutRow((row) => supabase.from('checkouts').insert(row).select().single(), data);
   slugConflict(r.error);
   await saveBumps(r.data!.id, bump_ids);
   res.status(201).json(r.data);
@@ -573,7 +586,7 @@ adminRouter.post('/checkouts', async (req, res) => {
 adminRouter.put('/checkouts/:id', async (req, res) => {
   const id = uuid.parse(req.params.id);
   const { bump_ids, ...data } = checkoutSchema.parse(req.body);
-  const r = await supabase.from('checkouts').update(data).eq('id', id).select().single();
+  const r = await saveCheckoutRow((row) => supabase.from('checkouts').update(row).eq('id', id).select().single(), data);
   slugConflict(r.error);
   await saveBumps(id, bump_ids);
   res.json(r.data);

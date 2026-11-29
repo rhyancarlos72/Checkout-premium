@@ -11,6 +11,7 @@ import { cardOptionFor, createOrder, createOrderSchema, createUpsellOrder, renew
 import { getSettings } from '../services/settings.js';
 import { isOwnerOrg, ownerOrgId, runAsOrg } from '../lib/tenant.js';
 import { readTrackToken, unsubscribe, unsubscribeSig } from '../services/email.js';
+import { exitCode, readExitOffer } from '../services/exitOffer.js';
 import { buyOffer, loadOffer, offerDiscount, offerPrefill, publicOffer } from '../services/offers.js';
 
 /** Cupom da última chamada (ULTIMA-…): vale só pelo link do WhatsApp, nunca digitado no checkout. */
@@ -105,6 +106,11 @@ export async function publicCheckoutData(slug: string) {
     payment: { card: c.product.club ? null : await cardOptionFor(c.org_id ?? null) }, // Clube: mensalidade só no Pix
     // Clube (área de membros recorrente): mensalidade, plano à venda e se o débito é automático (Pix Automático)
     club: c.product.club ? { monthly_cents: c.price_cents, plan: c.club_plan?.name ?? null, auto: subscriptionsAvailable(await isOwnerOrg(c.org_id ?? null)) } : null,
+    // cupom de saída (popup quando a pessoa tenta sair): só os textos e a %; o código é gerado na hora pelo popup
+    exit_offer: (() => {
+      const x = readExitOffer((c as any).exit_offer);
+      return x ? { percent: x.percent, title: x.title, text: x.text, minutes: x.minutes } : null;
+    })(),
   };
 }
 
@@ -293,9 +299,19 @@ publicRouter.post('/orders/:token/refresh', pollLimiter, async (req, res) => {
   res.json(o);
 });
 
+// cupom de saída: o popup pede o código na hora em que a pessoa aceita (vale só neste checkout, por X minutos)
+publicRouter.post('/checkouts/:slug/exit-offer', quoteLimiter, async (req, res) => {
+  const c = await loadCheckout(String(req.params.slug));
+  const x = readExitOffer((c as any).exit_offer);
+  if (!x) throw new HttpError(404, 'Oferta indisponível');
+  const { code, expires_at } = exitCode(c.id, x.minutes);
+  await supabase.from('events').insert({ checkout_id: c.id, type: 'exit_offer_accepted', data: { percent: x.percent } }).then(() => {}, () => {});
+  res.json({ code, expires_at, percent: x.percent });
+});
+
 const eventSchema = z.object({
   checkout_slug: z.string().regex(/^[a-z0-9-]{3,60}$/),
-  type: z.enum(['page_view', 'initiate_checkout', 'add_bump', 'remove_bump', 'coupon_applied', 'pix_copied', 'payment_page_view', 'offer_view', 'offer_click']),
+  type: z.enum(['page_view', 'initiate_checkout', 'add_bump', 'remove_bump', 'coupon_applied', 'pix_copied', 'payment_page_view', 'offer_view', 'offer_click', 'exit_offer_shown']),
   session_id: z.string().max(64).optional(),
   data: z.record(z.string(), z.unknown()).optional().default({}),
 });

@@ -49,6 +49,8 @@ export interface PublicCheckout {
   /** formas além do Pix (cartão só quando liberado pela plataforma) */
   /** Clube (área de membros recorrente): mensalidade, plano à venda e se o débito é automático (Pix Automático) */
   club?: { monthly_cents: number; plan: string | null; auto: boolean } | null;
+  /** cupom de saída (popup quando a pessoa tenta sair) */
+  exit_offer?: { percent: number; title: string; text: string; minutes: number } | null;
   payment?: { card: { maxInstallments: number; provider?: 'woovi' | 'efi'; efi?: { payeeCode: string; sandbox: boolean } | null } | null };
 }
 
