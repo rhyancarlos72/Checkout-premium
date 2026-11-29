@@ -134,9 +134,9 @@ describe('material dentro do Clube', () => {
       club: { name: 'Clube de Atividades', image: null, url: 'https://checkout.loja.com/oferta/clube', firstCents: 644, monthlyCents: 990, percent: 35, items: ['a'], modules: 0 },
     };
     for (const style of ['pincel', 'pessoal', 'visual']) {
-      expect(buildReturningEmail({ ...base, style }, 'Loja').html).toMatch(/Atividades de Matemática de 1 a 50<\/b> e todos os outros|Atividades de Matemática de 1 a 50 também está lá|O Atividades de Matemática de 1 a 50 e todos/);
+      expect(buildReturningEmail({ ...base, style }, 'Loja').html).toMatch(/inclusive o <b>Atividades de Matemática de 1 a 50|Atividades de Matemática de 1 a 50 também está lá|O Atividades de Matemática de 1 a 50 e todos/);
       const off = buildReturningEmail({ ...base, style, product: { ...base.product, inClub: false } }, 'Loja').html;
-      expect(off).not.toMatch(/também está (dentro|lá)|e todos os outros materiais/);
+      expect(off).not.toMatch(/também está (dentro|lá)|inclusive o|Matemática de 1 a 50 e todos/);
     }
   });
   it('acha produto parecido pelo assunto', async () => {

@@ -524,8 +524,8 @@ export function buildClubOfferEmail(p: ClubOfferEmail, storeName: string) {
     <h1 style="margin:0 0 14px;font-size:22px;line-height:1.3;color:#111827">${p.imported ? `${firstRaw ? `${escapeHtml(firstRaw)}, lembra` : 'Lembra'} da gente?` : `${firstRaw ? `${escapeHtml(firstRaw)}, que` : 'Que'} tal ter tudo isso todo mês?`}</h1>
     <p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#374151">${
       p.imported
-        ? `Um tempo atrás você levou o <b>${escapeHtml(p.boughtName)}</b> com a gente pela internet. De lá pra cá juntamos tudo em um lugar só: o <b>${club}</b>, com atividades de alfabetização, matemática, kits e artes${p.modules ? ` (já são ${p.modules} materiais)` : ''} e novidades toda semana.`
-        : `Obrigado por levar <b>${escapeHtml(p.boughtName)}</b>! Muita gente que comprou o mesmo material entrou no <b>${club}</b>: atividades de alfabetização, matemática, kits e artes em um só lugar${p.modules ? ` (já são ${p.modules} materiais)` : ''}, com novidades toda semana.`
+        ? `Um tempo atrás você levou o <b>${escapeHtml(p.boughtName)}</b> com a gente pela internet. De lá pra cá juntamos tudo em um lugar só: o <b>${club}</b>, com todos os materiais da nossa biblioteca: atividades, kits escolares, concursos, mapas mentais e muito mais, com novidades toda semana.`
+        : `Obrigado por levar <b>${escapeHtml(p.boughtName)}</b>! Muita gente que comprou o mesmo material entrou no <b>${club}</b> e recebe todos os materiais da nossa biblioteca: atividades, kits escolares, concursos, mapas mentais e muito mais, com novidades toda semana.`
     }</p>
   </td></tr>
   <tr><td style="padding:0 28px">
@@ -605,7 +605,7 @@ export function buildReturningEmail(p: ReturningEmail, storeName: string) {
           <td valign="top">
             ${c.percent ? `<span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#ea580c;color:#fff;font-size:12px;font-weight:800">${c.percent}% OFF NO 1º MÊS</span>` : ''}
             <p style="margin:8px 0 0;font-size:19px;font-weight:800;line-height:1.3;color:#111827">${escapeHtml(c.name)}</p>
-            <p style="margin:2px 0 0;font-size:13px;color:#9a3412">${p.product?.inClub ? `O ${escapeHtml(p.product.name)} e todos os outros materiais` : 'Tudo'} em um só lugar, com novidades toda semana</p>
+            <p style="margin:2px 0 0;font-size:13px;color:#9a3412">${p.product?.inClub ? `O ${escapeHtml(p.product.name)} e todos os materiais da nossa biblioteca` : 'Todos os materiais da nossa biblioteca'}, com novidades toda semana</p>
           </td>
         </tr></table>
         <p style="margin:14px 0 6px;font-size:14px;font-weight:700;color:#111827">O que tem dentro:</p>
@@ -657,7 +657,7 @@ function buildPersonalReturningEmail(p: ReturningEmail, storeName: string) {
         ? para(`Separei um material que combina com ele: ${a(p.product.url, `${p.product.name} (${formatBRL(p.product.priceCents)})`)}`)
         : para(`Se quiser baixar a versão nova, está aqui: ${a(p.product.url, `${p.product.name} (${formatBRL(p.product.priceCents)})`)}`)
       : '',
-    para(`${p.product ? 'E uma novidade que acho que você vai gostar:' : 'Passei aqui para te contar uma novidade:'} criamos o <b>${escapeHtml(c.name)}</b>, onde juntamos os nossos materiais em um lugar só${p.product?.inClub ? ` (o ${escapeHtml(p.product.name)} também está lá)` : ''}, com coisa nova toda semana. Lá dentro tem, por exemplo:`),
+    para(`${p.product ? 'E uma novidade que acho que você vai gostar:' : 'Passei aqui para te contar uma novidade:'} criamos o <b>${escapeHtml(c.name)}</b>: você recebe todos os materiais da nossa biblioteca${p.product?.inClub ? ` (o ${escapeHtml(p.product.name)} também está lá)` : ''}, com coisa nova toda semana. Lá dentro tem, por exemplo:`),
     `<ul style="margin:0 0 16px;padding-left:20px;font-size:16px;line-height:1.65;color:#1f2937">${c.items.map((t) => `<li style="margin:0 0 4px">${escapeHtml(t)}</li>`).join('')}</ul>`,
     para(
       c.percent
@@ -728,7 +728,7 @@ ${recs
   const clubBlock = `
 <tr><td style="padding:26px 18px 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eaf4f1;border-radius:14px;border:2px dashed #2e7d6f"><tr><td style="padding:20px 20px 18px">
   ${brushTitle('E se você tivesse tudo?', 'verde')}
-  <div style="font-size:16px;line-height:1.6;padding-top:12px;${serif}">No <b>${escapeHtml(c.name)}</b> você acessa ${p.product?.inClub ? `o <b>${escapeHtml(p.product.name)}</b> e todos os outros materiais` : 'tudo'} num lugar só, com novidade toda semana:</div>
+  <div style="font-size:16px;line-height:1.6;padding-top:12px;${serif}">No <b>${escapeHtml(c.name)}</b> você recebe todos os materiais da nossa biblioteca${p.product?.inClub ? `, inclusive o <b>${escapeHtml(p.product.name)}</b>` : ''}: atividades, concursos, mapas mentais e muito mais, com novidade toda semana:</div>
   <div style="${sans};font-size:15px;line-height:1.9;padding-top:6px;color:#2b2622">${c.items.map(escapeHtml).join('<br>')}</div>
   <div style="font-size:16px;line-height:1.6;padding-top:12px;${serif}">${
     c.percent

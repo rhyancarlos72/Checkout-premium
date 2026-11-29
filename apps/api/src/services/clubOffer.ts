@@ -60,10 +60,11 @@ export const clubOfferSchema = z.object({
         .max(8)
         .default([
           '📚 Mais de 5.500 atividades prontas para imprimir',
-          '🔤 Alfabetização: letras de A a Z, sílabas simples e complexas',
-          '➗ Matemática: geometria, números e sólidos geométricos',
-          '🏷️ Etiquetas escolares e convites editáveis no Canva',
-          '🎨 Mais de 12 mil artes para Canva e mockups',
+          '🔤 Alfabetização e matemática: do A a Z aos sólidos geométricos',
+          '📝 Concursos de educação: Guia Pensadores, mapas mentais e teorias pedagógicas',
+          '🏷️ Kits escolares, etiquetas e convites editáveis no Canva',
+          '🎨 Mais de 12 mil artes para Canva, mockups e sublimação',
+          '🇺🇸 Inglês com música e com filmes',
           '🎄 Datas comemorativas e Natal',
         ]),
       startedAt: z.string().nullable().default(null),
@@ -139,7 +140,7 @@ async function ensureClubBump(cfg: ClubOffer) {
   const row = {
     product_id: p.id,
     title: cfg.discounts.bump ? `${p.name}: 1º mês com ${cfg.discounts.bump}% OFF` : p.name,
-    description: `Acesso a todas as atividades e kits do Clube. 1º mês ${brl(first)}, depois ${brl(p.monthly_cents)}/mês. Cancele quando quiser.`,
+    description: `Receba todos os materiais da nossa biblioteca: atividades, kits escolares, concursos, mapas mentais e muito mais. 1º mês ${brl(first)}, depois ${brl(p.monthly_cents)}/mês. Cancele quando quiser.`,
     price_cents: first,
     compare_at_cents: cfg.discounts.bump ? p.monthly_cents : null,
     image_url: p.image_url ?? null,

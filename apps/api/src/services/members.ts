@@ -207,7 +207,7 @@ export async function memberHome(customerId: string) {
   // oferta do Clube: em primeiro na vitrine, com selo e o link do canal (desconto da área de membros, se houver)
   const club = await clubMemberOffer(customerId, owned, renewIds).catch(() => null);
   const rest = extras.filter((x) => !renewIds.has(x.id) && x.id !== club?.id);
-  if (club && !extras.length && !renew.length) offers = { title: 'Leve também', subtitle: 'Mais materiais para a sua sala de aula' };
+  if (club && !extras.length && !renew.length) offers = { title: 'Leve também', subtitle: 'Todos os materiais da nossa biblioteca: atividades, concursos, mapas mentais e mais' };
   return { customer, courses, extras: [...renew, ...(club ? [club] : []), ...rest], offers };
 }
 
