@@ -460,6 +460,9 @@ const spDayStart = (now: number) => {
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) + 3 * 3600_000;
 };
 const spHour = (now: number) => new Date(now - 3 * 3600_000).getUTCHours();
+/** Janela do envio para a lista de e-mail (horário de Brasília): das 7h às 23h. */
+const SEND_FROM = 7;
+const SEND_TO = 23;
 
 export async function importedStats(now = Date.now()) {
   const cfg = await getClubOffer();
@@ -476,10 +479,10 @@ export async function importedStats(now = Date.now()) {
     ? 'Desligado: ligue “Enviando” e salve para começar.'
     : !(withEmail ?? 0)
       ? 'Sem e-mails na lista: suba o CSV em Listas.'
-      : h < 8 || h >= 20
-        ? `Ligado. Os envios saem das 8h às 20h (horário de Brasília): ${h >= 20 ? 'amanhã' : 'hoje'} às 8h começa a próxima leva.`
+      : h < SEND_FROM || h >= SEND_TO
+        ? `Ligado. Os envios saem das ${SEND_FROM}h às ${SEND_TO}h (horário de Brasília): ${h >= SEND_TO ? 'amanhã' : 'hoje'} às ${SEND_FROM}h começa a próxima leva.`
         : (today ?? 0) >= quota
-          ? `Ligado. A cota de hoje (${quota}) já saiu; amanhã às 8h sai a próxima leva.`
+          ? `Ligado. A cota de hoje (${quota}) já saiu; amanhã às ${SEND_FROM}h sai a próxima leva.`
           : `Enviando agora: até 40 a cada rodada de alguns minutos, ${quota} hoje no total.`;
   return { sent: total ?? 0, today: today ?? 0, quota, contacts: withEmail ?? 0, remaining: Math.max(0, (withEmail ?? 0) - (total ?? 0)), enabled: cfg.imported.enabled, paused_reason: cfg.imported.paused_reason, status, funnel };
 }
@@ -510,7 +513,7 @@ export async function importedFunnel() {
 }
 
 /**
- * Envio gradual (rodado pelos jobs): das 8h às 20h, em lotes de até 40 por rodada, até a cota do dia.
+ * Envio gradual (rodado pelos jobs): das 7h às 23h, em lotes de até 40 por rodada, até a cota do dia.
  * Mais recentes primeiro; 1 e-mail por contato; pula descadastrados e quem já tem o Clube.
  * Pausa sozinho se mais de 30% dos últimos 50 envios falharem.
  */
@@ -518,7 +521,7 @@ export async function sendImportedEmails(now = Date.now()) {
   const cfg = await getClubOffer();
   if (!cfg.imported.enabled) return 0;
   const h = spHour(now);
-  if (h < 8 || h >= 20) return 0;
+  if (h < SEND_FROM || h >= SEND_TO) return 0;
   if (!cfg.imported.startedAt) await store({ ...cfg, imported: { ...cfg.imported, startedAt: new Date(now).toISOString() } });
   const stats = await importedStats(now);
   const room = Math.min(40, stats.quota - stats.today);
