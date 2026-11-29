@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Boxes, Clapperboard, Store, Building2, CreditCard, Repeat, GraduationCap, Wallet, Eye, EyeOff, LayoutDashboard, LogOut, Menu, Mic, Moon, PlugZap, RefreshCw, Settings, ShoppingCart, Sun, Ticket, Users, X, Zap } from 'lucide-react';
+import { Boxes, Clapperboard, Store, Workflow, Building2, CreditCard, Repeat, GraduationCap, Wallet, Eye, EyeOff, LayoutDashboard, LogOut, Menu, Mic, Moon, PlugZap, RefreshCw, Settings, ShoppingCart, Sun, Ticket, Users, X, Zap } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { cn, PageLoader } from '@/components/ui';
@@ -28,6 +28,7 @@ import SubscriptionsPage from './SubscriptionsPage';
 import AudiosPage from './AudiosPage';
 import UpsellPagesPage from './UpsellPagesPage';
 import StorePage from './StorePage';
+import FunnelPage from './FunnelPage';
 
 const nav = [
   { to: '/admin', label: 'Dashboard', icon: LayoutDashboard, end: true },
@@ -40,6 +41,7 @@ const nav = [
   { to: '/admin/audios', label: 'Áudios WhatsApp', icon: Mic, superOnly: true },
   { to: '/admin/cupons', label: 'Cupons', icon: Ticket },
   { to: '/admin/area-de-membros', label: 'Área de membros', icon: GraduationCap },
+  { to: '/admin/funil', label: 'Funil de vendas', icon: Workflow, superOnly: true },
   { to: '/admin/paginas-upsell', label: 'Páginas upsell', icon: Clapperboard, superOnly: true },
   { to: '/admin/loja', label: 'Loja', icon: Store, superOnly: true },
   { to: '/admin/financeiro', label: 'Financeiro', icon: Wallet },
@@ -254,6 +256,7 @@ function AuthedShell({ email, name }: { email: string; name: string }) {
             <Route path="audios" element={<SuperOnly><AudiosPage /></SuperOnly>} />
             <Route path="paginas-upsell" element={<SuperOnly><UpsellPagesPage /></SuperOnly>} />
             <Route path="loja" element={<SuperOnly><StorePage /></SuperOnly>} />
+            <Route path="funil" element={<SuperOnly><FunnelPage /></SuperOnly>} />
             <Route path="cupons" element={<CouponsPage />} />
             <Route path="area-de-membros" element={<MembersPage />} />
             <Route path="financeiro" element={<FinancePage />} />

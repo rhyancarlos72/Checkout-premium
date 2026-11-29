@@ -774,6 +774,9 @@ export async function renewOrder(token: string): Promise<{ token: string; renewe
 type UpsellOrder = { id: string; status: string; tracking?: any; customer_id?: string | null; items: { kind: string; product_id?: string | null }[] };
 /** Oferta da página de obrigado: o upsell do produto; sem ele (ou já aproveitado), a oferta do Clube. */
 export async function upsellOfferFor(order: UpsellOrder) {
+  // recusou o upsell → downsell (oferta menor) do funil, se houver
+  const down = await downsellOfferFor(order).catch(() => null);
+  if (down) return down;
   const own = await productUpsellFor(order);
   if (own || order.status !== 'paid' || order.tracking?.upsell_of) return own;
   const main = order.items.find((i) => i.kind === 'main')?.product_id;
@@ -813,6 +816,39 @@ async function productUpsellFor(order: UpsellOrder) {
   };
 }
 
+/**
+ * Downsell (Funil de vendas): aparece depois que a pessoa recusa o upsell ("Não quero"). Some quando ela recusa
+ * o downsell também ou quando já comprou o upsell/downsell deste pedido.
+ */
+async function downsellOfferFor(order: UpsellOrder) {
+  if (order.status !== 'paid' || order.tracking?.upsell_of) return null;
+  const mainProduct = order.items.find((i) => i.kind === 'main')?.product_id;
+  if (!mainProduct) return null;
+  const { data: ev } = await supabase.from('events').select('type').eq('order_id', order.id).in('type', ['upsell_declined', 'downsell_declined']);
+  const types = new Set(((ev ?? []) as any[]).map((e) => e.type));
+  if (!types.has('upsell_declined') || types.has('downsell_declined')) return null;
+  const { downsellFor } = await import('./funnels.js');
+  const d = await downsellFor(mainProduct);
+  if (!d) return null;
+  const { data: prev } = await supabase.from('orders').select('public_token, status, tracking').eq('tracking->>upsell_of', order.id).in('status', ['pending', 'paid']).order('created_at', { ascending: false });
+  const rows = (prev ?? []) as any[];
+  if (rows.some((o) => o.status === 'paid')) return null; // já levou o upsell ou o downsell
+  const pendingDown = rows.find((o) => o.tracking?.downsell === '1');
+  return {
+    id: `down-${d.funnelId}`,
+    headline: d.headline || 'Espera! Tenho uma condição ainda melhor',
+    title: d.title || d.product.name,
+    description: d.description || d.product.description || null,
+    image_url: d.image_url || d.product.image_url || null,
+    price_cents: d.price_cents,
+    compare_at_cents: d.compare_at_cents ?? null,
+    cta_text: d.cta_text || null,
+    pending_token: pendingDown?.public_token ?? null,
+    page_slug: null,
+    offer_product_id: d.offer_product_id as string,
+  };
+}
+
 /** Página de obrigado sem upsell próprio: oferece o Clube (página de vendas com o desconto do canal). */
 async function clubThanksOffer(order: { id: string; customer_id?: string | null }, mainProduct: string) {
   try {
@@ -846,13 +882,14 @@ export async function createUpsellOrder(parentToken: string): Promise<{ token: s
   if (!offer) throw new HttpError(400, 'Esta oferta não está mais disponível');
   if (offer.pending_token) return renewOrder(offer.pending_token); // já aceitou antes: reabre (ou renova) o mesmo Pix
 
-  const { data: up } = await supabase.from('upsells').select('offer_product_id').eq('id', offer.id).single();
+  const isDown = String(offer.id).startsWith('down-'); // downsell do funil: o produto vem da oferta
+  const { data: up } = isDown ? { data: { offer_product_id: (offer as any).offer_product_id } } : await supabase.from('upsells').select('offer_product_id').eq('id', offer.id).single();
   const { data: ck } = await supabase.from('checkouts').select('id, name, provider, pix_expires_minutes').eq('id', parent.checkout_id).maybeSingle();
   const checkout: any = ck;
   if (!checkout || !up) throw new HttpError(404, 'Oferta indisponível');
   const provider = getProvider((globalProvider() ?? checkout.provider) as ProviderName);
   const { initiate_checkout_event_id: _ic, add_payment_info_event_id: _api, purchase_event_id: _pe, event_id: _e, renewed_from: _r, ...keep } = parent.tracking ?? {};
-  const tracking = { ...keep, upsell_of: parent.id, purchase_event_id: `purchase_${crypto.randomUUID()}` };
+  const tracking: Record<string, unknown> = { ...keep, upsell_of: parent.id, purchase_event_id: `purchase_${crypto.randomUUID()}`, ...(isDown ? { downsell: '1' } : {}) };
 
   const order = must(
     await supabase
@@ -890,7 +927,7 @@ export async function createUpsellOrder(parentToken: string): Promise<{ token: s
       itemsSaved,
       supabase.from('orders').update({ provider_charge_id: charge.chargeId, pix_code: charge.pixCode, pix_qr_image: qrImage, expires_at: charge.expiresAt.toISOString() }).eq('id', order.id),
       supabase.from('events').insert([
-        { checkout_id: parent.checkout_id, order_id: order.id, type: 'upsell_accepted', data: { upsell_id: offer.id, parent: parent.id } },
+        { checkout_id: parent.checkout_id, order_id: order.id, type: 'upsell_accepted', data: { upsell_id: offer.id, parent: parent.id, ...(isDown ? { downsell: true } : {}) } },
         { checkout_id: parent.checkout_id, order_id: order.id, type: 'pix_generated', data: { total_cents: offer.price_cents, upsell_of: parent.id } },
         // sem lembretes de recuperação por WhatsApp para o upsell (não incomodar quem acabou de comprar)
         { checkout_id: parent.checkout_id, order_id: order.id, type: 'wa_recovery', data: { attempt: 'upsell' } },

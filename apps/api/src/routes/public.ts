@@ -269,7 +269,9 @@ publicRouter.post('/orders/:token/upsell', tokenLimiter, async (req, res) => {
 publicRouter.post('/orders/:token/upsell/decline', pollLimiter, async (req, res) => {
   const token = tokenSchema.parse(String(req.params.token));
   const { data } = await supabase.from('orders').select('id, checkout_id').eq('public_token', token).maybeSingle();
-  if (data) await supabase.from('events').insert({ order_id: (data as any).id, checkout_id: (data as any).checkout_id, type: 'upsell_declined', data: {} });
+  // recusou o downsell (id "down-…") ou o upsell; depois do upsell recusado, a página mostra o downsell (se houver)
+  const isDown = /^down-/.test(String(req.body?.offer_id ?? ''));
+  if (data) await supabase.from('events').insert({ order_id: (data as any).id, checkout_id: (data as any).checkout_id, type: isDown ? 'downsell_declined' : 'upsell_declined', data: {} });
   res.status(204).end();
 });
 

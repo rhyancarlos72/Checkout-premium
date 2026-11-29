@@ -222,18 +222,26 @@ export default function PaymentPage() {
   });
   // voltou da página de vendas pelo "Não quero, obrigado" (?upsell=nao): mostra o acesso e não redireciona de novo
   const declinedByLink = useRef(new URLSearchParams(window.location.search).get('upsell') === 'nao');
-  const [upsellClosed, setUpsellClosed] = useState(() => {
-    if (declinedByLink.current) return true;
+  // upsell e downsell têm "fechado" separado: recusar o upsell abre o downsell (se houver), recusar o downsell some
+  const keyFor = (id?: string | null) => (id && id.startsWith('down-') ? `ck_down_${token}` : `ck_upsell_${token}`);
+  const [closedKeys, setClosedKeys] = useState<Record<string, boolean>>({});
+  const readClosed = (k: string) => {
     try {
-      return localStorage.getItem(`ck_upsell_${token}`) === '1';
+      return localStorage.getItem(k) === '1';
     } catch {
       return false;
     }
-  });
+  };
+  const isClosed = (id?: string | null) => {
+    const k = keyFor(id);
+    return closedKeys[k] ?? ((!id?.startsWith('down-') && declinedByLink.current) || readClosed(k));
+  };
+  const upsellClosed = isClosed(order?.upsell?.id);
   const closeUpsell = () => {
-    setUpsellClosed(true);
+    const k = keyFor(order?.upsell?.id);
+    setClosedKeys((c) => ({ ...c, [k]: true }));
     try {
-      localStorage.setItem(`ck_upsell_${token}`, '1');
+      localStorage.setItem(k, '1');
     } catch {
       /* ignore */
     }
@@ -253,9 +261,12 @@ export default function PaymentPage() {
     } catch {
       /* ignore */
     }
-    publicApi.post(`/orders/${token}/upsell/decline`).catch(() => {});
+    publicApi
+      .post(`/orders/${token}/upsell/decline`)
+      .catch(() => {})
+      .finally(() => qc.invalidateQueries({ queryKey: ['order', token] })); // recusou o upsell: pode vir o downsell
     window.history.replaceState(null, '', window.location.pathname); // tira o ?upsell=nao do endereço
-  }, [token]);
+  }, [token]); // eslint-disable-line react-hooks/exhaustive-deps
   // upsell por página de vendas: "pagamento aprovado" por ~2 s (o Pixel registra a compra) e vai para a oferta
   const offerSlug = order?.status === 'paid' && !upsellClosed ? (order.upsell?.page_slug ?? null) : null;
   useEffect(() => {
@@ -264,8 +275,12 @@ export default function PaymentPage() {
     return () => window.clearTimeout(t);
   }, [offerSlug, token]);
   const declineUpsell = () => {
+    const offerId = order?.upsell?.id ?? null;
     closeUpsell();
-    publicApi.post(`/orders/${token}/upsell/decline`).catch(() => {});
+    publicApi
+      .post(`/orders/${token}/upsell/decline`, { offer_id: offerId })
+      .catch(() => {})
+      .finally(() => qc.invalidateQueries({ queryKey: ['order', token] })); // depois do upsell, o downsell (se houver)
   };
   const [copied, setCopied] = useState(false);
   const firedRef = useRef(false);

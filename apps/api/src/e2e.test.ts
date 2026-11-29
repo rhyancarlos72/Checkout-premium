@@ -294,6 +294,22 @@ describe('venda completa', () => {
     expect(r.body.upsell).toMatchObject({ title: 'Kit Convites', price_cents: 790 });
   });
 
+  it('funil: recusou o upsell → aparece o downsell (oferta menor); recusou o downsell → volta a oferta original (escondida no navegador)', async () => {
+    db.funnels = [{ id: '00000000-0000-4000-8000-0000000000f1', product_id: '00000000-0000-4000-8000-000000000001', active: true, steps: { downsell: { active: true, offer_product_id: '00000000-0000-4000-8000-000000000003', price_cents: 490, compare_at_cents: 790, title: 'Kit Convites Básico', headline: 'Espera!', description: '', image_url: null, cta_text: 'Quero' } }, created_at: new Date().toISOString() }];
+    try {
+      await api('POST', `/api/public/orders/${token}/upsell/decline`);
+      const r1 = await api('GET', `/api/public/orders/${token}`);
+      expect(r1.body.upsell).toMatchObject({ title: 'Kit Convites Básico', price_cents: 490, compare_at_cents: 790, page_slug: null });
+      expect(r1.body.upsell.id).toMatch(/^down-/);
+      await api('POST', `/api/public/orders/${token}/upsell/decline`, { offer_id: r1.body.upsell.id });
+      const r2 = await api('GET', `/api/public/orders/${token}`);
+      expect(r2.body.upsell).toMatchObject({ id: '00000000-0000-4000-8000-0000000000dd', price_cents: 790 });
+    } finally {
+      db.funnels = [];
+      db.events = db.events.filter((e) => !(e.order_id === orderId && /^(upsell|downsell)_declined$/.test(e.type)));
+    }
+  });
+
   let upToken = '';
   it('upsell aceito gera Pix só do adicional; clicar de novo não duplica', async () => {
     const r = await api('POST', `/api/public/orders/${token}/upsell`);
