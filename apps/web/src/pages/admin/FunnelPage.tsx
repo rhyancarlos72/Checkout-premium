@@ -13,18 +13,17 @@ import { PageHeader } from './AdminApp';
  * O downsell é configurado aqui; os outros blocos levam para onde já são configurados.
  */
 type Downsell = { active: boolean; offer_product_id: string; price_cents: number; compare_at_cents: number | null; headline: string; title: string; description: string; image_url: string | null; cta_text: string };
-type Product = { id: string; name: string; image_url: string | null; upsell: { active: boolean; name: string | null; price_cents: number } | null; downsell: Downsell | null };
+type UpsellInfo = { active: boolean; offer_product_id: string; name: string | null; price_cents: number; headline: string | null; page_id: string | null; page: { slug: string; subheadline: string | null; bullets: string[] | null; cta_text: string | null; video_url: string | null; active: boolean } | null };
+type Product = { id: string; name: string; image_url: string | null; upsell: UpsellInfo | null; downsell: Downsell | null };
+type ExitCfg = { enabled: boolean; percent: number; title: string; text: string; minutes: number };
 type List = { ready: boolean; sql_hint: string | null; products: Product[] };
 type Step = { key: string; label: string; count: number; rate?: number | null; revenue_cents?: number };
-type Template = { product_id: string; price_cents: number; headline: string; subheadline: string; bullets: string[]; cta_text: string; video_url: string | null };
-type DefaultCfg = { enabled: boolean; mode: 'modelo' | 'pagina'; upsell_template: Template | null; upsell_page_slug: string | null; downsell: Downsell | null };
-type DefaultData = { config: DefaultCfg; pages: { slug: string; title: string; active: boolean; product: string | null; price_cents: number | null }[] };
 type Stats = { days: number; checkouts: { id: string; slug: string; name: string; exit_offer: boolean }[]; steps: Step[]; total_cents: number };
 
 export default function FunnelPage() {
   const q = useQuery({ queryKey: ['funnels'], queryFn: () => adminApi.get<List>('/funnels') });
   const [pid, setPid] = useState<string>('');
-  const def = useQuery({ queryKey: ['funnels', 'default'], queryFn: () => adminApi.get<DefaultData>('/funnels/default') });
+  const exitAll = useQuery({ queryKey: ['funnels', 'exit-offer'], queryFn: () => adminApi.get<ExitCfg>('/funnels/exit-offer') });
   useEffect(() => {
     if (!pid && q.data?.products.length) setPid(q.data.products[0].id);
   }, [q.data, pid]);
@@ -39,7 +38,7 @@ export default function FunnelPage() {
         <Card><EmptyState icon={<ShoppingCart className="h-6 w-6" />} title="Nenhum produto" text="Cadastre um produto para montar o funil." /></Card>
       ) : (
         <>
-          <DefaultFunnelCard products={products} />
+          <ExitOfferAllCard />
           <div className="mb-5 max-w-md">
             <Field label="Produto">
               <Select value={pid} onChange={(e) => setPid(e.target.value)}>
@@ -47,14 +46,14 @@ export default function FunnelPage() {
               </Select>
             </Field>
           </div>
-          {p && <Flow p={p} products={products} def={def.data ?? null} />}
+          {p && <Flow p={p} products={products} exitAll={Boolean(exitAll.data?.enabled)} />}
         </>
       )}
     </>
   );
 }
 
-function Flow({ p, products, def }: { p: Product; products: Product[]; def: DefaultData | null }) {
+function Flow({ p, products, exitAll }: { p: Product; products: Product[]; exitAll: boolean }) {
   const [days, setDays] = useState(30);
   const [edit, setEdit] = useState(false);
   const s = useQuery({ queryKey: ['funnels', p.id, days], queryFn: () => adminApi.get<Stats>(`/funnels/${p.id}/stats?days=${days}`) });
@@ -62,12 +61,10 @@ function Flow({ p, products, def }: { p: Product; products: Product[]; def: Defa
   const n = (k: string) => (st(k)?.count ?? 0).toLocaleString('pt-BR');
   const r = (k: string) => (st(k)?.rate != null ? `${st(k)!.rate!.toLocaleString('pt-BR')}%` : '—');
   const money = (k: string) => brl(st(k)?.revenue_cents ?? 0);
-  const exitOn = (s.data?.checkouts ?? []).some((c) => c.exit_offer);
-  const cfg = def?.config;
-  const defOn = Boolean(cfg?.enabled);
-  const defPage = defOn && cfg?.upsell_page_slug ? def!.pages.find((x) => x.slug === cfg.upsell_page_slug) : null;
-  const d = p.downsell?.active ? p.downsell : defOn && cfg?.downsell?.active ? cfg.downsell : p.downsell;
-  const dInherited = !p.downsell?.active && defOn && Boolean(cfg?.downsell?.active);
+  const exitOn = exitAll || (s.data?.checkouts ?? []).some((c) => c.exit_offer);
+  const d = p.downsell;
+  const up = p.upsell?.active ? p.upsell : null;
+  const [editUp, setEditUp] = useState(false);
   return (
     <Card>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -99,25 +96,19 @@ function Flow({ p, products, def }: { p: Product; products: Product[]; def: Defa
           {/* coluna 3: upsell + downsell */}
           <div className="flex w-60 flex-col items-center gap-2">
             <Node
-              tone={p.upsell?.active || defPage ? 'orange' : 'off'}
+              tone={up ? 'orange' : 'off'}
               icon={<Gift className="h-5 w-5" />}
-              title={p.upsell?.active ? 'Upsell' : defPage ? 'Upsell (funil padrão)' : 'Upsell'}
-              lines={
-                p.upsell?.active
-                  ? [`${p.upsell.name ?? 'Oferta'} · ${brl(p.upsell.price_cents)}`, `${n('upsell')} aceitaram (${r('upsell')})`, `${n('upsell_paid')} pagaram · ${money('upsell_paid')}`]
-                  : defPage
-                    ? [`Página /oferta/${defPage.slug}`, `${defPage.product ?? ''}${defPage.price_cents ? ` · ${brl(defPage.price_cents)}` : ''}`]
-                    : ['Sem upsell próprio (pode cair na oferta do Clube)']
-              }
-              action={<Link to="/admin/produtos">Editar</Link>}
+              title="Upsell"
+              lines={up ? [`${up.name ?? 'Oferta'} · ${brl(up.price_cents)}`, up.page?.slug ? `Página /oferta/${up.page.slug}` : 'Popup na página de obrigado', `${n('upsell')} aceitaram (${r('upsell')}) · ${n('upsell_paid')} pagaram`, money('upsell_paid')] : ['Escolha o produto oferecido depois da compra']}
+              action={<button type="button" onClick={() => setEditUp(true)}>{up ? 'Editar' : 'Criar'}</button>}
             />
             <Down label="não quero" />
             <Node
               tone={d?.active ? 'rose' : 'off'}
               icon={<TrendingDown className="h-5 w-5" />}
-              title={dInherited ? 'Downsell (funil padrão)' : 'Downsell'}
+              title="Downsell"
               lines={d?.active ? [`${d.title || products.find((x) => x.id === d.offer_product_id)?.name || 'Oferta'} · ${brl(d.price_cents)}`, `${n('downsell')} aceitaram`, `${n('downsell_paid')} pagaram · ${money('downsell_paid')}`] : ['Oferta menor para quem recusou o upsell']}
-              action={<button type="button" onClick={() => setEdit(true)}>{p.downsell ? 'Editar' : dInherited ? 'Próprio' : 'Criar'}</button>}
+              action={<button type="button" onClick={() => setEdit(true)}>{d ? 'Editar' : 'Criar'}</button>}
             />
           </div>
           <Arrow />
@@ -127,6 +118,7 @@ function Flow({ p, products, def }: { p: Product; products: Product[]; def: Defa
         </div>
       </div>
       <p className="mt-3 flex items-center gap-1.5 text-xs text-zinc-500"><MousePointerClick className="h-3.5 w-3.5" /> Clique em “Editar” em cada bloco para mudar a configuração. Os números são dos últimos {days} dias.</p>
+      {editUp && <UpsellModal p={p} products={products.filter((x) => x.id !== p.id)} onClose={() => setEditUp(false)} />}
       {edit && <DownsellModal title={`Downsell · ${p.name}`} initial={p.downsell} products={products.filter((x) => x.id !== p.id)} onClose={() => setEdit(false)} onSave={(downsell) => adminApi.put(`/funnels/${p.id}`, { downsell })} />}
     </Card>
   );
@@ -219,102 +211,100 @@ function DownsellModal({ title, initial, products, onClose, onSave }: { title: s
   );
 }
 
-/** Funil padrão: vale para todos os produtos principais sem upsell/downsell próprio. */
-function DefaultFunnelCard({ products }: { products: Product[] }) {
+
+/** Cupom de saída em TODOS os checkouts: um botão liga (ex.: 10%). Checkout com cupom próprio ligado usa o dele. */
+function ExitOfferAllCard() {
   const qc = useQueryClient();
   const toast = useToast();
-  const q = useQuery({ queryKey: ['funnels', 'default'], queryFn: () => adminApi.get<DefaultData>('/funnels/default') });
-  const [edit, setEdit] = useState(false);
+  const q = useQuery({ queryKey: ['funnels', 'exit-offer'], queryFn: () => adminApi.get<ExitCfg>('/funnels/exit-offer') });
+  const [f, setF] = useState<ExitCfg | null>(null);
+  useEffect(() => {
+    if (q.data && !f) setF(q.data);
+  }, [q.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const save = useMutation({
-    mutationFn: (v: DefaultCfg) => adminApi.put('/funnels/default', v),
-    onSuccess: () => (toast.ok('Funil padrão salvo'), qc.invalidateQueries({ queryKey: ['funnels'] })),
+    mutationFn: (v: ExitCfg) => adminApi.put<ExitCfg>('/funnels/exit-offer', { ...v, percent: Math.min(90, Math.max(1, Math.round(v.percent) || 10)), minutes: Math.min(1440, Math.max(1, Math.round(v.minutes) || 15)) }),
+    onSuccess: (v) => (setF(v), toast.ok(v.enabled ? 'Cupom de saída ligado em todos os checkouts' : 'Cupom de saída desligado'), qc.invalidateQueries({ queryKey: ['funnels'] })),
     onError: (e) => toast.err(e instanceof ApiError ? e.message : 'Não foi possível salvar'),
   });
-  const c = q.data?.config;
-  if (!c) return null;
-  const set = (x: Partial<DefaultCfg>) => save.mutate({ ...c, ...x });
-  const d = c.downsell;
+  if (!f) return null;
+  const set = (x: Partial<ExitCfg>) => setF({ ...f, ...x });
   return (
     <Card className="mb-6">
       {toast.node}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
-          <p className="font-semibold">Funil padrão (todos os produtos principais)</p>
-          <p className="mt-1 text-sm text-zinc-500">Depois do Pix pago, a pessoa vai primeiro para a página de vendas do upsell. No “Não, obrigado”, aparece o downsell; depois, o acesso (o e-mail de acesso continua saindo na hora). Produtos com upsell ou downsell próprio usam o deles.</p>
+          <p className="flex items-center gap-2 font-semibold"><TicketPercent className="h-4 w-4 text-amber-500" /> Cupom de saída em todos os checkouts</p>
+          <p className="mt-1 text-sm text-zinc-500">Quando a pessoa tenta sair do checkout (botão voltar ou mouse indo fechar a aba), aparece o popup com o desconto. 1 vez por pessoa, nunca por tempo. Fica de fora o checkout do Clube (mensalidade).</p>
         </div>
-        <Switch checked={c.enabled} onChange={(v) => set({ enabled: v })} label={c.enabled ? 'Ligado' : 'Desligado'} />
+        <Switch checked={f.enabled} onChange={(v) => save.mutate({ ...f, enabled: v })} label={f.enabled ? 'Ligado' : 'Desligado'} />
       </div>
-      <div className="mt-4 space-y-3">
-        <Field label="1º: upsell (depois do Pix pago)">
-          <div className="inline-flex rounded-xl border border-zinc-200 bg-white p-1">
-            {([['modelo', 'Escolher o produto (modelo pronto)'], ['pagina', 'Usar uma página que já existe']] as const).map(([m, l]) => (
-              <button key={m} type="button" onClick={() => set({ mode: m })} className={cn('rounded-lg px-3 py-1.5 text-sm font-medium', c.mode === m ? 'bg-blue-600 text-white shadow-sm' : 'text-zinc-600 hover:bg-zinc-100')}>{l}</button>
-            ))}
-          </div>
-        </Field>
-        {c.mode === 'modelo' ? (
-          <TemplateForm c={c} products={products} onSave={(t) => save.mutateAsync({ ...c, mode: 'modelo', upsell_template: t })} saving={save.isPending} />
-        ) : (
-          <Field label="Página de vendas do upsell" hint="Em Páginas upsell. O preço é o do checkout da página.">
-            <Select value={c.upsell_page_slug ?? ''} onChange={(e) => set({ upsell_page_slug: e.target.value || null })}>
-              <option value="">Nenhuma</option>
-              {(q.data?.pages ?? []).filter((p) => p.slug !== 'upsell-padrao').map((p) => (
-                <option key={p.slug} value={p.slug}>/oferta/{p.slug} · {p.product ?? p.title}{p.price_cents ? ` · ${brl(p.price_cents)}` : ''}{p.active ? '' : ' (pausada)'}</option>
-              ))}
-            </Select>
-          </Field>
-        )}
-        <Field label="2º: downsell (se recusar)">
-          <div className="flex items-center gap-2">
-            <p className="min-w-0 flex-1 truncate rounded-xl border border-zinc-200 px-3 py-2.5 text-sm">{d?.active ? `${d.title || products.find((x) => x.id === d.offer_product_id)?.name || 'Oferta'} · ${brl(d.price_cents)}` : 'Nenhum'}</p>
-            <Button variant="secondary" onClick={() => setEdit(true)}>{d ? 'Editar' : 'Criar'}</Button>
-          </div>
-        </Field>
+      <div className="mt-4 grid gap-3 sm:grid-cols-4">
+        <Field label="Desconto (%)"><Input type="number" min={1} max={90} value={f.percent} onChange={(e) => set({ percent: Number(e.target.value) })} /></Field>
+        <Field label="Vale por (min)"><Input type="number" min={1} max={1440} value={f.minutes} onChange={(e) => set({ minutes: Number(e.target.value) })} /></Field>
+        <Field label="Título" className="sm:col-span-2"><Input value={f.title} maxLength={80} onChange={(e) => set({ title: e.target.value })} /></Field>
       </div>
-      {edit && <DownsellModal title="Downsell do funil padrão" initial={d} products={products} onClose={() => setEdit(false)} onSave={(downsell) => adminApi.put('/funnels/default', { ...c, downsell })} />}
+      <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end">
+        <Field label="Texto" className="flex-1"><Input value={f.text} maxLength={240} onChange={(e) => set({ text: e.target.value })} /></Field>
+        <Button loading={save.isPending} onClick={() => save.mutate(f)}>Salvar</Button>
+      </div>
     </Card>
   );
 }
 
-/** Modelo de upsell: produto + preço + textos; o sistema monta a página /oferta/upsell-padrao (com a foto do produto). */
-function TemplateForm({ c, products, onSave, saving }: { c: DefaultCfg; products: Product[]; onSave: (t: Template) => Promise<unknown>; saving: boolean }) {
-  const t = c.upsell_template;
+/** Upsell de UM produto principal: escolhe o produto oferecido e o preço; o sistema monta a página de vendas. */
+function UpsellModal({ p, products, onClose }: { p: Product; products: Product[]; onClose: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const u = p.upsell;
   const [f, setF] = useState({
-    product_id: t?.product_id ?? '',
-    price: centsToInput(t?.price_cents ?? 990),
-    headline: t?.headline ?? 'Espera! Antes de acessar, uma oferta só para você',
-    subheadline: t?.subheadline ?? '',
-    bullets: [...(t?.bullets ?? []), '', '', ''].slice(0, 3),
-    cta_text: t?.cta_text ?? 'Sim, quero aproveitar',
-    video_url: t?.video_url ?? '',
+    product_id: u?.offer_product_id ?? '',
+    price: centsToInput(u?.price_cents ?? 990),
+    headline: u?.headline ?? 'Espera! Antes de acessar, uma oferta só para você',
+    subheadline: u?.page?.subheadline ?? '',
+    bullets: [...(u?.page?.bullets ?? []), '', '', ''].slice(0, 3),
+    cta_text: u?.page?.cta_text ?? 'Sim, quero aproveitar',
+    video_url: u?.page?.video_url ?? '',
   });
   const set = (x: Partial<typeof f>) => setF((v) => ({ ...v, ...x }));
+  const done = () => (qc.invalidateQueries({ queryKey: ['funnels'] }), onClose());
+  const fail = (e: unknown) => toast.err(e instanceof ApiError ? e.message : 'Não foi possível salvar');
+  const save = useMutation({
+    mutationFn: () => adminApi.put<{ slug: string }>(`/funnels/${p.id}/upsell`, { product_id: f.product_id, price_cents: parseMoney(f.price), headline: f.headline, subheadline: f.subheadline, bullets: f.bullets.map((b) => b.trim()).filter(Boolean), cta_text: f.cta_text, video_url: f.video_url.trim() || null }),
+    onSuccess: done,
+    onError: fail,
+  });
+  const remove = useMutation({ mutationFn: () => adminApi.del(`/funnels/${p.id}/upsell`), onSuccess: done, onError: fail });
   const ok = f.product_id && parseMoney(f.price) >= 100;
   return (
-    <div className="space-y-3 rounded-xl border border-zinc-200 p-3">
-      <div className="grid gap-3 sm:grid-cols-[1fr_140px]">
-        <Field label="Produto do upsell">
-          <Select value={f.product_id} onChange={(e) => set({ product_id: e.target.value })}>
-            <option value="">Escolha o produto</option>
-            {products.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-          </Select>
+    <Modal open onClose={onClose} title={`Upsell · ${p.name}`}>
+      {toast.node}
+      <div className="space-y-3">
+        <p className="text-sm text-zinc-500">Quem comprar <b>{p.name}</b>, depois do Pix pago, vai para a página de vendas desta oferta. O sistema monta a página com a foto do produto; o e-mail de acesso continua saindo na hora.</p>
+        <div className="grid gap-3 sm:grid-cols-[1fr_140px]">
+          <Field label="Produto oferecido">
+            <Select value={f.product_id} onChange={(e) => set({ product_id: e.target.value })}>
+              <option value="">Escolha o produto</option>
+              {products.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </Select>
+          </Field>
+          <Field label="Preço (R$)"><Input inputMode="decimal" value={f.price} onChange={(e) => set({ price: e.target.value })} placeholder="9,90" /></Field>
+        </div>
+        <Field label="Título da página"><Input value={f.headline} maxLength={200} onChange={(e) => set({ headline: e.target.value })} /></Field>
+        <Field label="Subtítulo (opcional)"><Input value={f.subheadline} maxLength={400} onChange={(e) => set({ subheadline: e.target.value })} /></Field>
+        <Field label="Benefícios (até 3)">
+          <div className="space-y-2">{f.bullets.map((b, i) => <Input key={i} value={b} maxLength={120} placeholder={['Acesso na hora', 'Material pronto para imprimir', 'Pagamento único no Pix'][i]} onChange={(e) => set({ bullets: f.bullets.map((x, j) => (j === i ? e.target.value : x)) })} />)}</div>
         </Field>
-        <Field label="Preço (R$)"><Input inputMode="decimal" value={f.price} onChange={(e) => set({ price: e.target.value })} placeholder="9,90" /></Field>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Texto do botão"><Input value={f.cta_text} maxLength={60} onChange={(e) => set({ cta_text: e.target.value })} /></Field>
+          <Field label="Vídeo (opcional, https)"><Input value={f.video_url} onChange={(e) => set({ video_url: e.target.value })} placeholder="sem vídeo: foto do produto" /></Field>
+        </div>
+        {u?.page?.slug && <a href={`/oferta/${u.page.slug}`} target="_blank" rel="noopener noreferrer" className="inline-block text-sm font-semibold text-blue-600 hover:underline">Ver a página /oferta/{u.page.slug}</a>}
+        <div className="flex flex-wrap justify-between gap-2 pt-2">
+          {u ? <Button variant="ghost" loading={remove.isPending} onClick={() => confirm('Tirar o upsell deste produto?') && remove.mutate()}>Remover upsell</Button> : <span />}
+          <Button disabled={!ok} loading={save.isPending} onClick={() => save.mutate()}>Salvar upsell</Button>
+        </div>
+        <p className="text-xs text-zinc-500">Para mudar o visual (vídeo enviado, cores, modelo Destaque), edite a página em Páginas upsell.</p>
       </div>
-      <Field label="Título da página"><Input value={f.headline} maxLength={200} onChange={(e) => set({ headline: e.target.value })} /></Field>
-      <Field label="Subtítulo (opcional)"><Input value={f.subheadline} maxLength={400} onChange={(e) => set({ subheadline: e.target.value })} /></Field>
-      <Field label="Benefícios (até 3)">
-        <div className="space-y-2">{f.bullets.map((b, i) => <Input key={i} value={b} maxLength={120} placeholder={['Acesso na hora', 'Material pronto para imprimir', 'Pagamento único no Pix'][i]} onChange={(e) => set({ bullets: f.bullets.map((x, j) => (j === i ? e.target.value : x)) })} />)}</div>
-      </Field>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Texto do botão"><Input value={f.cta_text} maxLength={60} onChange={(e) => set({ cta_text: e.target.value })} /></Field>
-        <Field label="Vídeo (opcional, endereço https)"><Input value={f.video_url} onChange={(e) => set({ video_url: e.target.value })} placeholder="sem vídeo: mostra a foto do produto" /></Field>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        {t ? <a href="/oferta/upsell-padrao" target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-blue-600 hover:underline">Ver a página</a> : <span />}
-        <Button disabled={!ok} loading={saving} onClick={() => void onSave({ product_id: f.product_id, price_cents: parseMoney(f.price), headline: f.headline, subheadline: f.subheadline, bullets: f.bullets.map((b) => b.trim()).filter(Boolean), cta_text: f.cta_text, video_url: f.video_url.trim() || null })}>Salvar modelo</Button>
-      </div>
-      <p className="text-xs text-zinc-500">Para mudar o visual (vídeo, cores, modelo Destaque), edite a página “upsell-padrao” em Páginas upsell.</p>
-    </div>
+    </Modal>
   );
 }

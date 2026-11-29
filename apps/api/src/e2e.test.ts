@@ -332,6 +332,49 @@ describe('venda completa', () => {
     }
   });
 
+  it('funil: upsell escolhido para o produto principal monta a página /oferta/up-<código> e a compra vai para ela', async () => {
+    const before = { ...db.upsells[0] };
+    const { saveProductUpsell, removeProductUpsell } = await import('./services/funnels.js');
+    try {
+      const r = await saveProductUpsell('00000000-0000-4000-8000-000000000001', { product_id: '00000000-0000-4000-8000-000000000003', price_cents: 990, headline: 'Espera!', bullets: ['Acesso na hora'] });
+      expect(r.slug).toBe('up-1001');
+      const page = db.upsell_pages.find((x) => x.slug === 'up-1001')!;
+      expect(page).toMatchObject({ headline: 'Espera!', active: true });
+      expect(db.checkouts.find((c) => c.id === page.checkout_id)).toMatchObject({ product_id: '00000000-0000-4000-8000-000000000003', price_cents: 990 });
+      const o = await api('GET', `/api/public/orders/${token}`);
+      expect(o.body.upsell).toMatchObject({ page_slug: 'up-1001', price_cents: 990 });
+      await expect(saveProductUpsell('00000000-0000-4000-8000-000000000001', { product_id: '00000000-0000-4000-8000-000000000001', price_cents: 990 })).rejects.toThrow(/diferente/);
+      await removeProductUpsell('00000000-0000-4000-8000-000000000001');
+      expect(db.upsells.find((u) => u.product_id === '00000000-0000-4000-8000-000000000001')).toBeUndefined();
+    } finally {
+      db.upsells = [before];
+      const pg = db.upsell_pages.find((x) => x.slug === 'up-1001');
+      db.upsell_pages = db.upsell_pages.filter((x) => x.slug !== 'up-1001');
+      db.checkouts = db.checkouts.filter((c) => c.id !== pg?.checkout_id);
+      (await import('./services/orders.js')).clearCheckoutCache();
+    }
+  });
+
+  it('cupom de saída em todos os checkouts: um botão liga; o código vale só pelo popup', async () => {
+    db.settings.push({ key: 'exit_offer_all', value: { enabled: true, percent: 10, title: 'Espera!', text: 'Cupom', minutes: 15 } });
+    const ex = await import('./services/exitOffer.js');
+    ex.resetExitOfferAllCache();
+    (await import('./services/orders.js')).clearCheckoutCache();
+    try {
+      const ck = await api('GET', '/api/public/checkouts/8931442');
+      expect(ck.body.exit_offer).toMatchObject({ percent: 10 });
+      const code = await api('POST', '/api/public/checkouts/8931442/exit-offer', {});
+      expect(code.body.code).toMatch(/^SAIDA-/);
+      const q = await api('POST', '/api/public/checkouts/8931442/quote', { bump_ids: [], coupon_code: code.body.code });
+      expect(q.body.discount_cents).toBe(200); // 10% de R$ 19,99
+      const bad = await api('POST', '/api/public/checkouts/8931442/quote', { bump_ids: [], coupon_code: 'SAIDA-ZZZZZZ-ABCDEF1234' });
+      expect(bad.body.discount_cents).toBe(0);
+    } finally {
+      db.settings = db.settings.filter((x) => x.key !== 'exit_offer_all');
+      ex.resetExitOfferAllCache();
+    }
+  });
+
   let upToken = '';
   it('upsell aceito gera Pix só do adicional; clicar de novo não duplica', async () => {
     const r = await api('POST', `/api/public/orders/${token}/upsell`);

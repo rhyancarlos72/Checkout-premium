@@ -16,7 +16,7 @@ import { sendDeliveryEmail, type DeliveryItem } from './email.js';
 import { sendWhatsAppApproved } from './whatsapp.js';
 import { resolveWaTracking, scheduleUpsell } from './waAudio.js';
 import { checkCoupon, computeTotals, type CouponRow, type PriceLine } from './pricing.js';
-import { checkExitCode, isExitCode, readExitOffer } from './exitOffer.js';
+import { checkExitCode, exitOfferFor, isExitCode } from './exitOffer.js';
 import { sendPayTracking, type OrderForTracking, type PayTrackingEvent } from './paytracking.js';
 import { addMonths, bumpIsRecurring, bumpMonthlyCents, createSubscriptionForOrder, issueAutoCharge, monthlyCentsOf, onOrderPaid, onRenewalPaid, recurringLines, subscriptionsAvailable } from './subscriptions.js';
 
@@ -187,7 +187,7 @@ export async function quote(slug: string, bumpIds: string[], couponCode?: string
   let coupon: CouponRow | null = null;
   let discount = 0;
   let couponError: string | null = null;
-  const exitOffer = readExitOffer((checkout as any).exit_offer);
+  const exitOffer = isExitCode(couponCode) ? await exitOfferFor(checkout as any) : null;
   if (couponCode && isExitCode(couponCode)) {
     // cupom de saída (popup): código assinado, só deste checkout e dentro do prazo
     const c = exitOffer ? checkExitCode(couponCode, checkout.id) : ({ ok: false, reason: 'Cupom inválido' } as const);

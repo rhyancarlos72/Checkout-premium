@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import { HttpError, supabase } from '../lib/core.js';
 
 /**
  * Cupom de saída do checkout: quando a pessoa tenta sair (botão "voltar" ou mouse indo fechar a aba), aparece um
@@ -37,4 +38,33 @@ export function checkExitCode(code: string, checkoutId: string, now = Date.now()
   if (!crypto.timingSafeEqual(Buffer.from(m[2]), Buffer.from(good))) return { ok: false, reason: 'Cupom inválido' };
   if (parseInt(m[1], 36) * 1000 < now) return { ok: false, reason: 'O cupom expirou' };
   return { ok: true };
+}
+
+// ------------------------------------------------------------------ cupom de saída em TODOS os checkouts
+/** Um botão liga o cupom de saída em todos os checkouts (ex.: 10%). Checkout com cupom próprio ligado usa o dele. */
+const ALL_KEY = 'exit_offer_all';
+let allCache: { at: number; v: ExitOffer } | null = null;
+export async function getExitOfferAll(): Promise<ExitOffer> {
+  if (allCache && Date.now() - allCache.at < 30_000) return allCache.v;
+  const { data } = await supabase.from('settings').select('value').eq('key', ALL_KEY).maybeSingle();
+  const r = exitOfferSchema.safeParse((data as any)?.value ?? {});
+  const v = r.success ? r.data : exitOfferSchema.parse({});
+  allCache = { at: Date.now(), v };
+  return v;
+}
+export async function saveExitOfferAll(input: unknown) {
+  const v = exitOfferSchema.parse(input);
+  const { error } = await supabase.from('settings').upsert({ key: ALL_KEY, value: v, updated_at: new Date().toISOString() });
+  if (error) throw new HttpError(500, error.message);
+  allCache = null;
+  return v;
+}
+export const resetExitOfferAllCache = () => (allCache = null);
+/** Cupom de saída que vale para o checkout: o próprio (se ligado) ou o de todos os checkouts (se ligado). */
+export async function exitOfferFor(checkout: { exit_offer?: unknown; product?: { club?: boolean } | null }) {
+  const own = readExitOffer(checkout.exit_offer);
+  if (own) return own;
+  if (checkout.product?.club) return null; // Clube (mensalidade) fica fora do cupom geral
+  const all = await getExitOfferAll().catch(() => null);
+  return all?.enabled ? all : null;
 }

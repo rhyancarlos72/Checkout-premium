@@ -76,8 +76,9 @@ export async function getDefaultFunnel(): Promise<DefaultFunnel> {
   defCache = { at: Date.now(), v };
   return v;
 }
-/** Cria/atualiza o checkout e a página do modelo de upsell (produto + preço escolhidos). */
-async function ensureTemplatePage(t: z.infer<typeof upsellTemplateSchema>) {
+/** Cria/atualiza o checkout e a página de vendas do upsell (produto + preço escolhidos). Devolve o id da página. */
+async function ensureUpsellPage(slug: string, t: z.infer<typeof upsellTemplateSchema>, label = 'Upsell'): Promise<string> {
+  const TEMPLATE_SLUG = slug;
   const { data: prod } = await supabase.from('products').select('id, name, image_url, org_id').eq('id', t.product_id).maybeSingle();
   if (!prod) throw new HttpError(400, 'Produto do upsell não encontrado');
   // gateway e Pixel: os do checkout mais recente da loja (o Pixel registra a compra do upsell)
@@ -85,7 +86,7 @@ async function ensureTemplatePage(t: z.infer<typeof upsellTemplateSchema>) {
   const r0: any = ref?.[0] ?? {};
   const ck = {
     slug: TEMPLATE_SLUG,
-    name: `Upsell padrão: ${(prod as any).name}`.slice(0, 120),
+    name: `${label}: ${(prod as any).name}`.slice(0, 120),
     product_id: t.product_id,
     price_cents: t.price_cents,
     provider: r0.provider ?? 'efi',
@@ -101,7 +102,7 @@ async function ensureTemplatePage(t: z.infer<typeof upsellTemplateSchema>) {
   const page = {
     slug: TEMPLATE_SLUG,
     checkout_id: (saved.data as any).id,
-    title: `Upsell padrão: ${(prod as any).name}`.slice(0, 120),
+    title: `${label}: ${(prod as any).name}`.slice(0, 120),
     headline: t.headline,
     subheadline: t.subheadline || null,
     video_url: t.video_url,
@@ -112,17 +113,41 @@ async function ensureTemplatePage(t: z.infer<typeof upsellTemplateSchema>) {
     updated_at: new Date().toISOString(),
   };
   const { data: pg } = await supabase.from('upsell_pages').select('id').eq('slug', TEMPLATE_SLUG).maybeSingle();
-  const r = pg ? await supabase.from('upsell_pages').update(page).eq('id', (pg as any).id) : await supabase.from('upsell_pages').insert(page);
-  if (r.error) throw new HttpError(500, /upsell_pages|does not exist|schema cache/i.test(r.error.message) ? 'Rode no Supabase o SQL das páginas upsell' : r.error.message);
+  const r = pg ? await supabase.from('upsell_pages').update(page).eq('id', (pg as any).id).select('id').single() : await supabase.from('upsell_pages').insert(page).select('id').single();
+  if (r.error || !r.data) throw new HttpError(500, /upsell_pages|does not exist|schema cache/i.test(r.error?.message ?? '') ? 'Rode no Supabase o SQL das páginas upsell' : (r.error?.message ?? 'Página não salva'));
   const { clearCheckoutCache } = await import('./orders.js');
   clearCheckoutCache();
+  return (r.data as any).id as string;
+}
+
+/**
+ * Upsell de UM produto principal (Funil de vendas → produto → Upsell): escolhe o produto oferecido e o preço;
+ * o sistema monta a página /oferta/up-<código do produto principal> e liga ao produto (depois do Pix pago, vai pra ela).
+ */
+export async function saveProductUpsell(mainProductId: string, input: unknown) {
+  const t = upsellTemplateSchema.parse(input);
+  if (t.product_id === mainProductId) throw new HttpError(400, 'Ofereça um produto diferente do principal');
+  const { data: main } = await supabase.from('products').select('id, number, org_id').eq('id', mainProductId).maybeSingle();
+  if (!main) throw new HttpError(404, 'Produto não encontrado');
+  const slug = `up-${(main as any).number ?? String(mainProductId).slice(0, 8)}`;
+  const pageId = await ensureUpsellPage(slug, t);
+  const row: Record<string, unknown> = { product_id: mainProductId, offer_product_id: t.product_id, price_cents: t.price_cents, headline: t.headline, active: true, page_id: pageId, updated_at: new Date().toISOString(), ...((main as any).org_id ? { org_id: (main as any).org_id } : {}) };
+  const { error } = await supabase.from('upsells').upsert(row, { onConflict: 'product_id' });
+  if (error) throw new HttpError(/page_id/i.test(error.message) ? 409 : 500, /page_id/i.test(error.message) ? 'Rode no Supabase o SQL do redirecionamento (supabase/migrations/20261121000000_upsell_redirect.sql).' : error.message);
+  return { slug };
+}
+/** Tira o upsell do produto (a página fica pausada). */
+export async function removeProductUpsell(mainProductId: string) {
+  const { data: up } = await supabase.from('upsells').select('page_id').eq('product_id', mainProductId).maybeSingle();
+  await supabase.from('upsells').delete().eq('product_id', mainProductId);
+  if ((up as any)?.page_id) await supabase.from('upsell_pages').update({ active: false }).eq('id', (up as any).page_id);
 }
 
 export async function saveDefaultFunnel(input: unknown) {
   const v = defaultFunnelSchema.parse(input);
   // modelo: monta a página com o produto/preço escolhidos e usa ela como 1º passo
   if (v.mode === 'modelo' && v.upsell_template) {
-    await ensureTemplatePage(v.upsell_template);
+    await ensureUpsellPage(TEMPLATE_SLUG, v.upsell_template, 'Upsell padrão');
     v.upsell_page_slug = TEMPLATE_SLUG;
   }
   const { error } = await supabase.from('settings').upsert({ key: DEFAULT_KEY, value: v, updated_at: new Date().toISOString() });

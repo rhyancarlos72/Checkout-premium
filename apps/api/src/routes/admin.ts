@@ -1727,10 +1727,14 @@ adminRouter.get('/funnels', async (_req, res) => {
   if (owner) pq = pq.eq('org_id', owner);
   const [{ data: prods }, ups, fun] = await Promise.all([
     pq,
-    supabase.from('upsells').select('product_id, active, price_cents, offer:products!upsells_offer_product_id_fkey(name)'),
+    supabase.from('upsells').select('*, offer:products!upsells_offer_product_id_fkey(name)'),
     supabase.from('funnels').select('product_id, steps, active'),
   ]);
   const upOf = new Map(((ups.data ?? []) as any[]).map((u) => [u.product_id, u]));
+  // textos da página de cada upsell (para abrir o formulário já preenchido)
+  const pageIds = ((ups.data ?? []) as any[]).map((u) => u.page_id).filter(Boolean);
+  const { data: pgs } = pageIds.length ? await supabase.from('upsell_pages').select('id, slug, subheadline, bullets, cta_text, video_url, active').in('id', pageIds) : { data: [] as any[] };
+  const pageOf = new Map(((pgs ?? []) as any[]).map((g) => [g.id, g]));
   const funOf = new Map(((fun.data ?? []) as any[]).map((f) => [f.product_id, f]));
   res.json({
     ready: !fun.error,
@@ -1741,7 +1745,7 @@ adminRouter.get('/funnels', async (_req, res) => {
         id: p.id,
         name: p.name,
         image_url: p.image_url,
-        upsell: upOf.get(p.id) ? { active: upOf.get(p.id).active, name: upOf.get(p.id).offer?.name ?? null, price_cents: upOf.get(p.id).price_cents } : null,
+        upsell: upOf.get(p.id) ? { active: upOf.get(p.id).active, offer_product_id: upOf.get(p.id).offer_product_id, name: upOf.get(p.id).offer?.name ?? null, price_cents: upOf.get(p.id).price_cents, headline: upOf.get(p.id).headline ?? null, page_id: upOf.get(p.id).page_id ?? null, page: pageOf.get(upOf.get(p.id).page_id) ?? null } : null,
         downsell: funOf.get(p.id)?.steps?.downsell ?? null,
       })),
   });
@@ -1758,6 +1762,28 @@ adminRouter.get('/funnels/default', async (_req, res) => {
 adminRouter.put('/funnels/default', async (req, res) => {
   const { saveDefaultFunnel } = await import('../services/funnels.js');
   res.json(await saveDefaultFunnel(req.body));
+});
+// cupom de saída em todos os checkouts (um botão)
+adminRouter.get('/funnels/exit-offer', async (_req, res) => {
+  const { getExitOfferAll } = await import('../services/exitOffer.js');
+  res.json(await getExitOfferAll());
+});
+adminRouter.put('/funnels/exit-offer', async (req, res) => {
+  const { saveExitOfferAll } = await import('../services/exitOffer.js');
+  const v = await saveExitOfferAll(req.body);
+  const { clearCheckoutCache } = await import('../services/orders.js');
+  clearCheckoutCache();
+  res.json(v);
+});
+// upsell de cada produto principal (modelo: produto + preço → página de vendas montada pelo sistema)
+adminRouter.put('/funnels/:productId/upsell', async (req, res) => {
+  const { saveProductUpsell } = await import('../services/funnels.js');
+  res.json(await saveProductUpsell(uuid.parse(req.params.productId), req.body));
+});
+adminRouter.delete('/funnels/:productId/upsell', async (req, res) => {
+  const { removeProductUpsell } = await import('../services/funnels.js');
+  await removeProductUpsell(uuid.parse(req.params.productId));
+  res.status(204).end();
 });
 adminRouter.get('/funnels/:productId/stats', async (req, res) => {
   const { funnelStats } = await import('../services/funnels.js');
