@@ -118,7 +118,7 @@ export default function UpsellPagesPage() {
             key={id}
             type="button"
             onClick={() => (setSection(id), window.history.replaceState(null, '', id === 'email' ? '#email-listas' : '#'))}
-            className={cn('rounded-xl px-4 py-2 text-sm font-semibold transition', section === id ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:bg-zinc-100')}
+            className={cn('rounded-xl px-4 py-2 text-sm font-semibold transition', section === id ? 'bg-blue-600 text-white shadow-sm' : 'text-zinc-600 hover:bg-zinc-100')}
           >
             {label}
           </button>

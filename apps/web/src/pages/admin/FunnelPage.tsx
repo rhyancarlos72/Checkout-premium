@@ -248,7 +248,7 @@ function DefaultFunnelCard({ products }: { products: Product[] }) {
         <Field label="1º: upsell (depois do Pix pago)">
           <div className="inline-flex rounded-xl border border-zinc-200 bg-white p-1">
             {([['modelo', 'Escolher o produto (modelo pronto)'], ['pagina', 'Usar uma página que já existe']] as const).map(([m, l]) => (
-              <button key={m} type="button" onClick={() => set({ mode: m })} className={cn('rounded-lg px-3 py-1.5 text-sm font-medium', c.mode === m ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:bg-zinc-100')}>{l}</button>
+              <button key={m} type="button" onClick={() => set({ mode: m })} className={cn('rounded-lg px-3 py-1.5 text-sm font-medium', c.mode === m ? 'bg-blue-600 text-white shadow-sm' : 'text-zinc-600 hover:bg-zinc-100')}>{l}</button>
             ))}
           </div>
         </Field>
