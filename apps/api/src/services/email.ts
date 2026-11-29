@@ -735,7 +735,7 @@ ${recs
       ? `Pra você, o 1º mês sai por <b>${formatBRL(c.firstCents)}</b> <span style="color:#7a716a">(em vez de ${formatBRL(c.monthlyCents)})</span>, até ${until}. Depois ${formatBRL(c.monthlyCents)}/mês, cancela quando quiser.`
       : `Fica ${formatBRL(c.monthlyCents)}/mês e você cancela quando quiser.`
   }</div>
-  <div style="padding-top:10px"><a href="${escapeHtml(c.url)}" style="${sans};font-size:16px;font-weight:bold;color:#2e7d6f">Quero conhecer o Clube →</a></div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:16px"><tr><td align="center" bgcolor="#ea580c" style="background:#ea580c;border-radius:30px"><a href="${escapeHtml(c.url)}" style="display:block;padding:15px 20px;color:#ffffff;${sans};font-size:17px;font-weight:bold;text-decoration:none;text-align:center">Quero entrar no Clube →</a></td></tr></table>
 </td></tr></table></td></tr>`;
 
   const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${escapeHtml(p.boughtName)}</title></head>
