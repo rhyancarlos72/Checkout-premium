@@ -33,8 +33,10 @@ export const clubOfferSchema = z.object({
       maxPerDay: z.number().int().min(1).max(20000).default(1500),
       /** selo do produto no e-mail */
       productLabel: z.string().trim().max(40).default('✨ VERSÃO ATUALIZADA'),
-      /** "pessoal" (texto simples, tende a ir para a caixa principal) ou "visual" (com cards e imagens) */
-      style: z.enum(['pessoal', 'visual']).default('pessoal'),
+      /** "pincel" (conversa + pinceladas + recomendados), "pessoal" (texto simples) ou "visual" (cards grandes) */
+      style: z.enum(['pincel', 'pessoal', 'visual']).default('pincel'),
+      /** mostra "Separei esses pra você" (3 produtos da loja) no estilo pincel */
+      recommend: z.boolean().default(true),
       /** quem assina (ex.: "Rhyan, da Prime Pay"); vazio = "Equipe {loja}" */
       signature: z.string().trim().max(60).default(''),
       /** o que tem dentro do Clube, como exemplos (sem números exatos de materiais) */
@@ -327,8 +329,11 @@ export async function returningEmailFor(c: Contact, to?: string) {
     ? String(prod.short_description).split(/(?<=[.!])\s+|\s*[•;]\s*/).map((t: string) => t.replace(/[.!]$/, '').trim()).filter((t: string) => t.length > 3).slice(0, 3)
     : [];
   const percent = cfg.discounts.email;
+  const { storeRecommendations } = await import('./store.js');
+  const recs = cfg.imported.style === 'pincel' && cfg.imported.recommend ? await storeRecommendations(prod?.name ?? c.last_product, 3).catch(() => []) : [];
   return {
     style: cfg.imported.style,
+    recommended: recs.map((r) => ({ ...r, url: `${env.PUBLIC_URL}/loja/p/${r.slug}?utm_source=email&utm_medium=retorno&utm_campaign=recomendados` })),
     signature: cfg.imported.signature || undefined,
     to: (to ?? c.email)!,
     name: c.first_name || c.name || '',

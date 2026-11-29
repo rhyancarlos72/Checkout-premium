@@ -15,7 +15,7 @@ type Cfg = {
   discounts: Record<Channel, number>;
   emailDelayHours: number;
   badge: string;
-  imported: { enabled: boolean; startPerDay: number; rampPerDay: number; maxPerDay: number; productLabel: string; style: 'pessoal' | 'visual'; signature: string; clubItems: string[]; startedAt: string | null; paused_reason: string | null };
+  imported: { enabled: boolean; startPerDay: number; rampPerDay: number; maxPerDay: number; productLabel: string; style: 'pincel' | 'pessoal' | 'visual'; recommend: boolean; signature: string; clubItems: string[]; startedAt: string | null; paused_reason: string | null };
 };
 type Data = {
   config: Cfg;
@@ -151,16 +151,31 @@ function ImportedBox({ c, setC, stats }: { c: Cfg; setC: (c: Cfg) => void; stats
         <Field label="Selo do produto"><Input value={im.productLabel} maxLength={40} onChange={(e) => set({ productLabel: e.target.value })} /></Field>
       </div>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <Field label="Estilo do e-mail" hint={im.style === 'pessoal' ? 'Texto simples, como um e-mail de pessoa: tende a cair na caixa principal' : 'Com imagens e botões: costuma ir para Promoções'}>
-          <Select value={im.style} onChange={(e) => set({ style: e.target.value as 'pessoal' | 'visual' })}>
-            <option value="pessoal">Pessoal (recomendado)</option>
-            <option value="visual">Visual (com imagens)</option>
+        <Field
+          label="Estilo do e-mail"
+          hint={
+            im.style === 'pincel'
+              ? 'Conversa com títulos em pincelada, foto menor e poucos botões: visual bonito sem cara de propaganda'
+              : im.style === 'pessoal'
+                ? 'Texto simples, como um e-mail de pessoa: o que mais cai na caixa principal'
+                : 'Cards grandes com imagens e botões: costuma ir para Promoções'
+          }
+        >
+          <Select value={im.style} onChange={(e) => set({ style: e.target.value as 'pincel' | 'pessoal' | 'visual' })}>
+            <option value="pincel">Pincel (recomendado)</option>
+            <option value="pessoal">Pessoal (só texto)</option>
+            <option value="visual">Visual (cards grandes)</option>
           </Select>
         </Field>
         <Field label="Quem assina" hint="Ex.: Rhyan, da Prime Pay (aparece também como remetente)">
           <Input value={im.signature} maxLength={60} onChange={(e) => set({ signature: e.target.value })} placeholder="Equipe da loja" />
         </Field>
       </div>
+      {im.style === 'pincel' && (
+        <div className="mt-3">
+          <Switch checked={im.recommend} onChange={(v) => set({ recommend: v })} label="Mostrar “Separei esses pra você” (3 produtos da loja: mesmo nicho primeiro, depois os mais vendidos)" />
+        </div>
+      )}
       <Field label="O que tem dentro do Clube (uma linha por item, como exemplos, sem número exato de materiais)" className="mt-3">
         <Textarea rows={6} value={im.clubItems.join('\n')} onChange={(e) => set({ clubItems: e.target.value.split('\n').map((t) => t.trimStart()).slice(0, 8) })} />
       </Field>

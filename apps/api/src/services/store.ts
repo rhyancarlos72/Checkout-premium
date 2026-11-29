@@ -144,3 +144,56 @@ export async function uniqueStoreSlug(name: string, exceptId?: string) {
   }
   return `${base.slice(0, 50)}-${Date.now().toString(36)}`;
 }
+
+// ------------------------------------------------------------------ recomendados (e-mail "Separei esses pra você")
+const normName = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+/** Nome sem a variação ("Guia PRF- (PRO)" → "guia prf"), para não recomendar duas versões do mesmo produto. */
+export const baseName = (s: string) =>
+  normName(s)
+    .replace(/\s*[-–]?\s*\((completo|pro|premium|plus|vip)\)\s*$/i, '')
+    .replace(/[\s\-–]+$/, '');
+
+let salesCache: { at: number; value: Map<string, number> } | null = null;
+/** Vendas pagas por produto (últimos pedidos), guardado por 10 min. */
+async function salesByProduct() {
+  if (salesCache && Date.now() - salesCache.at < 600_000) return salesCache.value;
+  const value = new Map<string, number>();
+  const { data: ords } = await supabase.from('orders').select('checkout_id').eq('status', 'paid').order('paid_at', { ascending: false }).limit(3000);
+  const ckIds = [...new Set(((ords ?? []) as any[]).map((o) => o.checkout_id).filter(Boolean))];
+  if (ckIds.length) {
+    const { data: cks } = await supabase.from('checkouts').select('id, product_id').in('id', ckIds);
+    const prodOf = new Map(((cks ?? []) as any[]).map((c) => [c.id, c.product_id]));
+    for (const o of (ords ?? []) as any[]) {
+      const pid = prodOf.get(o.checkout_id);
+      if (pid) value.set(pid, (value.get(pid) ?? 0) + 1);
+    }
+  }
+  salesCache = { at: Date.now(), value };
+  return value;
+}
+
+/**
+ * Até `n` produtos da loja para recomendar a quem comprou `boughtName`: primeiro os do mesmo nicho, depois os
+ * mais vendidos. Fica de fora: o próprio produto (e suas versões Completo/PRO), serviços (sem nicho) e o Clube.
+ */
+export async function storeRecommendations(boughtName: string | null, n = 3) {
+  const c = await catalog();
+  const sales = await salesByProduct();
+  const bought = boughtName ? baseName(boughtName) : '';
+  const boughtCard = c.products.find((x) => baseName(x.name) === bought);
+  const rows = c.products
+    .filter((x) => x.category && baseName(x.name) !== bought)
+    .map((x) => ({ card: x, raw: c.byId.get(x.slug), sameNiche: !!boughtCard?.category && x.category === boughtCard.category, variant: baseName(x.name) !== normName(x.name) }))
+    // mesmo nicho primeiro; a versão simples antes da Completo/PRO; depois as mais vendidas
+    .sort((a, b) => Number(b.sameNiche) - Number(a.sameNiche) || Number(a.variant) - Number(b.variant) || (sales.get(b.raw?.id) ?? 0) - (sales.get(a.raw?.id) ?? 0) || a.card.price_cents - b.card.price_cents);
+  const seen = new Set<string>();
+  const out: { name: string; image: string | null; slug: string; priceCents: number }[] = [];
+  for (const r of rows) {
+    const base = baseName(r.card.name);
+    if (seen.has(base) || !r.card.image) continue; // uma versão por produto (a simples, se houver) e só com foto
+    seen.add(base);
+    out.push({ name: r.card.name, image: r.card.image.split('#')[0], slug: r.card.slug, priceCents: r.card.price_cents });
+    if (out.length >= n) break;
+  }
+  return out;
+}

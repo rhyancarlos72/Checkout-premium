@@ -525,8 +525,13 @@ export function buildClubOfferEmail(p: ClubOfferEmail, storeName: string) {
  * 2º o Clube como opção "leve tudo", com o que tem dentro e o desconto do 1º mês. Sem o produto na loja: só o Clube.
  */
 export type ReturningEmail = {
-  /** "pessoal": texto simples, sem imagens nem botões (tende a ir para a caixa principal); "visual": com cards */
-  style?: 'pessoal' | 'visual';
+  /**
+   * "pincel" (padrão): conversa + títulos com pinceladas, foto do produto, recomendados e o Clube;
+   * "pessoal": texto simples, sem imagens nem botões; "visual": com cards grandes (tende a cair em Promoções)
+   */
+  style?: 'pincel' | 'pessoal' | 'visual';
+  /** "Separei esses pra você": outros produtos da loja (só no estilo pincel) */
+  recommended?: { name: string; image: string | null; url: string; priceCents: number }[];
   /** quem assina o e-mail pessoal (ex.: "Rhyan, da Prime Pay") */
   signature?: string;
   to: string;
@@ -536,7 +541,8 @@ export type ReturningEmail = {
   club: { name: string; image: string | null; url: string; firstCents: number; monthlyCents: number; percent: number; items: string[]; modules: number };
 };
 export function buildReturningEmail(p: ReturningEmail, storeName: string) {
-  if (p.style !== 'visual') return buildPersonalReturningEmail(p, storeName);
+  if (p.style === 'pessoal') return buildPersonalReturningEmail(p, storeName);
+  if (p.style !== 'visual') return buildBrushReturningEmail(p, storeName);
   const firstRaw = (p.name.trim().split(/\s+/)[0] ?? '').replace(/^./, (c) => c.toUpperCase());
   const hi = firstRaw ? `${escapeHtml(firstRaw)}, ` : '';
   const unsub = unsubscribeUrl(p.to);
@@ -636,6 +642,80 @@ ${body}
 <p style="margin:28px 0 0;font-size:12px;line-height:1.5;color:#9ca3af">Você recebeu este e-mail porque já comprou um material nosso. Se não quiser mais receber, <a href="${escapeHtml(unsub)}" style="color:#9ca3af">clique aqui</a>.</p>
 </td></tr></table></td></tr></table></body></html>`;
   // assunto curto e pessoal, sem "%", "OFF", preço ou emoji (sinais clássicos de Promoções)
+  const subject = p.product ? `${firstRaw ? `${firstRaw}, ` : ''}seu ${p.boughtName} foi atualizado` : `${firstRaw ? `${firstRaw}, ` : ''}uma novidade pra você`;
+  return { subject, html };
+}
+
+/**
+ * Versão "pincel" do e-mail de retorno: tom de conversa (como a pessoal), com títulos sobre pinceladas coloridas,
+ * a foto do produto (menor), 3 produtos recomendados e o Clube num quadro tracejado. Poucas imagens, um botão,
+ * assunto sem "%" nem emoji: visual caprichado sem cara de propaganda.
+ */
+function buildBrushReturningEmail(p: ReturningEmail, storeName: string) {
+  const firstRaw = (p.name.trim().split(/\s+/)[0] ?? '').replace(/^./, (c) => c.toUpperCase());
+  const unsub = unsubscribeUrl(p.to);
+  const c = p.club;
+  const brush = (color: 'amarelo' | 'rosa' | 'verde') => `${env.PUBLIC_URL}/email/pincel-${color}.png`;
+  // título escrito sobre uma pincelada (imagem de fundo; se o leitor bloquear imagens, fica só o texto, legível)
+  const brushTitle = (text: string, color: 'amarelo' | 'rosa' | 'verde', size = 20) => {
+    // sem cor de fundo: a pincelada é um PNG transparente (com cor, apareceria um retângulo atrás)
+    return `<table role="presentation" cellpadding="0" cellspacing="0"><tr><td background="${brush(color)}" style="background-image:url('${brush(color)}');background-position:center;background-size:100% 100%;background-repeat:no-repeat;padding:7px 20px;font-family:Georgia,'Times New Roman',serif;font-size:${size}px;font-weight:bold;font-style:italic;color:${color === 'verde' ? '#1d4f46' : '#2b2622'}">${text}</td></tr></table>`;
+  };
+  const sans = 'font-family:Arial,Helvetica,sans-serif';
+  const serif = "font-family:Georgia,'Times New Roman',serif";
+  const sign = (p.signature || `Equipe ${storeName}`).split(/,\s*d[ao]\s+/i);
+  const until = new Date(Date.now() + 7 * 86_400_000).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', timeZone: 'America/Sao_Paulo' });
+  const hi = firstRaw ? `Oi, <b>${escapeHtml(firstRaw)}</b>! Tudo bem? 😊` : 'Oi! Tudo bem? 😊';
+
+  const productBlock = p.product
+    ? `
+<tr><td style="padding:24px 24px 4px;font-size:17px;line-height:1.6;${serif}">${hi}<br>Lembra do <b>${escapeHtml(p.boughtName)}</b> que você levou com a gente? Ele ganhou uma</td></tr>
+<tr><td style="padding:2px 24px 0">${brushTitle('versão nova ✨', 'amarelo', 26)}</td></tr>
+${p.product.image ? `<tr><td align="center" style="padding:16px 24px 0"><a href="${escapeHtml(p.product.url)}"><img src="${escapeHtml(p.product.image)}" width="240" alt="${escapeHtml(p.product.name)}" style="display:block;width:100%;max-width:240px;height:auto;border-radius:12px;border:0"></a></td></tr>` : ''}
+<tr><td style="padding:14px 24px 0;font-size:16px;line-height:1.6;${serif}">Material revisado, com novidades e pronto pra usar. Fica por <b>${formatBRL(p.product.priceCents)}</b>, acesso na hora.</td></tr>
+<tr><td style="padding:16px 24px 4px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="#2e7d6f" style="background:#2e7d6f;border-radius:30px"><a href="${escapeHtml(p.product.url)}" style="display:inline-block;padding:13px 26px;color:#ffffff;${sans};font-size:16px;font-weight:bold;text-decoration:none">Ver a versão nova →</a></td></tr></table></td></tr>`
+    : `
+<tr><td style="padding:24px 24px 4px;font-size:17px;line-height:1.6;${serif}">${hi}<br>Um tempo atrás você levou o <b>${escapeHtml(p.boughtName)}</b> com a gente, e passei aqui para te contar umas novidades.</td></tr>`;
+
+  const recs = (p.recommended ?? []).slice(0, 3);
+  const recBlock = recs.length
+    ? `
+<tr><td style="padding:26px 24px 4px">${brushTitle('Separei esses pra você', 'rosa')}</td></tr>
+<tr><td style="padding:8px 18px 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+${recs
+  .map(
+    (r) => `<td width="33%" valign="top" style="padding:6px"><a href="${escapeHtml(r.url)}" style="color:#2b2622;text-decoration:none">${r.image ? `<img src="${escapeHtml(r.image)}" width="160" alt="" style="display:block;width:100%;max-width:160px;height:auto;border-radius:10px;border:0">` : ''}<div style="${sans};font-size:13px;line-height:1.3;padding-top:6px;color:#2b2622">${escapeHtml(r.name)}</div><div style="${sans};font-size:13px;font-weight:bold;color:#2e7d6f">${formatBRL(r.priceCents)}</div></a></td>`,
+  )
+  .join('')}${'<td width="33%"></td>'.repeat(3 - recs.length)}
+</tr></table></td></tr>`
+    : '';
+
+  const clubBlock = `
+<tr><td style="padding:26px 18px 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eaf4f1;border-radius:14px;border:2px dashed #2e7d6f"><tr><td style="padding:20px 20px 18px">
+  ${brushTitle('E se você tivesse tudo?', 'verde')}
+  <div style="font-size:16px;line-height:1.6;padding-top:12px;${serif}">No <b>${escapeHtml(c.name)}</b> você acessa tudo num lugar só, com novidade toda semana:</div>
+  <div style="${sans};font-size:15px;line-height:1.9;padding-top:6px;color:#2b2622">${c.items.map(escapeHtml).join('<br>')}</div>
+  <div style="font-size:16px;line-height:1.6;padding-top:12px;${serif}">${
+    c.percent
+      ? `Pra você, o 1º mês sai por <b>${formatBRL(c.firstCents)}</b> <span style="color:#7a716a">(em vez de ${formatBRL(c.monthlyCents)})</span>, até ${until}. Depois ${formatBRL(c.monthlyCents)}/mês, cancela quando quiser.`
+      : `Fica ${formatBRL(c.monthlyCents)}/mês e você cancela quando quiser.`
+  }</div>
+  <div style="padding-top:10px"><a href="${escapeHtml(c.url)}" style="${sans};font-size:16px;font-weight:bold;color:#2e7d6f">Quero conhecer o Clube →</a></div>
+</td></tr></table></td></tr>`;
+
+  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${escapeHtml(p.boughtName)}</title></head>
+<body style="margin:0;padding:0;background:#f3ece1;${serif};color:#2b2622">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">${escapeHtml(p.product ? `Seu ${p.boughtName} ganhou uma versão nova, e separei uns materiais pra você.` : `Separei umas novidades pra você.`)}${'&nbsp;&zwnj;'.repeat(40)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3ece1"><tr><td align="center" style="padding:18px 10px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fffaf2;border-radius:14px;color:#2b2622">
+${productBlock}
+${recBlock}
+${clubBlock}
+<tr><td style="padding:24px 24px 26px;font-size:16px;line-height:1.6;${serif}">Qualquer dúvida, é só responder este e-mail. 💛<br>Um abraço,<br><span style="font-family:'Brush Script MT','Segoe Script',cursive;font-size:28px;color:#2e7d6f">${escapeHtml(sign[0])}</span>${sign[1] ? `<br><span style="${sans};font-size:13px;color:#7a716a">${escapeHtml(sign[1])}</span>` : ''}</td></tr>
+</table>
+<p style="margin:0;padding:14px;${sans};font-size:11px;line-height:1.5;color:#9a8f85">Você recebeu porque já comprou com a gente. <a href="${escapeHtml(unsub)}" style="color:#9a8f85">Não quero mais receber</a></p>
+</td></tr></table></body></html>`;
+  // mesmo assunto da versão pessoal: curto, sem "%", "OFF", preço ou emoji
   const subject = p.product ? `${firstRaw ? `${firstRaw}, ` : ''}seu ${p.boughtName} foi atualizado` : `${firstRaw ? `${firstRaw}, ` : ''}uma novidade pra você`;
   return { subject, html };
 }
