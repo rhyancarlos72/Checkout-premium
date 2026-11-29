@@ -7,7 +7,7 @@ import { runSubscriptionJobs } from './subscriptions.js';
 import { processWaQueue, runUpsellBackfill, scheduleUpsell2 } from './waAudio.js';
 import { getSettings } from './settings.js';
 import { orgOfOrder, runAsOrg } from '../lib/tenant.js';
-import { refreshPendingInvoices } from './invoices.js';
+import { refreshPendingInvoices, retryClockErrors } from './invoices.js';
 
 /**
  * Jobs de manutenção:
@@ -159,6 +159,7 @@ export async function runJobs() {
       if (c.product_id && c.category_ids.length && (!c.last_sync || Date.now() - new Date(c.last_sync.at).getTime() > 3600_000)) await syncClubAuto();
     })().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Clube automático falhou'));
     await refreshPendingInvoices();
+    await retryClockErrors(); // nota recusada só pelo relógio do Emissor Nacional: tenta de novo sozinha
   } catch (e) {
     logger.error({ err: e }, 'Jobs falharam');
   } finally {

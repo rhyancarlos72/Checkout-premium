@@ -288,6 +288,19 @@ async function logInvoice(orderId: string, ok: boolean, message: string) {
   await supabase.from('integration_logs').insert({ integration: 'spedy', order_id: orderId, event: 'invoice', ok, message: message.slice(0, 500) });
 }
 
+/**
+ * Erro de relógio do Emissor Nacional ("A data de emissão da DPS não pode ser posterior à data do seu processamento",
+ * E0008): a Spedy carimba a emissão com o relógio dela e, às vezes, ele fica uns instantes à frente do da Receita.
+ * Não é erro dos dados: tentar de novo alguns minutos depois resolve. Até 3 novas tentativas, com 3 min entre elas.
+ */
+const CLOCK_ERROR = '%posterior à data do seu processamento%';
+export async function retryClockErrors(max = 10) {
+  const before = new Date(Date.now() - 3 * 60_000).toISOString();
+  const since = new Date(Date.now() - 3 * 86400_000).toISOString();
+  const { data } = await supabase.from('invoices').select('order_id').eq('status', 'error').ilike('message', CLOCK_ERROR).lt('attempts', 4).lt('updated_at', before).gt('created_at', since).limit(max);
+  for (const inv of (data ?? []) as any[]) await emitInvoice(inv.order_id, { retry: true, manual: true }).catch((e) => logger.warn({ err: e?.message }, 'Spedy: nova tentativa falhou'));
+}
+
 /** Atualiza notas em processamento (autorização da prefeitura/SEFAZ é assíncrona). */
 export async function refreshPendingInvoices(max = 20) {
   const since = new Date(Date.now() - 7 * 86400_000).toISOString();
