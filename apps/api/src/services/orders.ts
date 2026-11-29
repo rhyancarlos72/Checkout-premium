@@ -780,7 +780,10 @@ export async function upsellOfferFor(order: UpsellOrder) {
   const own = await productUpsellFor(order);
   if (own || order.status !== 'paid' || order.tracking?.upsell_of) return own;
   const main = order.items.find((i) => i.kind === 'main')?.product_id;
-  return main ? clubThanksOffer(order, main) : null;
+  if (!main) return null;
+  // funil padrão: página de vendas do upsell para todo produto sem upsell próprio
+  const def = await defaultUpsellOffer(order, main).catch(() => null);
+  return def ?? clubThanksOffer(order, main);
 }
 async function productUpsellFor(order: UpsellOrder) {
   if (order.status !== 'paid' || order.tracking?.upsell_of) return null; // pedido de upsell não oferece outro upsell
@@ -847,6 +850,21 @@ async function downsellOfferFor(order: UpsellOrder) {
     page_slug: null,
     offer_product_id: d.offer_product_id as string,
   };
+}
+
+/** Funil padrão: depois do Pix pago, vai para a página de vendas escolhida (se a pessoa ainda não tem o produto dela). */
+async function defaultUpsellOffer(order: { id: string; customer_id?: string | null }, mainProduct: string) {
+  const { getDefaultFunnel } = await import('./funnels.js');
+  const def = await getDefaultFunnel();
+  if (!def.enabled || !def.upsell_page_slug || !order.customer_id) return null;
+  const { data: pg } = await supabase.from('upsell_pages').select('slug, active, title, checkout:checkouts(product_id, price_cents, product:products(name, description, image_url, price_cents, club))').eq('slug', def.upsell_page_slug).maybeSingle();
+  const page: any = pg;
+  if (!page?.active || !page.checkout?.product_id || page.checkout.product_id === mainProduct) return null;
+  // já tem o produto da página (comprou antes ou é assinante): não oferece
+  const { ownedProductIds } = await import('./members.js');
+  if ((await ownedProductIds(order.customer_id)).has(page.checkout.product_id)) return null;
+  const prod = page.checkout.product ?? {};
+  return { id: `page-${page.slug}`, headline: 'Oferta especial', title: prod.name ?? page.title, description: prod.description ?? null, image_url: prod.image_url ?? null, price_cents: page.checkout.price_cents ?? prod.price_cents, compare_at_cents: null, cta_text: null, pending_token: null, page_slug: page.slug as string };
 }
 
 /** Página de obrigado sem upsell próprio: oferece o Clube (página de vendas com o desconto do canal). */

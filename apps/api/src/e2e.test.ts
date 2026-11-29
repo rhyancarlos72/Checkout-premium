@@ -310,6 +310,28 @@ describe('venda completa', () => {
     }
   });
 
+  it('funil padrão: produto sem upsell próprio vai para a página de vendas escolhida; no "Não, obrigado", o downsell padrão', async () => {
+    const up = db.upsells[0];
+    up.active = false; // sem upsell próprio
+    db.checkouts.push({ id: '00000000-0000-4000-8000-0000000000c9', product_id: '00000000-0000-4000-8000-000000000003', slug: 'kitconv99', name: 'Kit', price_cents: 990, active: true, provider: 'woovi', pix_expires_minutes: 30, theme: {}, fields: { phone: true }, tracking: {}, created_at: new Date().toISOString() });
+    db.upsell_pages = [...(db.upsell_pages ?? []), { id: '00000000-0000-4000-8000-0000000000e9', slug: 'kit-990', checkout_id: '00000000-0000-4000-8000-0000000000c9', title: 'Kit', headline: 'Kit', cta_text: 'Quero', bullets: [], button_delay_seconds: 0, active: true, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }];
+    db.settings.push({ key: 'funnel_default', value: { enabled: true, upsell_page_slug: 'kit-990', downsell: { active: true, offer_product_id: '00000000-0000-4000-8000-000000000002', price_cents: 490, compare_at_cents: null, headline: 'Espera!', title: 'Bônus Capas', description: '', image_url: null, cta_text: 'Quero' } } });
+    try {
+      const r1 = await api('GET', `/api/public/orders/${token}`);
+      expect(r1.body.upsell).toMatchObject({ id: 'page-kit-990', page_slug: 'kit-990', price_cents: 990 });
+      await api('POST', `/api/public/orders/${token}/upsell/decline`); // voltou da página pelo "Não, obrigado"
+      const r2 = await api('GET', `/api/public/orders/${token}`);
+      expect(r2.body.upsell).toMatchObject({ id: 'down-padrao', title: 'Bônus Capas', price_cents: 490, page_slug: null });
+    } finally {
+      up.active = true;
+      db.checkouts = db.checkouts.filter((c) => c.id !== '00000000-0000-4000-8000-0000000000c9');
+      db.upsell_pages = db.upsell_pages.filter((p) => p.slug !== 'kit-990');
+      db.settings = db.settings.filter((x) => x.key !== 'funnel_default');
+      db.events = db.events.filter((e) => !(e.order_id === orderId && /^(upsell|downsell)_declined$/.test(e.type)));
+      (await import('./services/funnels.js')).resetDefaultFunnelCache(); // o cache do funil padrão não vaza para os próximos testes
+    }
+  });
+
   let upToken = '';
   it('upsell aceito gera Pix só do adicional; clicar de novo não duplica', async () => {
     const r = await api('POST', `/api/public/orders/${token}/upsell`);

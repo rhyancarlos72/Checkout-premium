@@ -1746,6 +1746,19 @@ adminRouter.get('/funnels', async (_req, res) => {
       })),
   });
 });
+// funil padrão (todos os produtos sem upsell/downsell próprio)
+adminRouter.get('/funnels/default', async (_req, res) => {
+  const { getDefaultFunnel } = await import('../services/funnels.js');
+  const { data: pages } = await supabase.from('upsell_pages').select('slug, title, active, checkout:checkouts(price_cents, product:products(name, price_cents))').order('created_at', { ascending: false });
+  res.json({
+    config: await getDefaultFunnel(),
+    pages: ((pages ?? []) as any[]).map((p) => ({ slug: p.slug, title: p.title, active: p.active, product: p.checkout?.product?.name ?? null, price_cents: p.checkout?.price_cents ?? p.checkout?.product?.price_cents ?? null })),
+  });
+});
+adminRouter.put('/funnels/default', async (req, res) => {
+  const { saveDefaultFunnel } = await import('../services/funnels.js');
+  res.json(await saveDefaultFunnel(req.body));
+});
 adminRouter.get('/funnels/:productId/stats', async (req, res) => {
   const { funnelStats } = await import('../services/funnels.js');
   res.json(await funnelStats(uuid.parse(req.params.productId), Math.min(365, Math.max(1, Number(req.query.days) || 30))));

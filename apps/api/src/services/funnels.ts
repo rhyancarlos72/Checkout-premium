@@ -39,14 +39,51 @@ export async function saveFunnel(productId: string, input: unknown) {
   return data;
 }
 
-/** Downsell ativo do produto principal (com o produto oferecido), ou null. */
+// ------------------------------------------------------------------ funil padrão (todos os produtos principais)
+/**
+ * Vale para todo produto principal que não tem upsell/downsell próprio: depois do Pix pago, a pessoa vai primeiro para
+ * a página de vendas do upsell (ex.: Clube por R$ 9,90); no "Não, obrigado", aparece o downsell; depois, o acesso.
+ */
+const DEFAULT_KEY = 'funnel_default';
+export const defaultFunnelSchema = z.object({
+  enabled: z.boolean().default(false),
+  /** página de vendas (Páginas upsell) que abre depois do pagamento */
+  upsell_page_slug: z.string().trim().max(60).nullable().default(null),
+  downsell: downsellSchema.nullable().default(null),
+});
+export type DefaultFunnel = z.infer<typeof defaultFunnelSchema>;
+let defCache: { at: number; v: DefaultFunnel } | null = null;
+export const resetDefaultFunnelCache = () => (defCache = null);
+export async function getDefaultFunnel(): Promise<DefaultFunnel> {
+  if (defCache && Date.now() - defCache.at < 30_000) return defCache.v;
+  const { data } = await supabase.from('settings').select('value').eq('key', DEFAULT_KEY).maybeSingle();
+  const r = defaultFunnelSchema.safeParse((data as any)?.value ?? {});
+  const v = r.success ? r.data : defaultFunnelSchema.parse({});
+  defCache = { at: Date.now(), v };
+  return v;
+}
+export async function saveDefaultFunnel(input: unknown) {
+  const v = defaultFunnelSchema.parse(input);
+  const { error } = await supabase.from('settings').upsert({ key: DEFAULT_KEY, value: v, updated_at: new Date().toISOString() });
+  if (error) throw new HttpError(500, error.message);
+  defCache = null;
+  return v;
+}
+
+/** Downsell ativo do produto principal (o do funil do produto; sem ele, o do funil padrão), ou null. */
 export async function downsellFor(mainProductId: string) {
   const f = await getFunnel(mainProductId).catch(() => null);
-  const d = downsellSchema.safeParse(f?.steps?.downsell);
-  if (!f?.active || !d.success || !d.data.active) return null;
+  let d = downsellSchema.safeParse(f?.steps?.downsell);
+  let funnelId = f?.id as string | undefined;
+  if (!f?.active || !d.success || !d.data.active) {
+    const def = await getDefaultFunnel().catch(() => null);
+    d = downsellSchema.safeParse(def?.enabled ? def.downsell : null);
+    funnelId = 'padrao';
+    if (!d.success || !d.data.active || d.data.offer_product_id === mainProductId) return null;
+  }
   const { data: p } = await supabase.from('products').select('id, name, description, image_url, active').eq('id', d.data.offer_product_id).maybeSingle();
   if (!(p as any)?.active) return null;
-  return { funnelId: f.id as string, ...d.data, product: p as any };
+  return { funnelId: funnelId!, ...d.data, product: p as any };
 }
 
 // ------------------------------------------------------------------ números do funil
