@@ -124,3 +124,26 @@ describe('nome comprado x nome da loja', () => {
     expect(productKey('Guia PND- Professores')).not.toBe(productKey('Guia Pensadores-Pedagogia'));
   });
 });
+
+describe('material dentro do Clube', () => {
+  it('só diz que está no Clube quando está', async () => {
+    const { buildReturningEmail } = await import('./email.js');
+    const base: any = {
+      to: 'a@b.com', name: 'Ana', boughtName: 'UNO da Matemática',
+      product: { name: 'Atividades de Matemática de 1 a 50', image: null, url: 'https://checkout.loja.com/c/x', priceCents: 690, bullets: [], similar: true, inClub: true },
+      club: { name: 'Clube de Atividades', image: null, url: 'https://checkout.loja.com/oferta/clube', firstCents: 644, monthlyCents: 990, percent: 35, items: ['a'], modules: 0 },
+    };
+    for (const style of ['pincel', 'pessoal', 'visual']) {
+      expect(buildReturningEmail({ ...base, style }, 'Loja').html).toMatch(/Atividades de Matemática de 1 a 50<\/b> e todos os outros|Atividades de Matemática de 1 a 50 também está lá|O Atividades de Matemática de 1 a 50 e todos/);
+      const off = buildReturningEmail({ ...base, style, product: { ...base.product, inClub: false } }, 'Loja').html;
+      expect(off).not.toMatch(/também está (dentro|lá)|e todos os outros materiais/);
+    }
+  });
+  it('acha produto parecido pelo assunto', async () => {
+    const { closestProduct, productKey } = await import('./clubOffer.js');
+    const list = [{ name: 'Atividades de Matemática de 1 a 50' }, { name: 'Guia inglês com Música' }, { name: 'Mapas Mentais- Pedagogia' }];
+    expect(closestProduct(productKey('UNO da Matemática'), list)?.name).toBe('Atividades de Matemática de 1 a 50');
+    expect(closestProduct(productKey('Guia Italiano Com Música (Premium)'), list)?.name).toBe('Guia inglês com Música');
+    expect(closestProduct(productKey('Ebook de Eletricista Residencial'), list)).toBeNull();
+  });
+});

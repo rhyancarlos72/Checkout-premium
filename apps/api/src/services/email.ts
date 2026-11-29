@@ -567,7 +567,7 @@ export type ReturningEmail = {
   to: string;
   name: string;
   boughtName: string;
-  product: { name: string; image: string | null; url: string; priceCents: number; bullets: string[]; label?: string; similar?: boolean } | null;
+  product: { name: string; image: string | null; url: string; priceCents: number; bullets: string[]; label?: string; similar?: boolean; inClub?: boolean } | null;
   club: { name: string; image: string | null; url: string; firstCents: number; monthlyCents: number; percent: number; items: string[]; modules: number };
 };
 export function buildReturningEmail(p: ReturningEmail, storeName: string) {
@@ -605,7 +605,7 @@ export function buildReturningEmail(p: ReturningEmail, storeName: string) {
           <td valign="top">
             ${c.percent ? `<span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#ea580c;color:#fff;font-size:12px;font-weight:800">${c.percent}% OFF NO 1º MÊS</span>` : ''}
             <p style="margin:8px 0 0;font-size:19px;font-weight:800;line-height:1.3;color:#111827">${escapeHtml(c.name)}</p>
-            <p style="margin:2px 0 0;font-size:13px;color:#9a3412">Tudo em um só lugar, com novidades toda semana</p>
+            <p style="margin:2px 0 0;font-size:13px;color:#9a3412">${p.product?.inClub ? `O ${escapeHtml(p.product.name)} e todos os outros materiais` : 'Tudo'} em um só lugar, com novidades toda semana</p>
           </td>
         </tr></table>
         <p style="margin:14px 0 6px;font-size:14px;font-weight:700;color:#111827">O que tem dentro:</p>
@@ -657,7 +657,7 @@ function buildPersonalReturningEmail(p: ReturningEmail, storeName: string) {
         ? para(`Separei um material que combina com ele: ${a(p.product.url, `${p.product.name} (${formatBRL(p.product.priceCents)})`)}`)
         : para(`Se quiser baixar a versão nova, está aqui: ${a(p.product.url, `${p.product.name} (${formatBRL(p.product.priceCents)})`)}`)
       : '',
-    para(`${p.product ? 'E uma novidade que acho que você vai gostar:' : 'Passei aqui para te contar uma novidade:'} criamos o <b>${escapeHtml(c.name)}</b>, onde juntamos os nossos materiais em um lugar só, com coisa nova toda semana. Lá dentro tem, por exemplo:`),
+    para(`${p.product ? 'E uma novidade que acho que você vai gostar:' : 'Passei aqui para te contar uma novidade:'} criamos o <b>${escapeHtml(c.name)}</b>, onde juntamos os nossos materiais em um lugar só${p.product?.inClub ? ` (o ${escapeHtml(p.product.name)} também está lá)` : ''}, com coisa nova toda semana. Lá dentro tem, por exemplo:`),
     `<ul style="margin:0 0 16px;padding-left:20px;font-size:16px;line-height:1.65;color:#1f2937">${c.items.map((t) => `<li style="margin:0 0 4px">${escapeHtml(t)}</li>`).join('')}</ul>`,
     para(
       c.percent
@@ -707,6 +707,7 @@ function buildBrushReturningEmail(p: ReturningEmail, storeName: string) {
 <tr><td style="padding:2px 24px 0">${brushTitle(p.product.similar ? 'a sua cara ✨' : 'versão nova ✨', 'amarelo', 26)}</td></tr>
 ${p.product.image ? `<tr><td align="center" style="padding:16px 24px 0"><a href="${escapeHtml(p.product.url)}"><img src="${escapeHtml(p.product.image)}" width="240" alt="${escapeHtml(p.product.name)}" style="display:block;width:100%;max-width:240px;height:auto;border-radius:12px;border:0"></a></td></tr>` : ''}
 <tr><td style="padding:14px 24px 0;font-size:16px;line-height:1.6;${serif}">${p.product.similar ? `<b>${escapeHtml(p.product.name)}</b>: pronto pra usar, no mesmo estilo do que você já tem.` : 'Material revisado, com novidades e pronto pra usar.'} Fica por <b>${formatBRL(p.product.priceCents)}</b>, acesso na hora.</td></tr>
+${p.product.inClub ? `<tr><td style="padding:10px 24px 0;font-size:15px;line-height:1.6;${serif}">💛 E tem mais: esse material também está dentro do nosso <b>${escapeHtml(c.name)}</b> (te conto lá embaixo).</td></tr>` : ''}
 <tr><td style="padding:16px 24px 4px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="#2e7d6f" style="background:#2e7d6f;border-radius:30px"><a href="${escapeHtml(p.product.url)}" style="display:inline-block;padding:13px 26px;color:#ffffff;${sans};font-size:16px;font-weight:bold;text-decoration:none">${p.product.similar ? 'Quero conhecer →' : 'Ver a versão nova →'}</a></td></tr></table></td></tr>`
     : `
 <tr><td style="padding:24px 24px 4px;font-size:17px;line-height:1.6;${serif}">${hi}<br>Um tempo atrás você levou o <b>${escapeHtml(p.boughtName)}</b> com a gente, e passei aqui para te contar umas novidades.</td></tr>`;
@@ -727,7 +728,7 @@ ${recs
   const clubBlock = `
 <tr><td style="padding:26px 18px 0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eaf4f1;border-radius:14px;border:2px dashed #2e7d6f"><tr><td style="padding:20px 20px 18px">
   ${brushTitle('E se você tivesse tudo?', 'verde')}
-  <div style="font-size:16px;line-height:1.6;padding-top:12px;${serif}">No <b>${escapeHtml(c.name)}</b> você acessa tudo num lugar só, com novidade toda semana:</div>
+  <div style="font-size:16px;line-height:1.6;padding-top:12px;${serif}">No <b>${escapeHtml(c.name)}</b> você acessa ${p.product?.inClub ? `o <b>${escapeHtml(p.product.name)}</b> e todos os outros materiais` : 'tudo'} num lugar só, com novidade toda semana:</div>
   <div style="${sans};font-size:15px;line-height:1.9;padding-top:6px;color:#2b2622">${c.items.map(escapeHtml).join('<br>')}</div>
   <div style="font-size:16px;line-height:1.6;padding-top:12px;${serif}">${
     c.percent

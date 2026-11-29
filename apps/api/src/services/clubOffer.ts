@@ -347,11 +347,35 @@ async function storeProductByName(name: string | null, map: { from: string; to: 
   else {
     const m = map.find((r) => k.includes(productKey(r.from)) && productKey(r.from));
     p = m ? (list.find((x) => x.store_slug === m.to) ?? null) : null;
+    // sem regra: o produto da loja com mais palavras em comum (ex.: "UNO da Matemática" → atividades de matemática)
+    if (!p) p = closestProduct(k, list);
     similar = Boolean(p);
   }
   if (!p) return null;
   const { data: ck } = await supabase.from('checkouts').select('price_cents').eq('product_id', p.id).eq('active', true).order('created_at', { ascending: true }).limit(1);
-  return { ...p, similar, price: ((ck?.[0] as any)?.price_cents ?? p.price_cents) as number };
+  // o material está dentro do Clube? (nicho escolhido no Clube automático) → o e-mail avisa
+  const { getClubAuto } = await import('./clubAuto.js');
+  const inClub = Boolean(p.category_id && (await getClubAuto()).category_ids.includes(p.category_id));
+  return { ...p, similar, inClub, price: ((ck?.[0] as any)?.price_cents ?? p.price_cents) as number };
+}
+
+/** Palavras que não dizem nada do assunto do produto. */
+const WEAK = new Set(['com', 'e', 'em', 'para', 'pra', 'no', 'na', 'os', 'as', 'um', 'uma', 'pdf', 'ebook', 'curso', 'material', 'materiais', 'atividades', 'modelos', 'caderno', 'extra']);
+/** Produto parecido pelo assunto: mais palavras em comum (pelo menos 1 forte); empate → versão simples, nome menor. */
+export function closestProduct<T extends { name: string }>(key: string, list: T[]): T | null {
+  const want = key.split(' ').filter((w) => w.length > 2 && !WEAK.has(w) && !/^\d+$/.test(w));
+  if (!want.length) return null;
+  let best: T | null = null;
+  let score = 0;
+  for (const x of list) {
+    const have = new Set(productKey(x.name).split(' '));
+    const n = want.filter((w) => have.has(w) || (w.length > 5 && [...have].some((h) => h.length > 5 && (h.startsWith(w.slice(0, 6)) || w.startsWith(h.slice(0, 6)))))).length;
+    if (n > score || (n === score && n > 0 && best && (Number(isVariant(x.name)) - Number(isVariant(best.name)) || x.name.length - best.name.length) < 0)) {
+      best = x;
+      score = n;
+    }
+  }
+  return score > 0 ? best : null;
 }
 /** O que tem dentro do Clube (seções com material), para a lista do e-mail. */
 async function clubContents(clubId: string) {
@@ -389,6 +413,7 @@ export async function returningEmailFor(c: Contact, to?: string) {
       ? {
           name: prod.name,
           similar: prod.similar, // produto parecido (o comprado não está mais na loja)
+          inClub: prod.inClub, // o material também está dentro do Clube
           image: prod.image_url ? String(prod.image_url).split('#')[0] : null,
           url: `${env.PUBLIC_URL}/loja/p/${prod.store_slug}?utm_source=email&utm_medium=retorno&utm_campaign=importados`,
           priceCents: prod.price,
