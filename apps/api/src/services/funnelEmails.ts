@@ -9,17 +9,26 @@ import { HttpError, logger, supabase } from '../lib/core.js';
  * (upsell ou downsell) ou se descadastra. Envio das 7h às 23h, 1 vez por etapa por pedido.
  */
 const KEY = 'funnel_emails';
-const stepSchema = (hours: number, subject: string, text: string) =>
-  z.object({ enabled: z.boolean().default(true), hours: z.number().int().min(1).max(24 * 30).default(hours), subject: z.string().trim().min(2).max(140).default(subject), text: z.string().trim().min(2).max(2000).default(text) }).prefault({});
+// estilo de cada etapa: o que mais converte em cada momento (pessoal cai mais na caixa principal; pincel mostra o produto)
+const stepSchema = (hours: number, subject: string, text: string, style: 'pessoal' | 'pincel') =>
+  z
+    .object({
+      enabled: z.boolean().default(true),
+      hours: z.number().int().min(1).max(24 * 30).default(hours),
+      subject: z.string().trim().min(2).max(140).default(subject),
+      text: z.string().trim().min(2).max(2000).default(text),
+      style: z.enum(['pessoal', 'pincel']).default(style),
+    })
+    .prefault({});
 export const funnelEmailsSchema = z.object({
   enabled: z.boolean().default(false),
   /** quem assina (ex.: "Rhyan, da Prime Pay"); vazio = o da Lista de e-mail */
   signature: z.string().trim().max(60).default(''),
   steps: z
     .object({
-      upsell: stepSchema(3, '{nome}, separei uma coisa pra você', 'Oi, {nome}! Tudo bem?\n\nVi que você levou o {produto}. Ótima escolha!\n\nQuem leva o {produto} também costuma aproveitar o {oferta}. Por ser cliente, separei um valor especial pra você:'),
-      downsell: stepSchema(24, '{nome}, consegui uma condição melhor pra você', 'Oi, {nome}!\n\nSei que nem sempre é o momento. Por isso consegui uma condição bem mais em conta, só pra quem já é cliente:'),
-      last: stepSchema(72, '{nome}, último dia dessa condição', 'Oi, {nome}!\n\nPassando só pra avisar: essa condição especial termina hoje. Depois volta ao preço normal.'),
+      upsell: stepSchema(3, '{nome}, separei uma coisa pra você', 'Oi, {nome}! Tudo bem?\n\nVi que você levou o {produto}. Ótima escolha!\n\nQuem leva o {produto} também costuma aproveitar o {oferta}. Por ser cliente, separei um valor especial pra você:', 'pessoal'),
+      downsell: stepSchema(24, '{nome}, consegui uma condição melhor pra você', 'Oi, {nome}!\n\nSei que nem sempre é o momento. Por isso consegui uma condição bem mais em conta, só pra quem já é cliente:', 'pincel'),
+      last: stepSchema(72, '{nome}, último dia dessa condição', 'Oi, {nome}!\n\nPassando só pra avisar: essa condição especial termina hoje. Depois volta ao preço normal.', 'pessoal'),
     })
     .prefault({}),
 });
@@ -128,7 +137,7 @@ export async function sendFunnelEmails(now = Date.now()) {
       }
       await mark({});
       await sendFunnelEmail(
-        { to: o.customer.email, name: o.customer.name ?? '', boughtName: main.name, step, subject: st.subject, text: st.text, offer, signature: signature || undefined },
+        { to: o.customer.email, name: o.customer.name ?? '', boughtName: main.name, step, subject: st.subject, text: st.text, style: st.style, offer, signature: signature || undefined },
         o.id,
         `fun-${step}-${o.id}`,
       ).catch((e) => logger.warn({ err: e?.message }, 'Funil por e-mail: envio falhou'));
@@ -165,7 +174,7 @@ export async function sendFunnelTest(to: string, step: StepKey) {
     if (!offer) continue;
     const { sendFunnelEmail } = await import('./email.js');
     const st = cfg.steps[step];
-    const ok = await sendFunnelEmail({ to, name: o.customer?.name ?? 'Cliente', boughtName: main.name, step, subject: st.subject, text: st.text, offer, signature: cfg.signature || undefined }, o.id, `fun-test-${Date.now()}`);
+    const ok = await sendFunnelEmail({ to, name: o.customer?.name ?? 'Cliente', boughtName: main.name, step, subject: st.subject, text: st.text, style: st.style, offer, signature: cfg.signature || undefined }, o.id, `fun-test-${Date.now()}`);
     return { ok, message: ok ? `Teste enviado para ${to} (exemplo: quem comprou ${main.name})` : 'Não foi possível enviar: confira o e-mail em Integrações' };
   }
   return { ok: false, message: step === 'upsell' ? 'Nenhum produto vendido recentemente tem upsell configurado' : 'Nenhum produto vendido recentemente tem downsell configurado' };

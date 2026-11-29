@@ -792,10 +792,13 @@ export type FunnelEmail = {
   text: string;
   offer: { name: string; image: string | null; priceCents: number; compareCents: number | null; url: string };
   signature?: string;
+  /** "pessoal": só texto, link na frase (tende a cair na caixa principal); "pincel": foto, preço e botão */
+  style?: 'pessoal' | 'pincel';
 };
 const fill = (t: string, p: FunnelEmail) => t.replace(/\{nome\}/gi, (p.name.trim().split(/\s+/)[0] ?? '').replace(/^./, (c) => c.toUpperCase())).replace(/\{produto\}/gi, p.boughtName).replace(/\{oferta\}/gi, p.offer.name);
 /** E-mail do funil no estilo Pincel: conversa, foto da oferta, preço e um botão para a página/Pix. */
 export function buildFunnelEmail(p: FunnelEmail, storeName: string) {
+  if (p.style === 'pessoal') return buildPersonalFunnelEmail(p, storeName);
   const unsub = unsubscribeUrl(p.to);
   const brush = `${env.PUBLIC_URL}/email/pincel-${p.step === 'upsell' ? 'amarelo' : p.step === 'downsell' ? 'rosa' : 'verde'}.png`;
   const label = p.step === 'upsell' ? 'separei pra você ✨' : p.step === 'downsell' ? 'condição especial 💛' : 'última chance ⏰';
@@ -823,6 +826,28 @@ ${p.offer.image ? `<tr><td align="center" style="padding:16px 24px 0"><a href="$
 </td></tr></table></body></html>`;
   return { subject: fill(p.subject, p), html };
 }
+/**
+ * E-mail do funil no estilo pessoal: parece escrito por uma pessoa (sem foto, sem botão colorido, preço na frase e
+ * link no texto). É o formato que o Gmail mais deixa na caixa principal.
+ */
+function buildPersonalFunnelEmail(p: FunnelEmail, storeName: string) {
+  const unsub = unsubscribeUrl(p.to);
+  const sign = escapeHtml(p.signature || `Equipe ${storeName}`);
+  const para = (t: string) => `<p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#1f2937">${t}</p>`;
+  const body = fill(p.text, p).split(/\n{2,}/).map((t) => para(escapeHtml(t).replace(/\n/g, '<br>'))).join('');
+  const price = p.offer.compareCents && p.offer.compareCents > p.offer.priceCents ? `de ${formatBRL(p.offer.compareCents)} por <b>${formatBRL(p.offer.priceCents)}</b>` : `por <b>${formatBRL(p.offer.priceCents)}</b>`;
+  const link = `<a href="${escapeHtml(p.offer.url)}" style="color:#15803d;font-weight:700">${p.step === 'last' ? 'garantir antes de acabar' : `quero o ${escapeHtml(p.offer.name)}`}</a>`;
+  const offerLine = para(`👉 <b>${escapeHtml(p.offer.name)}</b> ${price}. É só tocar aqui: ${link}`);
+  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(p.offer.name)}</title></head>
+<body style="margin:0;padding:0;background:#ffffff;font-family:Arial,Helvetica,sans-serif">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:20px 16px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px"><tr><td>
+${body}${offerLine}${para('Qualquer dúvida, é só responder este e-mail.')}${para(`Um abraço,<br>${sign}`)}
+<p style="margin:28px 0 0;font-size:12px;line-height:1.5;color:#9ca3af">Você recebeu este e-mail porque comprou com a gente. Se não quiser mais receber, <a href="${escapeHtml(unsub)}" style="color:#9ca3af">clique aqui</a>.</p>
+</td></tr></table></td></tr></table></body></html>`;
+  return { subject: fill(p.subject, p), html };
+}
+
 /** Envia o e-mail do funil (com rastreio de abertura/clique e descadastro de 1 clique). */
 export async function sendFunnelEmail(p: FunnelEmail, orderId: string, ref: string) {
   if (await isUnsubscribed(p.to)) return false;
