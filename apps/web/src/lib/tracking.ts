@@ -89,27 +89,7 @@ export function collectTracking(): Record<string, string> {
   };
 }
 
-/** UTMs da visita (da URL ou guardadas da 1ª visita), para o relatório de origens. */
-function currentUtm() {
-  const out: Record<string, string> = {};
-  let stored: Record<string, string> = {};
-  try {
-    const raw = JSON.parse(safeStorage()?.getItem('ck_utm') ?? '{}');
-    if (raw.exp > Date.now()) stored = raw.data ?? {};
-  } catch {
-    /* ignore */
-  }
-  const params = new URLSearchParams(window.location.search);
-  for (const k of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content']) {
-    const v = params.get(k) || stored[k];
-    if (v) out[k] = String(v).slice(0, 100);
-  }
-  return out;
-}
-const VIEW_EVENTS = new Set(['page_view', 'offer_view', 'store_view']);
-
 export function track(checkout_slug: string, type: string, data: Record<string, unknown> = {}) {
-  if (VIEW_EVENTS.has(type)) data = { ...currentUtm(), ...data }; // visita leva a origem (UTM)
   const body = JSON.stringify({ checkout_slug, type, session_id: sessionId(), data });
   // Estatística: vai como beacon (prioridade mínima do navegador), fora da cadeia crítica do carregamento.
   try {

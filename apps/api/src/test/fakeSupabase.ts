@@ -22,6 +22,7 @@ const UNIQUE: Record<string, string[]> = {
   access_requests: ['email'],
   wa_queue: ['attempt+order_id+contact_id+kind'], // um envio por pedido (ou contato importado) + tipo + lembrete
   wa_contacts: ['phone'],
+  email_contacts: ['email'],
   wa_optouts: ['phone'],
   wa_links: ['token'],
   upsell_pages: ['slug'],

@@ -63,13 +63,13 @@ export function normalizePhoneBR(raw: string) {
 }
 
 const ALIASES: Record<keyof ContactRow | 'total_spent', string[]> = {
-  phone: ['telefone', 'whatsapp', 'celular', 'phone', 'fone', 'tel', 'numero'],
-  name: ['nome', 'name', 'nome_completo', 'cliente'],
-  first_name: ['primeiro_nome', 'first_name', 'primeironome'],
-  email: ['email', 'e-mail', 'e_mail'],
-  last_product: ['ultimo_produto', 'produto', 'product', 'ultimo produto'],
+  phone: ['telefone', 'whatsapp', 'celular', 'phone', 'fone', 'tel', 'numero', 'billing_phone', 'billing phone', 'telefone (cobranca)', 'telefone de cobranca'],
+  name: ['nome', 'name', 'nome_completo', 'cliente', 'customer', 'customer name', 'nome do cliente', 'billing_name'],
+  first_name: ['primeiro_nome', 'first_name', 'primeironome', 'billing_first_name', 'billing first name', 'first name', 'nome (cobranca)'],
+  email: ['email', 'e-mail', 'e_mail', 'billing_email', 'billing email', 'customer email', 'email (cobranca)', 'e-mail de cobranca', 'customer_email'],
+  last_product: ['ultimo_produto', 'produto', 'product', 'ultimo produto', 'item name', 'product name', 'nome do produto', 'item', 'itens', 'order items', 'product_name'],
   products: ['produtos_comprados', 'produtos', 'products'],
-  last_purchase: ['ultima_data', 'data', 'data_compra', 'ultima_compra', 'date'],
+  last_purchase: ['ultima_data', 'data', 'data_compra', 'ultima_compra', 'date', 'order date', 'order_date', 'data do pedido', 'date created', 'paid date', 'data de pagamento'],
   orders_count: ['pedidos_aprovados', 'pedidos', 'compras', 'orders'],
   total_spent: ['total_gasto', 'total', 'valor_total'],
   total_spent_cents: [],
@@ -139,4 +139,74 @@ export function previewContacts(text: string): CsvPreview {
     });
   }
   return { rows, total: Math.max(0, grid.length - 1), invalid, duplicated, columns: { found, missing }, recency };
+}
+
+/** Linha da lista de e-mail (Páginas upsell → Lista de e-mail): só o e-mail é obrigatório. */
+export interface EmailRow {
+  email: string;
+  name: string | null;
+  first_name: string | null;
+  phone: string | null;
+  last_product: string | null;
+  products: string | null;
+  last_purchase: string | null;
+}
+export interface EmailPreview {
+  rows: EmailRow[];
+  total: number;
+  invalid: number;
+  duplicated: number;
+  columns: { found: string[]; missing: string[] };
+}
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+/**
+ * Prévia da lista de e-mail: um contato por e-mail. Se o mesmo e-mail aparece em várias linhas (vários pedidos
+ * no WooCommerce), fica a compra mais recente e os produtos são juntados.
+ */
+export function previewEmailContacts(text: string): EmailPreview {
+  const grid = parseCsv(text);
+  const header = (grid[0] ?? []).map(key);
+  const col = (k: keyof typeof ALIASES) => header.findIndex((h) => ALIASES[k].includes(h));
+  const idx = { email: col('email'), name: col('name'), first_name: col('first_name'), phone: col('phone'), last_product: col('last_product'), products: col('products'), last_purchase: col('last_purchase') };
+  const labels: Record<string, string> = { email: 'e-mail', name: 'nome', phone: 'telefone', last_product: 'produto', last_purchase: 'data da compra' };
+  const found = Object.entries(labels).filter(([k]) => (idx as any)[k] >= 0).map(([, l]) => l);
+  const missing = Object.entries(labels).filter(([k]) => (idx as any)[k] < 0).map(([, l]) => l);
+  const get = (r: string[], i: number) => (i >= 0 ? (r[i] ?? '').trim() : '');
+  const byEmail = new Map<string, EmailRow & { _p: Set<string> }>();
+  let invalid = 0;
+  let duplicated = 0;
+  for (const r of grid.slice(1)) {
+    if (!r.some((c) => c.trim())) continue; // linha vazia
+    const email = get(r, idx.email).toLowerCase();
+    if (!EMAIL_RE.test(email)) {
+      invalid++;
+      continue;
+    }
+    const name = get(r, idx.name) || null;
+    const product = get(r, idx.last_product).slice(0, 200) || null;
+    const date = isoDate(get(r, idx.last_purchase));
+    const cur = byEmail.get(email);
+    if (cur) {
+      duplicated++;
+      if (product) cur._p.add(product);
+      if (date && (!cur.last_purchase || date > cur.last_purchase)) {
+        cur.last_purchase = date;
+        if (product) cur.last_product = product; // o produto da compra mais recente
+      }
+      cur.name ||= name;
+      continue;
+    }
+    byEmail.set(email, {
+      email,
+      name: name?.slice(0, 160) ?? null,
+      first_name: (get(r, idx.first_name) || name?.split(/\s+/)[0] || '').slice(0, 60) || null,
+      phone: normalizePhoneBR(get(r, idx.phone)) || null,
+      last_product: product,
+      products: get(r, idx.products).slice(0, 2000) || null,
+      last_purchase: date,
+      _p: new Set(product ? [product] : []),
+    });
+  }
+  const rows: EmailRow[] = [...byEmail.values()].map(({ _p, ...r }) => ({ ...r, products: r.products ?? ([..._p].join(' | ').slice(0, 2000) || null) }));
+  return { rows, total: Math.max(0, grid.length - 1), invalid, duplicated, columns: { found, missing } };
 }

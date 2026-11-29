@@ -77,7 +77,9 @@ async function store(v: ClubOffer) {
 }
 export async function saveClubOffer(input: unknown) {
   const cur = await getClubOffer();
-  const parsed = clubOfferSchema.parse(input);
+  // o envio para a lista de e-mail é salvo na Páginas upsell → Lista de e-mail (saveImportedConfig): sem ele aqui, fica o que já está
+  const raw = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  const parsed = clubOfferSchema.parse({ ...raw, imported: raw.imported ?? cur.imported });
   // começo do envio e motivo da pausa ficam com o servidor (religar limpa a pausa)
   parsed.imported.startedAt = cur.imported.startedAt;
   parsed.imported.paused_reason = parsed.imported.enabled ? null : cur.imported.paused_reason;
@@ -87,6 +89,16 @@ export async function saveClubOffer(input: unknown) {
   const { clearCheckoutCache } = await import('./orders.js');
   clearCheckoutCache();
   return getClubOffer(); // com o id do order bump recém-criado
+}
+
+/** Páginas upsell → Lista de e-mail: salva só a configuração do envio para a lista de e-mail. */
+export async function saveImportedConfig(input: unknown) {
+  const cur = await getClubOffer();
+  const imported = clubOfferSchema.shape.imported.parse(input);
+  imported.startedAt = cur.imported.startedAt;
+  imported.paused_reason = imported.enabled ? null : cur.imported.paused_reason; // religar limpa a pausa
+  await store({ ...cur, imported });
+  return (await getClubOffer()).imported;
 }
 
 /** Produto do Clube + preço do mês (o do plano à venda, senão o do produto). */
@@ -153,7 +165,7 @@ const sig = (s: string) => crypto.createHmac('sha256', env.SUPABASE_SERVICE_ROLE
 /** Link assinado do canal (e-mail/membros) para um cliente: ninguém consegue inventar o desconto. Vale 7 dias. */
 export function channelToken(customerId: string, channel: Channel, days = 7, contact = false) {
   const exp = Math.floor(Date.now() / 1000) + days * 86_400;
-  // "i": contato importado (checkout antigo), o id é do wa_contacts; o desconto é o do e-mail
+  // "i": contato importado (checkout antigo), o id é da lista de e-mail (email_contacts); o desconto é o do e-mail
   const base = `${customerId}.${contact ? 'i' : channel[0]}.${exp}`;
   return `${base}.${sig(base)}`;
 }
@@ -380,7 +392,7 @@ export async function importedStats(now = Date.now()) {
   const [{ count: total }, { count: today }, { count: withEmail }] = await Promise.all([
     supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'imported_email'),
     supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'imported_email').gte('created_at', new Date(spDayStart(now)).toISOString()),
-    supabase.from('wa_contacts').select('id', { count: 'exact', head: true }).not('email', 'is', null),
+    supabase.from('email_contacts').select('id', { count: 'exact', head: true }),
   ]);
   const funnel = await importedFunnel();
   return { sent: total ?? 0, today: today ?? 0, quota: importedQuota(cfg, now), contacts: withEmail ?? 0, remaining: Math.max(0, (withEmail ?? 0) - (total ?? 0)), enabled: cfg.imported.enabled, paused_reason: cfg.imported.paused_reason, funnel };
@@ -429,9 +441,8 @@ export async function sendImportedEmails(now = Date.now()) {
   const todo: Contact[] = [];
   for (let page = 0; page < 40 && todo.length < room * 2; page++) {
     const { data: cand } = await supabase
-      .from('wa_contacts')
+      .from('email_contacts') // lista de e-mail (Páginas upsell), separada dos contatos do WhatsApp
       .select('id, name, first_name, email, last_product, last_purchase')
-      .not('email', 'is', null)
       .order('last_purchase', { ascending: false, nullsFirst: false })
       .order('id', { ascending: true })
       .range(page * 1000, page * 1000 + 999);
@@ -471,7 +482,7 @@ export async function sendImportedEmails(now = Date.now()) {
 
 /** Teste: monta o e-mail do contato mais recente e manda para o e-mail informado. */
 export async function sendImportedTest(to: string) {
-  const { data } = await supabase.from('wa_contacts').select('id, name, first_name, email, last_product, last_purchase').not('email', 'is', null).not('last_product', 'is', null).order('last_purchase', { ascending: false, nullsFirst: false }).limit(1);
+  const { data } = await supabase.from('email_contacts').select('id, name, first_name, email, last_product, last_purchase').not('last_product', 'is', null).order('last_purchase', { ascending: false, nullsFirst: false }).limit(1);
   const c = (data?.[0] as Contact) ?? { id: '00000000-0000-4000-8000-000000000000', name: 'Cliente Teste', first_name: 'Cliente', email: to, last_product: null, last_purchase: null };
   const mail = await returningEmailFor(c, to);
   if (!mail) return { ok: false, message: 'Clube não encontrado' };

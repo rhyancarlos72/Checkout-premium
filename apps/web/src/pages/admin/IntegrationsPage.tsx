@@ -11,7 +11,6 @@ import { WebhooksCard } from './WebhooksCard';
 import { WhatsAppCard } from './WhatsAppCard';
 import { InvoicesCard } from './InvoicesCard';
 import { GoogleDriveCard } from './GoogleDriveCard';
-import { UtmReportCard } from './UtmReportCard';
 import { useMe } from '@/lib/me';
 
 interface Integrations {
@@ -133,8 +132,6 @@ function PlatformIntegrations() {
         <WebhooksCard toast={toast} />
 
         <GoogleDriveCard toast={toast} />
-
-        <UtmReportCard />
 
         <Card title="E-mail (entrega e recuperação)" action={<Status ok={data.email.configured} />}>
           <div className="space-y-3 text-sm">

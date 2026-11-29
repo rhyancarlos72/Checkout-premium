@@ -45,6 +45,11 @@ publicRouter.get('/unsubscribe', unsubHandler);
 publicRouter.post('/unsubscribe', unsubHandler);
 
 // rastreio do e-mail: abertura (imagem de 1 pixel) e clique (grava e redireciona). Falha no banco não atrapalha o cliente.
+/** Caminho e UTMs do link clicado (para os resultados do e-mail por campanha). */
+const clickData = (url: string) => {
+  const u = new URL(url);
+  return { path: u.pathname.slice(0, 200), medium: (u.searchParams.get('utm_medium') ?? '').slice(0, 60), campaign: (u.searchParams.get('utm_campaign') ?? '').slice(0, 60) };
+};
 const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
 const trackLimiter = rl(60 * 1000, 120, ipOf);
 const openLimiter = rl(60 * 1000, 3000, ipOf); // o Gmail abre as imagens pelos servidores dele (muitas aberturas no mesmo IP)
@@ -57,7 +62,7 @@ publicRouter.get('/e/c/:token', trackLimiter, async (req, res) => {
   const url = String(req.query.u ?? '');
   const ref = readTrackToken('c', String(req.params.token), url);
   const safe = ref && /^https?:\/\//i.test(url) ? url : '/';
-  if (ref && safe !== '/') await supabase.from('events').insert({ type: 'email_click', session_id: ref.slice(0, 64), data: { path: new URL(safe).pathname.slice(0, 200) } }).then(() => {}, () => {});
+  if (ref && safe !== '/') await supabase.from('events').insert({ type: 'email_click', session_id: ref.slice(0, 64), data: clickData(safe) }).then(() => {}, () => {});
   res.redirect(302, safe);
 });
 
@@ -290,7 +295,7 @@ publicRouter.post('/orders/:token/refresh', pollLimiter, async (req, res) => {
 
 const eventSchema = z.object({
   checkout_slug: z.string().regex(/^[a-z0-9-]{3,60}$/),
-  type: z.enum(['page_view', 'initiate_checkout', 'add_bump', 'remove_bump', 'coupon_applied', 'pix_copied', 'payment_page_view', 'offer_view', 'offer_click', 'store_view']),
+  type: z.enum(['page_view', 'initiate_checkout', 'add_bump', 'remove_bump', 'coupon_applied', 'pix_copied', 'payment_page_view', 'offer_view', 'offer_click']),
   session_id: z.string().max(64).optional(),
   data: z.record(z.string(), z.unknown()).optional().default({}),
 });

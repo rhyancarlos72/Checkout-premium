@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Gift } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Button, Card, cn, Field, Input, Select, Switch, Textarea, useToast } from '@/components/ui';
+import { Button, Card, cn, Field, Input, Select, Switch, useToast } from '@/components/ui';
 import { adminApi, ApiError } from '@/lib/api';
 import { brl } from '@/lib/format';
 
@@ -43,8 +43,8 @@ export function ClubOfferCard() {
     if (q.data && !c) setC(q.data.config);
   }, [q.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const save = useMutation({
-    // linhas vazias da lista do Clube saem antes de salvar
-    mutationFn: (v: Cfg) => adminApi.put('/club-offer', { ...v, imported: { ...v.imported, clubItems: v.imported.clubItems.map((t) => t.trim()).filter((t) => t.length >= 2) } }),
+    // o envio para a lista de e-mail é salvo na Páginas upsell → Lista de e-mail: aqui vai só a oferta (sem "imported")
+    mutationFn: ({ imported: _i, ...v }: Cfg) => adminApi.put('/club-offer', v),
     onSuccess: () => (toast.ok('Oferta do Clube salva'), qc.invalidateQueries({ queryKey: ['club-offer'] })),
     onError: (e) => toast.err(e instanceof ApiError ? e.message : 'Não foi possível salvar'),
   });
@@ -52,7 +52,7 @@ export function ClubOfferCard() {
   if (!d || !c) return null;
   const monthly = d.product?.monthly_cents ?? 0;
   const price = (pct: number) => Math.max(100, Math.round((monthly * (100 - pct)) / 100));
-  const dirty = JSON.stringify(c) !== JSON.stringify(d.config && { ...d.config });
+  const dirty = JSON.stringify({ ...c, imported: null }) !== JSON.stringify({ ...d.config, imported: null });
   return (
     <Card className="mb-6">
       {toast.node}
@@ -108,114 +108,11 @@ export function ClubOfferCard() {
           </li>
         ))}
       </ul>
-      <ImportedBox c={c} setC={setC} stats={d.imported} />
+      <p className="mt-4 text-xs text-zinc-500">O e-mail para a sua lista (CSV) fica em <b>Lista de e-mail</b>, no topo desta página.</p>
 
       <div className="mt-4 flex justify-end">
         <Button loading={save.isPending} disabled={!dirty} onClick={() => save.mutate(c)}>Salvar oferta</Button>
       </div>
     </Card>
-  );
-}
-
-/** E-mail para os contatos importados (checkout antigo): produto que comprou + Clube, envio gradual. */
-/** Funil do e-mail: enviados → abriram → clicaram → Pix gerados → pagos (com a taxa de cada etapa). */
-function Funnel({ f, sent }: { f: NonNullable<Data['imported']['funnel']>; sent: number }) {
-  const pct = (a: number, b: number) => (b ? `${((a / b) * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%` : '—');
-  const steps: [string, number, string][] = [
-    ['Enviados', sent, ''],
-    ['Abriram*', f.opened, pct(f.opened, sent)],
-    ['Clicaram', f.clicked, pct(f.clicked, sent)],
-    ['Pix gerados', f.orders, pct(f.orders, f.clicked)],
-    ['Pagos', f.paid, pct(f.paid, f.clicked)],
-  ];
-  return (
-    <div className="mt-3">
-      <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-        {steps.map(([label, v, rate]) => (
-          <div key={label} className="rounded-lg bg-white px-2 py-2 text-center ring-1 ring-orange-200">
-            <p className="text-[11px] text-zinc-500">{label}</p>
-            <p className="text-base font-bold text-zinc-900">{v.toLocaleString('pt-BR')}</p>
-            {rate && <p className="text-[11px] text-orange-700">{rate}</p>}
-          </div>
-        ))}
-        <div className="rounded-lg bg-white px-2 py-2 text-center ring-1 ring-orange-200">
-          <p className="text-[11px] text-zinc-500">Faturamento</p>
-          <p className="text-base font-bold text-emerald-700">{brl(f.revenue_cents)}</p>
-          <p className="text-[11px] text-orange-700">conv. {pct(f.paid, sent)}</p>
-        </div>
-      </div>
-      <p className="mt-1 text-[11px] text-zinc-500">*Abertura é aproximada (iPhone e Gmail às vezes abrem sozinhos). Cliques e vendas são exatos. Pix gerados e pagos: % sobre quem clicou; conv. = pagos ÷ enviados.</p>
-    </div>
-  );
-}
-
-function ImportedBox({ c, setC, stats }: { c: Cfg; setC: (c: Cfg) => void; stats: Data['imported'] }) {
-  const toast = useToast();
-  const [to, setTo] = useState('');
-  const im = c.imported;
-  const set = (p: Partial<Cfg['imported']>) => setC({ ...c, imported: { ...im, ...p } });
-  const test = useMutation({
-    mutationFn: () => adminApi.post<{ ok: boolean; message: string }>('/club-offer/imported/test', { to: to.trim() }),
-    onSuccess: (r) => (r.ok ? toast.ok(r.message) : toast.err(r.message)),
-    onError: (e) => toast.err(e instanceof ApiError ? e.message : 'Erro'),
-  });
-  const pct = stats.contacts ? Math.min(100, Math.round((stats.sent / stats.contacts) * 100)) : 0;
-  return (
-    <div className="mt-5 rounded-xl border border-orange-200 bg-orange-50/50 p-4">
-      {toast.node}
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0">
-          <p className="font-semibold">E-mail para os contatos importados (checkout antigo)</p>
-          <p className="mt-1 text-xs text-zinc-600">Mostra o produto que a pessoa comprou (na página da loja) e o Clube com o desconto do e-mail ({c.discounts.email}%). Envio gradual para não cair no spam: das 8h às 20h, mais recentes primeiro, 1 vez por contato. Pausa sozinho se muitos e-mails falharem.</p>
-        </div>
-        <Switch checked={im.enabled} onChange={(v) => set({ enabled: v })} label={im.enabled ? 'Enviando' : 'Desligado'} />
-      </div>
-      {stats.paused_reason && <p className="mt-2 rounded-lg bg-amber-100 px-3 py-2 text-xs font-medium text-amber-800">{stats.paused_reason}</p>}
-      <div className="mt-3">
-        <div className="flex justify-between text-xs text-zinc-600"><span>{stats.sent.toLocaleString('pt-BR')} de {stats.contacts.toLocaleString('pt-BR')} enviados</span><span>hoje: {stats.today} de {stats.quota}</span></div>
-        <div className="mt-1 h-2 overflow-hidden rounded-full bg-white ring-1 ring-orange-200"><div className="h-full rounded-full bg-orange-500" style={{ width: `${pct}%` }} /></div>
-      </div>
-      {stats.funnel && <Funnel f={stats.funnel} sent={stats.sent} />}
-      <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Field label="1º dia"><Input type="number" min={10} value={im.startPerDay} onChange={(e) => set({ startPerDay: Math.max(10, Number(e.target.value) || 10) })} /></Field>
-        <Field label="Sobe por dia"><Input type="number" min={0} value={im.rampPerDay} onChange={(e) => set({ rampPerDay: Math.max(0, Number(e.target.value) || 0) })} /></Field>
-        <Field label="Máximo por dia"><Input type="number" min={10} value={im.maxPerDay} onChange={(e) => set({ maxPerDay: Math.max(10, Number(e.target.value) || 10) })} /></Field>
-        <Field label="Selo do produto"><Input value={im.productLabel} maxLength={40} onChange={(e) => set({ productLabel: e.target.value })} /></Field>
-      </div>
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <Field
-          label="Estilo do e-mail"
-          hint={
-            im.style === 'pincel'
-              ? 'Conversa com títulos em pincelada, foto menor e poucos botões: visual bonito sem cara de propaganda'
-              : im.style === 'pessoal'
-                ? 'Texto simples, como um e-mail de pessoa: o que mais cai na caixa principal'
-                : 'Cards grandes com imagens e botões: costuma ir para Promoções'
-          }
-        >
-          <Select value={im.style} onChange={(e) => set({ style: e.target.value as 'pincel' | 'pessoal' | 'visual' })}>
-            <option value="pincel">Pincel (recomendado)</option>
-            <option value="pessoal">Pessoal (só texto)</option>
-            <option value="visual">Visual (cards grandes)</option>
-          </Select>
-        </Field>
-        <Field label="Quem assina" hint="Ex.: Rhyan, da Prime Pay (aparece também como remetente)">
-          <Input value={im.signature} maxLength={60} onChange={(e) => set({ signature: e.target.value })} placeholder="Equipe da loja" />
-        </Field>
-      </div>
-      {im.style === 'pincel' && (
-        <div className="mt-3">
-          <Switch checked={im.recommend} onChange={(v) => set({ recommend: v })} label="Mostrar “Separei esses pra você” (3 produtos da loja: mesmo nicho primeiro, depois os mais vendidos)" />
-        </div>
-      )}
-      <Field label="O que tem dentro do Clube (uma linha por item, como exemplos, sem número exato de materiais)" className="mt-3">
-        <Textarea rows={6} value={im.clubItems.join('\n')} onChange={(e) => set({ clubItems: e.target.value.split('\n').map((t) => t.trimStart()).slice(0, 8) })} />
-      </Field>
-      <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-        <Input type="email" placeholder="seu e-mail para o teste" value={to} onChange={(e) => setTo(e.target.value)} />
-        <Button variant="secondary" className="shrink-0" loading={test.isPending} disabled={!/@/.test(to)} onClick={() => test.mutate()}>Enviar teste</Button>
-      </div>
-      <p className="mt-1 text-[11px] text-zinc-500">O teste usa o contato mais recente como exemplo e vai só para o e-mail informado. Ligar o envio exige clicar em “Salvar oferta”.</p>
-    </div>
   );
 }

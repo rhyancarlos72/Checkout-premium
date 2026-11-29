@@ -1089,9 +1089,9 @@ describe('marketplace multiusuário', () => {
     db.checkouts.push({ id: CKC, product_id: P3, org_id: OWNER_ORG, slug: '7777791', name: 'Clube', price_cents: null, active: true, provider: 'woovi', pix_expires_minutes: 30, theme: {}, fields: { phone: true }, tracking: {}, created_at: now0 });
     db.upsell_pages = (db.upsell_pages ?? []).filter((x) => x.slug !== 'clube-imp');
     db.upsell_pages.push({ id: '0e000000-0000-4000-8000-0000000000c2', slug: 'clube-imp', checkout_id: CKC, title: 'Clube', headline: 'Entre no Clube', cta_text: 'Quero', bullets: [], button_delay_seconds: 0, active: true, created_at: now0, updated_at: now0 });
-    const savedContacts = db.wa_contacts;
+    const savedContacts = db.email_contacts;
     const mk = (n: number, product: string, date: string) => ({ id: `0f000000-0000-4000-8000-00000000000${n}`, phone: `55119000000${n}`, name: `Contato ${n}`, first_name: `Contato${n}`, email: `imp${n}@x.com`, last_product: product, last_purchase: date, status: 'pending', list_name: 'Woo', created_at: now0 });
-    db.wa_contacts = [mk(1, p1.name, '2026-11-01'), mk(2, 'Produto Antigo Que Não Existe', '2026-10-01'), mk(3, p1.name, '2026-09-01'), mk(4, p1.name, '2026-08-01')];
+    db.email_contacts = [mk(1, p1.name, '2026-11-01'), mk(2, 'Produto Antigo Que Não Existe', '2026-10-01'), mk(3, p1.name, '2026-09-01'), mk(4, p1.name, '2026-08-01')];
     db.events.push({ type: 'email_unsubscribe', session_id: 'imp3@x.com', data: {}, created_at: now0 });
     const co = await import('./services/clubOffer.js');
     db.settings = db.settings.filter((x) => x.key !== 'club_offer');
@@ -1103,10 +1103,10 @@ describe('marketplace multiusuário', () => {
       expect(await co.sendImportedEmails(noon)).toBe(0);
       const putR = await as('owner', 'PUT', '/api/admin/club-offer', { enabled: false, product_id: P3, page_slug: 'clube-imp', imported: { enabled: true, startPerDay: 2, rampPerDay: 1, maxPerDay: 10 } });
       expect(putR.status, JSON.stringify(putR.body)).toBe(200);
-      const mail = await co.returningEmailFor(db.wa_contacts[0] as any);
+      const mail = await co.returningEmailFor(db.email_contacts[0] as any);
       expect(mail!.product).toMatchObject({ name: p1.name, url: expect.stringContaining('/loja/p/pack-etiquetas'), bullets: ['Etiquetas novas para 2026', 'Editáveis no Canva'] });
       expect(mail!.club).toMatchObject({ percent: 35, firstCents: 650, monthlyCents: 1000 });
-      expect((await co.returningEmailFor(db.wa_contacts[1] as any))!.product).toBeNull(); // produto que não existe mais: só o Clube
+      expect((await co.returningEmailFor(db.email_contacts[1] as any))!.product).toBeNull(); // produto que não existe mais: só o Clube
       // fora do horário: espera
       expect(await co.sendImportedEmails(Date.UTC(2026, 10, 28, 2, 0, 0))).toBe(0);
       // 1º dia: cota 2, mais recentes primeiro
@@ -1131,7 +1131,7 @@ describe('marketplace multiusuário', () => {
       Object.assign(p3, saved.p3);
       for (const k of ['store_visible', 'store_slug', 'short_description']) if (!(k in saved.p1)) delete p1[k];
       delete p3.club;
-      db.wa_contacts = savedContacts;
+      db.email_contacts = savedContacts;
       db.checkouts = db.checkouts.filter((c) => c.id !== CKC);
       db.upsell_pages = db.upsell_pages.filter((x) => x.slug !== 'clube-imp');
       db.settings = db.settings.filter((x) => x.key !== 'club_offer');

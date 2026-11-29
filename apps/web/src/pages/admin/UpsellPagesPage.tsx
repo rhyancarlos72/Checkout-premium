@@ -7,6 +7,7 @@ import { adminApi, ApiError } from '@/lib/api';
 import { brl, contrastText } from '@/lib/format';
 import { supabase } from '@/lib/supabase';
 import { PageHeader } from './AdminApp';
+import { EmailListSection } from './EmailListSection';
 import { ClubOfferCard } from './ClubOfferCard';
 
 /**
@@ -75,6 +76,8 @@ export default function UpsellPagesPage() {
   const { data, isLoading, error } = useQuery({ queryKey: ['upsell-pages'], queryFn: () => adminApi.get<Data>('/upsell-pages') });
   const [editing, setEditing] = useState<{ id: string | null; form: Form } | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  // "Páginas" ou "Lista de e-mail" (CSV, envio e resultados do e-mail)
+  const [section, setSection] = useState<'paginas' | 'email'>(() => (window.location.hash.startsWith('#email') ? 'email' : 'paginas'));
   const refresh = () => qc.invalidateQueries({ queryKey: ['upsell-pages'] });
   const remove = useMutation({
     mutationFn: (p: Page) => adminApi.del(`/upsell-pages/${p.id}`),
@@ -107,8 +110,24 @@ export default function UpsellPagesPage() {
       <PageHeader
         title="Páginas upsell"
         subtitle="Página de vendas curta: vídeo da oferta + botão, e o Pix na própria página. Depois de pagar, a pessoa já entra na área de membros."
-        action={<Button disabled={!data.ready} onClick={() => setEditing({ id: null, form: empty(club?.id ?? '') })}><Plus className="h-4 w-4" /> Nova página</Button>}
+        action={section === 'paginas' ? <Button disabled={!data.ready} onClick={() => setEditing({ id: null, form: empty(club?.id ?? '') })}><Plus className="h-4 w-4" /> Nova página</Button> : undefined}
       />
+      <div className="mb-5 inline-flex gap-1 rounded-2xl border border-zinc-200 bg-white p-1">
+        {([['paginas', 'Páginas'], ['email', 'Lista de e-mail']] as const).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => (setSection(id), window.history.replaceState(null, '', id === 'email' ? '#email-listas' : '#'))}
+            className={cn('rounded-xl px-4 py-2 text-sm font-semibold transition', section === id ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:bg-zinc-100')}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {section === 'email' ? (
+        <EmailListSection />
+      ) : (
+        <>
       {data.ready && <ClubOfferCard />}
       {data.ready && data.design_ready === false && (
         <Card className="mb-4 border-amber-300 bg-amber-50">
@@ -175,6 +194,8 @@ export default function UpsellPagesPage() {
             );
           })}
         </div>
+      )}
+        </>
       )}
       {editing && <Editor initial={editing.form} id={editing.id} checkouts={data.checkouts} onClose={() => setEditing(null)} onSaved={() => (setEditing(null), refresh(), toast.ok('Página salva'))} />}
     </>

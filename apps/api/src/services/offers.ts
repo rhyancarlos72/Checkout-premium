@@ -123,9 +123,10 @@ async function offerCustomer(q: { wa?: unknown; o?: unknown; co?: unknown }) {
   // contato importado pelo link do e-mail (assinado): usa os dados da lista importada
   const ctok = readChannelToken(q.co);
   if (!id && ctok?.contact) {
-    const { data: c } = await supabase.from('wa_contacts').select('name, email, phone').eq('id', ctok.customerId).maybeSingle();
-    const ct = c as { name: string | null; email: string | null; phone: string } | null;
-    return ct?.email && ct.name ? { name: ct.name, email: ct.email, phone: ct.phone.replace(/^55/, ''), document: null } : null;
+    const { data: c } = await supabase.from('email_contacts').select('name, email, phone').eq('id', ctok.customerId).maybeSingle();
+    const ct = c as { name: string | null; email: string | null; phone: string | null } | null;
+    // o telefone é opcional na lista de e-mail: sem ele, a pessoa só confirma o WhatsApp no pagamento
+    return ct?.email && ct.name ? { name: ct.name, email: ct.email, phone: (ct.phone ?? '').replace(/^55/, ''), document: null } : null;
   }
   if (!id) {
     // contato importado (checkout antigo) que veio pelo link do áudio: usa os dados da lista importada
