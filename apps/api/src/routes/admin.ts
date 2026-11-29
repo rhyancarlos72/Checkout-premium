@@ -1707,6 +1707,16 @@ adminRouter.put('/club-offer', async (req, res) => {
 });
 
 // ---------------------------------------------------------------- Google Drive (chave de API, só no servidor)
+// ---------------------------------------------------------------- área de membros: e-mails com acesso a tudo (só o dono)
+adminRouter.get('/club/full-access', async (_req, res) => {
+  const { fullAccessEmails } = await import('../services/members.js');
+  res.json({ emails: await fullAccessEmails() });
+});
+adminRouter.put('/club/full-access', async (req, res) => {
+  const { setFullAccessEmails } = await import('../services/members.js');
+  res.json({ emails: await setFullAccessEmails(req.body?.emails ?? []) });
+});
+
 // ---------------------------------------------------------------- Páginas upsell → Lista de e-mail: lista de e-mail (CSV) e resultados do e-mail por UTM
 adminRouter.get('/email-list', async (_req, res) => {
   const { emailContactsSummary } = await import('../services/emailContacts.js');

@@ -39,14 +39,45 @@ export const newCode = () => String(crypto.randomInt(0, 1_000_000)).padStart(6, 
  * Assinatura mensal: vale só enquanto estiver em dia (ou nos 3 dias de tolerância).
  */
 export async function ownedProductIds(customerId: string) {
-  const [{ data }, subs] = await Promise.all([
+  const [{ data }, subs, full] = await Promise.all([
     supabase.from('orders').select('id, items:order_items(*)').eq('customer_id', customerId).eq('status', 'paid'), // '*': inclui "recurring" quando existir
     subscriptionAccess(customerId),
+    hasFullAccess(customerId),
   ]);
   const ids = new Set<string>();
   for (const o of (data ?? []) as any[]) for (const i of o.items ?? []) if (i.product_id && !i.recurring) ids.add(i.product_id);
   for (const pid of subs.active) ids.add(pid);
+  if (full) {
+    // acesso a tudo (dono/equipe): todas as áreas de membros
+    const { data: all } = await supabase.from('products').select('id').eq('members_enabled', true);
+    for (const p of (all ?? []) as any[]) ids.add(p.id);
+  }
   return ids;
+}
+
+// ------------------------------------------------------------------ acesso a tudo (dono/equipe)
+/** E-mails que entram na área de membros com todos os produtos liberados, sem compra (configurado pelo dono). */
+const FULL_KEY = 'members_full_access';
+let fullCache: { at: number; emails: string[] } | null = null;
+export async function fullAccessEmails() {
+  if (fullCache && Date.now() - fullCache.at < 60_000) return fullCache.emails;
+  const { data } = await supabase.from('settings').select('value').eq('key', FULL_KEY).maybeSingle();
+  const emails = Array.isArray((data as any)?.value?.emails) ? ((data as any).value.emails as string[]).map((e) => String(e).toLowerCase()) : [];
+  fullCache = { at: Date.now(), emails };
+  return emails;
+}
+export async function setFullAccessEmails(input: unknown) {
+  const emails = [...new Set(z.array(z.string().trim().toLowerCase().email('E-mail inválido')).max(20).parse(input))];
+  const { error } = await supabase.from('settings').upsert({ key: FULL_KEY, value: { emails }, updated_at: new Date().toISOString() });
+  if (error) throw new HttpError(500, error.message);
+  fullCache = null;
+  return emails;
+}
+async function hasFullAccess(customerId: string) {
+  const emails = await fullAccessEmails();
+  if (!emails.length) return false;
+  const { data } = await supabase.from('customers').select('email').eq('id', customerId).maybeSingle();
+  return Boolean((data as any)?.email && emails.includes(String((data as any).email).toLowerCase()));
 }
 
 /** Link que entra direto na área de membros a partir do pedido (entrega, página do Pix, WhatsApp). */

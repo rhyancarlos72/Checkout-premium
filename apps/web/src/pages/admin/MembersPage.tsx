@@ -24,6 +24,7 @@ export default function MembersPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [tab, setTab] = useState<'cursos' | 'ofertas'>('cursos');
   const list = useQuery({ queryKey: ['members-admin', 'products'], queryFn: () => adminApi.get<ProductRow[]>('/members/products') });
+  const me = useMe().data;
   return (
     <>
       <PageHeader
@@ -53,13 +54,49 @@ export default function MembersPage() {
       ) : !list.data?.length ? (
         <Card><EmptyState icon={<GraduationCap className="h-6 w-6" />} title="Nenhum produto" text="Cadastre um produto em Produtos e depois monte o curso dele aqui." /></Card>
       ) : (
+        <>
+        {me?.superAdmin && <FullAccessCard />}
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {[...list.data].sort((a, b) => Number(b.members_enabled) - Number(a.members_enabled)).map((p) => (
             <ProductCard key={p.id} p={p} onOpen={() => setSelected(p.id)} />
           ))}
         </div>
+        </>
       )}
     </>
+  );
+}
+
+/** E-mails com acesso a tudo (você e a equipe): entram na área de membros com todos os cursos, sem comprar. */
+function FullAccessCard() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['members-admin', 'full-access'], queryFn: () => adminApi.get<{ emails: string[] }>('/club/full-access') });
+  const [email, setEmail] = useState('');
+  const save = useMutation({
+    mutationFn: (emails: string[]) => adminApi.put<{ emails: string[] }>('/club/full-access', { emails }),
+    onSuccess: () => (toast.ok('Acesso atualizado'), setEmail(''), qc.invalidateQueries({ queryKey: ['members-admin', 'full-access'] })),
+    onError: (e) => toast.err(errMsg(e)),
+  });
+  const emails = q.data?.emails ?? [];
+  return (
+    <Card className="mb-6">
+      {toast.node}
+      <p className="font-semibold">Acesso a tudo (você e a equipe)</p>
+      <p className="mt-1 text-sm text-zinc-500">Estes e-mails entram na área do aluno com todos os cursos liberados, sem precisar comprar. Para entrar: “Abrir área do aluno” → “Esqueci minha senha” → código no e-mail.</p>
+      <ul className="mt-3 space-y-1">
+        {emails.map((e) => (
+          <li key={e} className="flex items-center justify-between rounded-lg bg-zinc-50 px-3 py-2 text-sm">
+            <span className="truncate">{e}</span>
+            <button type="button" className="text-xs font-semibold text-red-600 hover:underline" onClick={() => save.mutate(emails.filter((x) => x !== e))}>Tirar</button>
+          </li>
+        ))}
+      </ul>
+      <form className="mt-3 flex flex-col gap-2 sm:flex-row" onSubmit={(ev) => (ev.preventDefault(), /@/.test(email) && save.mutate([...emails, email.trim().toLowerCase()]))}>
+        <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="email@exemplo.com" />
+        <Button type="submit" className="shrink-0" loading={save.isPending} disabled={!/@/.test(email)}>Liberar acesso</Button>
+      </form>
+    </Card>
   );
 }
 

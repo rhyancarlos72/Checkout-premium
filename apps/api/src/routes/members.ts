@@ -5,7 +5,7 @@ import { clientIp, HttpError, supabase } from '../lib/core.js';
 import { sendMemberCode } from '../services/email.js';
 import { getSettings } from '../services/settings.js';
 import { cancelByMember, memberSubscriptions } from '../services/club.js';
-import { createMemberSession, hashCode, loginWithPassword, memberHome, memberModule, newCode, ownedProductIds, readMemberSession, setLessonDone, setMemberPassword } from '../services/members.js';
+import { createMemberSession, fullAccessEmails, hashCode, loginWithPassword, memberHome, memberModule, newCode, ownedProductIds, readMemberSession, setLessonDone, setMemberPassword } from '../services/members.js';
 
 /** Área de membros do aluno: login por código no e-mail ou pelo link do pedido. */
 export const membersRouter = Router();
@@ -46,7 +46,11 @@ membersRouter.post('/password', async (req, res) => {
 /** Pede o código de acesso. Responde igual exista ou não o aluno (não revela quem é cliente). */
 membersRouter.post('/login/code', codeLimiter, async (req, res) => {
   const email = emailSchema.parse(req.body?.email);
-  const { data: c } = await supabase.from('customers').select('id, name').eq('email', email).maybeSingle();
+  let { data: c } = await supabase.from('customers').select('id, name').eq('email', email).maybeSingle();
+  // e-mail com acesso a tudo (dono/equipe) que nunca comprou: cria o cadastro para poder entrar
+  if (!c && (await fullAccessEmails()).includes(email.toLowerCase())) {
+    ({ data: c } = await supabase.from('customers').insert({ email: email.toLowerCase(), name: email.split('@')[0] }).select('id, name').single());
+  }
   if (c && (await ownedProductIds((c as any).id)).size) {
     const code = newCode();
     await supabase.from('member_login_codes').insert({ email, code_hash: hashCode(email, code), expires_at: new Date(Date.now() + 15 * 60_000).toISOString() });
