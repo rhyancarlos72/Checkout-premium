@@ -16,7 +16,8 @@ type Downsell = { active: boolean; offer_product_id: string; price_cents: number
 type Product = { id: string; name: string; image_url: string | null; upsell: { active: boolean; name: string | null; price_cents: number } | null; downsell: Downsell | null };
 type List = { ready: boolean; sql_hint: string | null; products: Product[] };
 type Step = { key: string; label: string; count: number; rate?: number | null; revenue_cents?: number };
-type DefaultCfg = { enabled: boolean; upsell_page_slug: string | null; downsell: Downsell | null };
+type Template = { product_id: string; price_cents: number; headline: string; subheadline: string; bullets: string[]; cta_text: string; video_url: string | null };
+type DefaultCfg = { enabled: boolean; mode: 'modelo' | 'pagina'; upsell_template: Template | null; upsell_page_slug: string | null; downsell: Downsell | null };
 type DefaultData = { config: DefaultCfg; pages: { slug: string; title: string; active: boolean; product: string | null; price_cents: number | null }[] };
 type Stats = { days: number; checkouts: { id: string; slug: string; name: string; exit_offer: boolean }[]; steps: Step[]; total_cents: number };
 
@@ -243,15 +244,26 @@ function DefaultFunnelCard({ products }: { products: Product[] }) {
         </div>
         <Switch checked={c.enabled} onChange={(v) => set({ enabled: v })} label={c.enabled ? 'Ligado' : 'Desligado'} />
       </div>
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
-        <Field label="1º: página de vendas do upsell" hint="Em Páginas upsell. O preço é o do checkout da página (ex.: R$ 9,90).">
-          <Select value={c.upsell_page_slug ?? ''} onChange={(e) => set({ upsell_page_slug: e.target.value || null })}>
-            <option value="">Nenhuma</option>
-            {(q.data?.pages ?? []).map((p) => (
-              <option key={p.slug} value={p.slug}>/oferta/{p.slug} · {p.product ?? p.title}{p.price_cents ? ` · ${brl(p.price_cents)}` : ''}{p.active ? '' : ' (pausada)'}</option>
+      <div className="mt-4 space-y-3">
+        <Field label="1º: upsell (depois do Pix pago)">
+          <div className="inline-flex rounded-xl border border-zinc-200 bg-white p-1">
+            {([['modelo', 'Escolher o produto (modelo pronto)'], ['pagina', 'Usar uma página que já existe']] as const).map(([m, l]) => (
+              <button key={m} type="button" onClick={() => set({ mode: m })} className={cn('rounded-lg px-3 py-1.5 text-sm font-medium', c.mode === m ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:bg-zinc-100')}>{l}</button>
             ))}
-          </Select>
+          </div>
         </Field>
+        {c.mode === 'modelo' ? (
+          <TemplateForm c={c} products={products} onSave={(t) => save.mutateAsync({ ...c, mode: 'modelo', upsell_template: t })} saving={save.isPending} />
+        ) : (
+          <Field label="Página de vendas do upsell" hint="Em Páginas upsell. O preço é o do checkout da página.">
+            <Select value={c.upsell_page_slug ?? ''} onChange={(e) => set({ upsell_page_slug: e.target.value || null })}>
+              <option value="">Nenhuma</option>
+              {(q.data?.pages ?? []).filter((p) => p.slug !== 'upsell-padrao').map((p) => (
+                <option key={p.slug} value={p.slug}>/oferta/{p.slug} · {p.product ?? p.title}{p.price_cents ? ` · ${brl(p.price_cents)}` : ''}{p.active ? '' : ' (pausada)'}</option>
+              ))}
+            </Select>
+          </Field>
+        )}
         <Field label="2º: downsell (se recusar)">
           <div className="flex items-center gap-2">
             <p className="min-w-0 flex-1 truncate rounded-xl border border-zinc-200 px-3 py-2.5 text-sm">{d?.active ? `${d.title || products.find((x) => x.id === d.offer_product_id)?.name || 'Oferta'} · ${brl(d.price_cents)}` : 'Nenhum'}</p>
@@ -261,5 +273,48 @@ function DefaultFunnelCard({ products }: { products: Product[] }) {
       </div>
       {edit && <DownsellModal title="Downsell do funil padrão" initial={d} products={products} onClose={() => setEdit(false)} onSave={(downsell) => adminApi.put('/funnels/default', { ...c, downsell })} />}
     </Card>
+  );
+}
+
+/** Modelo de upsell: produto + preço + textos; o sistema monta a página /oferta/upsell-padrao (com a foto do produto). */
+function TemplateForm({ c, products, onSave, saving }: { c: DefaultCfg; products: Product[]; onSave: (t: Template) => Promise<unknown>; saving: boolean }) {
+  const t = c.upsell_template;
+  const [f, setF] = useState({
+    product_id: t?.product_id ?? '',
+    price: centsToInput(t?.price_cents ?? 990),
+    headline: t?.headline ?? 'Espera! Antes de acessar, uma oferta só para você',
+    subheadline: t?.subheadline ?? '',
+    bullets: [...(t?.bullets ?? []), '', '', ''].slice(0, 3),
+    cta_text: t?.cta_text ?? 'Sim, quero aproveitar',
+    video_url: t?.video_url ?? '',
+  });
+  const set = (x: Partial<typeof f>) => setF((v) => ({ ...v, ...x }));
+  const ok = f.product_id && parseMoney(f.price) >= 100;
+  return (
+    <div className="space-y-3 rounded-xl border border-zinc-200 p-3">
+      <div className="grid gap-3 sm:grid-cols-[1fr_140px]">
+        <Field label="Produto do upsell">
+          <Select value={f.product_id} onChange={(e) => set({ product_id: e.target.value })}>
+            <option value="">Escolha o produto</option>
+            {products.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="Preço (R$)"><Input inputMode="decimal" value={f.price} onChange={(e) => set({ price: e.target.value })} placeholder="9,90" /></Field>
+      </div>
+      <Field label="Título da página"><Input value={f.headline} maxLength={200} onChange={(e) => set({ headline: e.target.value })} /></Field>
+      <Field label="Subtítulo (opcional)"><Input value={f.subheadline} maxLength={400} onChange={(e) => set({ subheadline: e.target.value })} /></Field>
+      <Field label="Benefícios (até 3)">
+        <div className="space-y-2">{f.bullets.map((b, i) => <Input key={i} value={b} maxLength={120} placeholder={['Acesso na hora', 'Material pronto para imprimir', 'Pagamento único no Pix'][i]} onChange={(e) => set({ bullets: f.bullets.map((x, j) => (j === i ? e.target.value : x)) })} />)}</div>
+      </Field>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Texto do botão"><Input value={f.cta_text} maxLength={60} onChange={(e) => set({ cta_text: e.target.value })} /></Field>
+        <Field label="Vídeo (opcional, endereço https)"><Input value={f.video_url} onChange={(e) => set({ video_url: e.target.value })} placeholder="sem vídeo: mostra a foto do produto" /></Field>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {t ? <a href="/oferta/upsell-padrao" target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-blue-600 hover:underline">Ver a página</a> : <span />}
+        <Button disabled={!ok} loading={saving} onClick={() => void onSave({ product_id: f.product_id, price_cents: parseMoney(f.price), headline: f.headline, subheadline: f.subheadline, bullets: f.bullets.map((b) => b.trim()).filter(Boolean), cta_text: f.cta_text, video_url: f.video_url.trim() || null })}>Salvar modelo</Button>
+      </div>
+      <p className="text-xs text-zinc-500">Para mudar o visual (vídeo, cores, modelo Destaque), edite a página “upsell-padrao” em Páginas upsell.</p>
+    </div>
   );
 }

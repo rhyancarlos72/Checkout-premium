@@ -45,8 +45,22 @@ export async function saveFunnel(productId: string, input: unknown) {
  * a página de vendas do upsell (ex.: Clube por R$ 9,90); no "Não, obrigado", aparece o downsell; depois, o acesso.
  */
 const DEFAULT_KEY = 'funnel_default';
+/** Modelo de upsell: escolhe o produto e o preço; o sistema monta a página de vendas (/oferta/upsell-padrao). */
+export const upsellTemplateSchema = z.object({
+  product_id: z.string().uuid(),
+  price_cents: z.number().int().min(100).max(10_000_000),
+  headline: z.string().trim().min(2).max(200).default('Espera! Antes de acessar, uma oferta só para você'),
+  subheadline: z.string().trim().max(400).default(''),
+  bullets: z.array(z.string().trim().min(1).max(120)).max(4).default([]),
+  cta_text: z.string().trim().min(2).max(60).default('Sim, quero aproveitar'),
+  video_url: z.string().trim().url().max(600).nullable().or(z.literal('').transform(() => null)).default(null),
+});
+export const TEMPLATE_SLUG = 'upsell-padrao';
 export const defaultFunnelSchema = z.object({
   enabled: z.boolean().default(false),
+  /** "modelo": página montada a partir do produto escolhido; "pagina": uma página que já existe em Páginas upsell */
+  mode: z.enum(['modelo', 'pagina']).default('modelo'),
+  upsell_template: upsellTemplateSchema.nullable().default(null),
   /** página de vendas (Páginas upsell) que abre depois do pagamento */
   upsell_page_slug: z.string().trim().max(60).nullable().default(null),
   downsell: downsellSchema.nullable().default(null),
@@ -62,8 +76,55 @@ export async function getDefaultFunnel(): Promise<DefaultFunnel> {
   defCache = { at: Date.now(), v };
   return v;
 }
+/** Cria/atualiza o checkout e a página do modelo de upsell (produto + preço escolhidos). */
+async function ensureTemplatePage(t: z.infer<typeof upsellTemplateSchema>) {
+  const { data: prod } = await supabase.from('products').select('id, name, image_url, org_id').eq('id', t.product_id).maybeSingle();
+  if (!prod) throw new HttpError(400, 'Produto do upsell não encontrado');
+  // gateway e Pixel: os do checkout mais recente da loja (o Pixel registra a compra do upsell)
+  const { data: ref } = await supabase.from('checkouts').select('provider, tracking').eq('active', true).neq('slug', TEMPLATE_SLUG).order('created_at', { ascending: false }).limit(1);
+  const r0: any = ref?.[0] ?? {};
+  const ck = {
+    slug: TEMPLATE_SLUG,
+    name: `Upsell padrão: ${(prod as any).name}`.slice(0, 120),
+    product_id: t.product_id,
+    price_cents: t.price_cents,
+    provider: r0.provider ?? 'efi',
+    active: true,
+    ...((prod as any).org_id ? { org_id: (prod as any).org_id } : {}),
+    tracking: { metaPixelId: r0.tracking?.metaPixelId ?? '' },
+  };
+  const { data: cur } = await supabase.from('checkouts').select('id').eq('slug', TEMPLATE_SLUG).maybeSingle();
+  const saved = cur
+    ? await supabase.from('checkouts').update(ck).eq('id', (cur as any).id).select('id').single()
+    : await supabase.from('checkouts').insert({ ...ck, theme: {}, fields: { phone: true, document: false }, pix_expires_minutes: 120 }).select('id').single();
+  if (saved.error || !saved.data) throw new HttpError(500, saved.error?.message ?? 'Checkout do upsell não salvo');
+  const page = {
+    slug: TEMPLATE_SLUG,
+    checkout_id: (saved.data as any).id,
+    title: `Upsell padrão: ${(prod as any).name}`.slice(0, 120),
+    headline: t.headline,
+    subheadline: t.subheadline || null,
+    video_url: t.video_url,
+    poster_url: (prod as any).image_url ? String((prod as any).image_url).split('#')[0] : null,
+    cta_text: t.cta_text,
+    bullets: t.bullets,
+    active: true,
+    updated_at: new Date().toISOString(),
+  };
+  const { data: pg } = await supabase.from('upsell_pages').select('id').eq('slug', TEMPLATE_SLUG).maybeSingle();
+  const r = pg ? await supabase.from('upsell_pages').update(page).eq('id', (pg as any).id) : await supabase.from('upsell_pages').insert(page);
+  if (r.error) throw new HttpError(500, /upsell_pages|does not exist|schema cache/i.test(r.error.message) ? 'Rode no Supabase o SQL das páginas upsell' : r.error.message);
+  const { clearCheckoutCache } = await import('./orders.js');
+  clearCheckoutCache();
+}
+
 export async function saveDefaultFunnel(input: unknown) {
   const v = defaultFunnelSchema.parse(input);
+  // modelo: monta a página com o produto/preço escolhidos e usa ela como 1º passo
+  if (v.mode === 'modelo' && v.upsell_template) {
+    await ensureTemplatePage(v.upsell_template);
+    v.upsell_page_slug = TEMPLATE_SLUG;
+  }
   const { error } = await supabase.from('settings').upsert({ key: DEFAULT_KEY, value: v, updated_at: new Date().toISOString() });
   if (error) throw new HttpError(500, error.message);
   defCache = null;
