@@ -1104,7 +1104,7 @@ describe('marketplace multiusuário', () => {
       const putR = await as('owner', 'PUT', '/api/admin/club-offer', { enabled: false, product_id: P3, page_slug: 'clube-imp', imported: { enabled: true, startPerDay: 2, rampPerDay: 1, maxPerDay: 10 } });
       expect(putR.status, JSON.stringify(putR.body)).toBe(200);
       const mail = await co.returningEmailFor(db.email_contacts[0] as any);
-      expect(mail!.product).toMatchObject({ name: p1.name, url: expect.stringContaining('/loja/p/pack-etiquetas'), bullets: ['Etiquetas novas para 2026', 'Editáveis no Canva'] });
+      expect(mail!.product).toMatchObject({ name: p1.name, url: expect.stringMatching(/\/c\/[a-z0-9-]+\?utm_source=email/), bullets: ['Etiquetas novas para 2026', 'Editáveis no Canva'] });
       expect(mail!.club).toMatchObject({ percent: 35, firstCents: 650, monthlyCents: 1000 });
       expect((await co.returningEmailFor(db.email_contacts[1] as any))!.product).toBeNull(); // produto que não existe mais: só o Clube
       // fora do horário: espera

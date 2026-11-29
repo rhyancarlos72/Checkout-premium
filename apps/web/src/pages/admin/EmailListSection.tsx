@@ -334,7 +334,7 @@ function SendingBox({ im, setIm, discount, stats }: { im: Imported; setIm: (v: I
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <p className="font-semibold">E-mail para a sua lista</p>
-          <p className="mt-1 text-xs text-zinc-600">Mostra o produto que a pessoa comprou (na página da loja) e o Clube com o desconto do e-mail ({discount}%). Envio gradual para não cair no spam: das 7h às 23h, mais recentes primeiro, 1 vez por contato. Pausa sozinho se muitos e-mails falharem.</p>
+          <p className="mt-1 text-xs text-zinc-600">Mostra o produto que a pessoa comprou (o botão leva direto ao checkout) e o Clube com o desconto do e-mail ({discount}%). Envio gradual para não cair no spam: das 7h às 23h, mais recentes primeiro, 1 vez por contato. Pausa sozinho se muitos e-mails falharem.</p>
         </div>
         <Switch checked={im.enabled} onChange={(v) => set({ enabled: v })} label={im.enabled ? 'Enviando' : 'Desligado'} />
       </div>

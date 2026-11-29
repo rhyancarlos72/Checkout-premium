@@ -370,8 +370,8 @@ async function storeProductByName(name: string | null, map: { from: string; to: 
   // o material está dentro do Clube? (nicho escolhido no Clube automático) → o e-mail avisa
   const { getClubAuto } = await import('./clubAuto.js');
   const inClub = Boolean(p.category_id && (await getClubAuto()).category_ids.includes(p.category_id));
-  // fora da loja: o link vai direto para o checkout do produto
-  const page = p.store_visible && p.store_slug ? `/loja/p/${p.store_slug}` : `/c/${(ck[0] as any).slug}`;
+  // o e-mail leva direto para o checkout do produto (página com os dados e o Pix), nunca para a loja
+  const page = `/c/${(ck[0] as any).slug}`;
   return { ...p, similar, inClub, recs, page, price: ((ck[0] as any)?.price_cents ?? p.price_cents) as number };
 }
 
