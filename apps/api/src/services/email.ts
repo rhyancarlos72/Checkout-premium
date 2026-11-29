@@ -567,7 +567,7 @@ export type ReturningEmail = {
   to: string;
   name: string;
   boughtName: string;
-  product: { name: string; image: string | null; url: string; priceCents: number; bullets: string[]; label?: string } | null;
+  product: { name: string; image: string | null; url: string; priceCents: number; bullets: string[]; label?: string; similar?: boolean } | null;
   club: { name: string; image: string | null; url: string; firstCents: number; monthlyCents: number; percent: number; items: string[]; modules: number };
 };
 export function buildReturningEmail(p: ReturningEmail, storeName: string) {
@@ -586,7 +586,7 @@ export function buildReturningEmail(p: ReturningEmail, storeName: string) {
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:2px solid #16a34a;border-radius:16px;overflow:hidden">
       ${p.product.image ? `<tr><td style="background:#f8fafc"><img src="${escapeHtml(p.product.image)}" width="492" alt="${escapeHtml(p.product.name)}" style="display:block;width:100%;max-width:492px;height:auto;margin:0 auto;border:0"></td></tr>` : ''}
       <tr><td style="padding:18px 20px 6px">
-        <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#dcfce7;color:#166534;font-size:12px;font-weight:700">${escapeHtml(p.product.label || '✨ VERSÃO ATUALIZADA')}</span>
+        <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#dcfce7;color:#166534;font-size:12px;font-weight:700">${escapeHtml(p.product.similar ? '✨ COMBINA COM O SEU' : p.product.label || '✨ VERSÃO ATUALIZADA')}</span>
         <p style="margin:10px 0 4px;font-size:20px;font-weight:800;line-height:1.3;color:#111827">${escapeHtml(p.product.name)}</p>
         <table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0">${p.product.bullets.map((b) => check(escapeHtml(b))).join('')}</table>
         <p style="margin:6px 0 0;font-size:26px;font-weight:800;color:#111827">${formatBRL(p.product.priceCents)} <span style="font-size:13px;font-weight:500;color:#6b7280">pagamento único no Pix</span></p>
@@ -618,22 +618,22 @@ export function buildReturningEmail(p: ReturningEmail, storeName: string) {
   </td></tr>`;
   const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${escapeHtml(p.boughtName)}</title></head>
 <body style="margin:0;padding:0;background:#f4f5f7;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1f2937">
-<div style="display:none;max-height:0;overflow:hidden;opacity:0">${escapeHtml(p.product ? `Seu ${p.boughtName} ganhou uma versão nova. E o ${c.name} está com ${c.percent}% off.` : `O ${c.name} está com ${c.percent}% off no 1º mês.`)}${'&nbsp;&zwnj;'.repeat(40)}</div>
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">${escapeHtml(p.product && !p.product.similar ? `Seu ${p.boughtName} ganhou uma versão nova. E o ${c.name} está com ${c.percent}% off.` : `O ${c.name} está com ${c.percent}% off no 1º mês.`)}${'&nbsp;&zwnj;'.repeat(40)}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7"><tr><td align="center" style="padding:24px 10px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:540px;background:#ffffff;border-radius:18px;overflow:hidden;border:1px solid #e5e7eb">
   <tr><td style="background:#16a34a;background-image:linear-gradient(135deg,#16a34a,#0d9488);padding:26px 24px">
     <p style="margin:0 0 6px;font-size:13px;font-weight:600;color:#dcfce7">${escapeHtml(storeName)}</p>
-    <h1 style="margin:0;font-size:25px;line-height:1.25;font-weight:800;color:#ffffff">${p.product ? `${hi}seu ${escapeHtml(p.boughtName)} ganhou uma versão nova 🎉` : `${hi}lembra da gente? Temos uma novidade 🎉`}</h1>
+    <h1 style="margin:0;font-size:25px;line-height:1.25;font-weight:800;color:#ffffff">${p.product && !p.product.similar ? `${hi}seu ${escapeHtml(p.boughtName)} ganhou uma versão nova 🎉` : `${hi}lembra da gente? Temos uma novidade 🎉`}</h1>
   </td></tr>
   <tr><td style="padding:20px 24px 18px">
-    <p style="margin:0;font-size:15px;line-height:1.6;color:#374151">Um tempo atrás você levou o <b>${escapeHtml(p.boughtName)}</b> com a gente. ${p.product ? 'Atualizamos o material e liberamos para você baixar a versão nova:' : `Agora juntamos tudo em um só lugar, com novidades toda semana:`}</p>
+    <p style="margin:0;font-size:15px;line-height:1.6;color:#374151">Um tempo atrás você levou o <b>${escapeHtml(p.boughtName)}</b> com a gente. ${p.product ? (p.product.similar ? 'Separamos um material que combina com o que você já tem:' : 'Atualizamos o material e liberamos para você baixar a versão nova:') : `Agora juntamos tudo em um só lugar, com novidades toda semana:`}</p>
   </td></tr>
   ${productBlock}
   ${clubBlock}
   <tr><td style="padding:22px 24px 26px"><p style="margin:0;text-align:center;font-size:13px;line-height:1.6;color:#6b7280">🔒 Pagamento seguro pelo Pix · o acesso chega na hora no seu e-mail</p></td></tr>
   <tr><td style="padding:16px 24px;background:#f9fafb;color:#6b7280;font-size:12px;line-height:1.5">Você recebeu este e-mail porque já comprou um material nosso. <a href="${escapeHtml(unsub)}" style="color:#6b7280">Não quero mais receber ofertas</a>.</td></tr>
 </table></td></tr></table></body></html>`;
-  const subject = p.product ? `${firstRaw ? `${firstRaw}, ` : ''}seu ${p.boughtName} ganhou uma versão nova` : `${firstRaw ? `${firstRaw}, ` : ''}lembra da gente? ${c.percent}% off no ${c.name}`;
+  const subject = p.product && !p.product.similar ? `${firstRaw ? `${firstRaw}, ` : ''}seu ${p.boughtName} ganhou uma versão nova` : `${firstRaw ? `${firstRaw}, ` : ''}lembra da gente? ${c.percent}% off no ${c.name}`;
   return { subject, html };
 }
 
@@ -651,8 +651,12 @@ function buildPersonalReturningEmail(p: ReturningEmail, storeName: string) {
   const until = new Date(Date.now() + 7 * 86_400_000).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', timeZone: 'America/Sao_Paulo' });
   const body = [
     para(`${firstRaw ? `Oi, ${escapeHtml(firstRaw)}! Tudo bem?` : 'Oi! Tudo bem?'}`),
-    para(`Um tempo atrás você levou o <b>${escapeHtml(p.boughtName)}</b> com a gente${p.product ? ', e passei aqui para te avisar: ele foi atualizado.' : '.'}`),
-    p.product ? para(`Se quiser baixar a versão nova, está aqui: ${a(p.product.url, `${p.product.name} (${formatBRL(p.product.priceCents)})`)}`) : '',
+    para(`Um tempo atrás você levou o <b>${escapeHtml(p.boughtName)}</b> com a gente${p.product && !p.product.similar ? ', e passei aqui para te avisar: ele foi atualizado.' : '.'}`),
+    p.product
+      ? p.product.similar
+        ? para(`Separei um material que combina com ele: ${a(p.product.url, `${p.product.name} (${formatBRL(p.product.priceCents)})`)}`)
+        : para(`Se quiser baixar a versão nova, está aqui: ${a(p.product.url, `${p.product.name} (${formatBRL(p.product.priceCents)})`)}`)
+      : '',
     para(`${p.product ? 'E uma novidade que acho que você vai gostar:' : 'Passei aqui para te contar uma novidade:'} criamos o <b>${escapeHtml(c.name)}</b>, onde juntamos os nossos materiais em um lugar só, com coisa nova toda semana. Lá dentro tem, por exemplo:`),
     `<ul style="margin:0 0 16px;padding-left:20px;font-size:16px;line-height:1.65;color:#1f2937">${c.items.map((t) => `<li style="margin:0 0 4px">${escapeHtml(t)}</li>`).join('')}</ul>`,
     para(
@@ -672,7 +676,7 @@ ${body}
 <p style="margin:28px 0 0;font-size:12px;line-height:1.5;color:#9ca3af">Você recebeu este e-mail porque já comprou um material nosso. Se não quiser mais receber, <a href="${escapeHtml(unsub)}" style="color:#9ca3af">clique aqui</a>.</p>
 </td></tr></table></td></tr></table></body></html>`;
   // assunto curto e pessoal, sem "%", "OFF", preço ou emoji (sinais clássicos de Promoções)
-  const subject = p.product ? `${firstRaw ? `${firstRaw}, ` : ''}seu ${p.boughtName} foi atualizado` : `${firstRaw ? `${firstRaw}, ` : ''}uma novidade pra você`;
+  const subject = p.product && !p.product.similar ? `${firstRaw ? `${firstRaw}, ` : ''}seu ${p.boughtName} foi atualizado` : `${firstRaw ? `${firstRaw}, ` : ''}separei uma novidade pra você`;
   return { subject, html };
 }
 
@@ -699,11 +703,11 @@ function buildBrushReturningEmail(p: ReturningEmail, storeName: string) {
 
   const productBlock = p.product
     ? `
-<tr><td style="padding:24px 24px 4px;font-size:17px;line-height:1.6;${serif}">${hi}<br>Lembra do <b>${escapeHtml(p.boughtName)}</b> que você levou com a gente? Ele ganhou uma</td></tr>
-<tr><td style="padding:2px 24px 0">${brushTitle('versão nova ✨', 'amarelo', 26)}</td></tr>
+<tr><td style="padding:24px 24px 4px;font-size:17px;line-height:1.6;${serif}">${hi}<br>Lembra do <b>${escapeHtml(p.boughtName)}</b> que você levou com a gente? ${p.product.similar ? 'Separei um material que combina com ele, e que é' : 'Ele ganhou uma'}</td></tr>
+<tr><td style="padding:2px 24px 0">${brushTitle(p.product.similar ? 'a sua cara ✨' : 'versão nova ✨', 'amarelo', 26)}</td></tr>
 ${p.product.image ? `<tr><td align="center" style="padding:16px 24px 0"><a href="${escapeHtml(p.product.url)}"><img src="${escapeHtml(p.product.image)}" width="240" alt="${escapeHtml(p.product.name)}" style="display:block;width:100%;max-width:240px;height:auto;border-radius:12px;border:0"></a></td></tr>` : ''}
-<tr><td style="padding:14px 24px 0;font-size:16px;line-height:1.6;${serif}">Material revisado, com novidades e pronto pra usar. Fica por <b>${formatBRL(p.product.priceCents)}</b>, acesso na hora.</td></tr>
-<tr><td style="padding:16px 24px 4px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="#2e7d6f" style="background:#2e7d6f;border-radius:30px"><a href="${escapeHtml(p.product.url)}" style="display:inline-block;padding:13px 26px;color:#ffffff;${sans};font-size:16px;font-weight:bold;text-decoration:none">Ver a versão nova →</a></td></tr></table></td></tr>`
+<tr><td style="padding:14px 24px 0;font-size:16px;line-height:1.6;${serif}">${p.product.similar ? `<b>${escapeHtml(p.product.name)}</b>: pronto pra usar, no mesmo estilo do que você já tem.` : 'Material revisado, com novidades e pronto pra usar.'} Fica por <b>${formatBRL(p.product.priceCents)}</b>, acesso na hora.</td></tr>
+<tr><td style="padding:16px 24px 4px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="#2e7d6f" style="background:#2e7d6f;border-radius:30px"><a href="${escapeHtml(p.product.url)}" style="display:inline-block;padding:13px 26px;color:#ffffff;${sans};font-size:16px;font-weight:bold;text-decoration:none">${p.product.similar ? 'Quero conhecer →' : 'Ver a versão nova →'}</a></td></tr></table></td></tr>`
     : `
 <tr><td style="padding:24px 24px 4px;font-size:17px;line-height:1.6;${serif}">${hi}<br>Um tempo atrás você levou o <b>${escapeHtml(p.boughtName)}</b> com a gente, e passei aqui para te contar umas novidades.</td></tr>`;
 
@@ -735,7 +739,7 @@ ${recs
 
   const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${escapeHtml(p.boughtName)}</title></head>
 <body style="margin:0;padding:0;background:#f3ece1;${serif};color:#2b2622">
-<div style="display:none;max-height:0;overflow:hidden;opacity:0">${escapeHtml(p.product ? `Seu ${p.boughtName} ganhou uma versão nova, e separei uns materiais pra você.` : `Separei umas novidades pra você.`)}${'&nbsp;&zwnj;'.repeat(40)}</div>
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">${escapeHtml(p.product && !p.product.similar ? `Seu ${p.boughtName} ganhou uma versão nova, e separei uns materiais pra você.` : `Separei uns materiais pra você.`)}${'&nbsp;&zwnj;'.repeat(40)}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3ece1"><tr><td align="center" style="padding:18px 10px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fffaf2;border-radius:14px;color:#2b2622">
 ${productBlock}
@@ -746,7 +750,7 @@ ${clubBlock}
 <p style="margin:0;padding:14px;${sans};font-size:11px;line-height:1.5;color:#9a8f85">Você recebeu porque já comprou com a gente. <a href="${escapeHtml(unsub)}" style="color:#9a8f85">Não quero mais receber</a></p>
 </td></tr></table></body></html>`;
   // mesmo assunto da versão pessoal: curto, sem "%", "OFF", preço ou emoji
-  const subject = p.product ? `${firstRaw ? `${firstRaw}, ` : ''}seu ${p.boughtName} foi atualizado` : `${firstRaw ? `${firstRaw}, ` : ''}uma novidade pra você`;
+  const subject = p.product && !p.product.similar ? `${firstRaw ? `${firstRaw}, ` : ''}seu ${p.boughtName} foi atualizado` : `${firstRaw ? `${firstRaw}, ` : ''}separei uma novidade pra você`;
   return { subject, html };
 }
 

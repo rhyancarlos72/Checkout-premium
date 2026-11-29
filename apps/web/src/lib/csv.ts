@@ -177,7 +177,7 @@ export function previewEmailContacts(text: string): EmailPreview {
   const labels: Record<string, string> = { email: 'e-mail', first_name: 'nome', phone: 'telefone', last_product: 'produto', last_purchase: 'data da compra', status: 'status do pedido' };
   if (idx.first_name < 0 && idx.name >= 0) idx.first_name = -2; // só o nome completo: também vale como "nome"
   const found = Object.entries(labels).filter(([k]) => (idx as any)[k] !== -1).map(([, l]) => l);
-  const missing = Object.entries(labels).filter(([k]) => (idx as any)[k] === -1).map(([, l]) => l);
+  const missing = Object.entries(labels).filter(([k]) => k !== 'status' && (idx as any)[k] === -1).map(([, l]) => l);
   const get = (r: string[], i: number) => (i >= 0 ? (r[i] ?? '').trim() : '');
   const byEmail = new Map<string, EmailRow & { _p: Set<string> }>();
   let invalid = 0;

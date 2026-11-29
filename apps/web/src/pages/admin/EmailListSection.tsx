@@ -10,7 +10,7 @@ import { brl } from '@/lib/format';
  * Páginas upsell → Lista de e-mail: tudo do e-mail para a sua lista (checkout antigo, WooCommerce…) num lugar só.
  * Listas = subir o CSV (só o e-mail é obrigatório). Envio = o e-mail (estilo, ritmo, teste). Resultados = funil e UTMs do e-mail.
  */
-type Imported = { enabled: boolean; startPerDay: number; rampPerDay: number; maxPerDay: number; productLabel: string; style: 'pincel' | 'pessoal' | 'visual'; recommend: boolean; signature: string; clubItems: string[]; startedAt: string | null; paused_reason: string | null };
+type Imported = { enabled: boolean; startPerDay: number; rampPerDay: number; maxPerDay: number; productLabel: string; style: 'pincel' | 'pessoal' | 'visual'; recommend: boolean; signature: string; productMap: { from: string; to: string }[]; clubItems: string[]; startedAt: string | null; paused_reason: string | null };
 type FunnelData = { opened: number; clicked: number; orders: number; paid: number; revenue_cents: number };
 type Stats = { sent: number; today: number; quota: number; contacts: number; remaining: number; enabled: boolean; paused_reason: string | null; funnel?: FunnelData };
 type ClubData = { config: { discounts: { email: number }; imported: Imported }; imported: Stats };
@@ -203,7 +203,7 @@ function SendingTab() {
   }, [q.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const save = useMutation({
     // linhas vazias da lista do Clube saem antes de salvar
-    mutationFn: (v: Imported) => adminApi.put<Imported>('/email-list/sending', { ...v, clubItems: v.clubItems.map((t) => t.trim()).filter((t) => t.length >= 2) }),
+    mutationFn: (v: Imported) => adminApi.put<Imported>('/email-list/sending', { ...v, productMap: v.productMap.filter((r) => r.from.trim().length >= 2 && r.to), clubItems: v.clubItems.map((t) => t.trim()).filter((t) => t.length >= 2) }),
     onSuccess: (r) => (toast.ok(r.enabled ? 'Envio salvo e ligado' : 'Envio salvo'), setIm(r), qc.invalidateQueries({ queryKey: ['club-offer'] })),
     onError: (e) => toast.err(e instanceof ApiError ? e.message : 'Não foi possível salvar'),
   });
@@ -373,6 +373,7 @@ function SendingBox({ im, setIm, discount, stats }: { im: Imported; setIm: (v: I
           <Switch checked={im.recommend} onChange={(v) => set({ recommend: v })} label="Mostrar “Separei esses pra você” (3 produtos da loja: mesmo nicho primeiro, depois os mais vendidos)" />
         </div>
       )}
+      <SimilarMap value={im.productMap} onChange={(productMap) => set({ productMap })} />
       <Field label="O que tem dentro do Clube (uma linha por item, como exemplos, sem número exato de materiais)" className="mt-3">
         <Textarea rows={6} value={im.clubItems.join('\n')} onChange={(e) => set({ clubItems: e.target.value.split('\n').map((t) => t.trimStart()).slice(0, 8) })} />
       </Field>
@@ -381,6 +382,36 @@ function SendingBox({ im, setIm, discount, stats }: { im: Imported; setIm: (v: I
         <Button variant="secondary" className="shrink-0" loading={test.isPending} disabled={!/@/.test(to)} onClick={() => test.mutate()}>Enviar teste</Button>
       </div>
       <p className="mt-1 text-[11px] text-zinc-500">O teste usa o contato mais recente como exemplo e vai só para o e-mail informado. Ligar o envio exige clicar em “Salvar envio”.</p>
+    </div>
+  );
+}
+
+/**
+ * "Produto parecido": quem comprou um produto que não está mais na loja (ex.: Guia PND) vê outro no lugar
+ * (ex.: Guia Pensadores-Pedagogia). O e-mail troca o "ganhou uma versão nova" por "separei um material que combina".
+ */
+function SimilarMap({ value, onChange }: { value: { from: string; to: string }[]; onChange: (v: { from: string; to: string }[]) => void }) {
+  const q = useQuery({ queryKey: ['store', 'products'], queryFn: () => adminApi.get<{ products: { name: string; store_slug: string | null; store_visible: boolean; active: boolean; club: boolean }[] }>('/store/products') });
+  const opts = (q.data?.products ?? []).filter((p) => p.store_slug && p.store_visible && p.active && !p.club).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  const upd = (i: number, p: Partial<{ from: string; to: string }>) => onChange(value.map((r, j) => (j === i ? { ...r, ...p } : r)));
+  return (
+    <div className="mt-3 rounded-xl border border-orange-200 bg-white p-3">
+      <p className="text-sm font-semibold">Produto parecido</p>
+      <p className="mt-0.5 text-xs text-zinc-500">Para quem comprou um produto que não está na loja. Os nomes parecidos (com ou sem “Premium”, acento ou hífen) já são reconhecidos sozinhos.</p>
+      <div className="mt-2 space-y-2">
+        {value.map((r, i) => (
+          <div key={i} className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <Input value={r.from} maxLength={120} placeholder="Nome comprado contém… (ex.: Guia PND)" onChange={(e) => upd(i, { from: e.target.value })} />
+            <span className="hidden text-zinc-400 sm:inline">→</span>
+            <Select value={r.to} onChange={(e) => upd(i, { to: e.target.value })}>
+              <option value="">Escolha o produto da loja</option>
+              {opts.map((p) => <option key={p.store_slug!} value={p.store_slug!}>{p.name}</option>)}
+            </Select>
+            <button type="button" className="shrink-0 text-xs font-semibold text-red-600 hover:underline" onClick={() => onChange(value.filter((_, j) => j !== i))}>Tirar</button>
+          </div>
+        ))}
+      </div>
+      {value.length < 30 && <button type="button" className="mt-2 text-xs font-semibold text-blue-600 hover:underline" onClick={() => onChange([...value, { from: '', to: '' }])}>+ Adicionar</button>}
     </div>
   );
 }

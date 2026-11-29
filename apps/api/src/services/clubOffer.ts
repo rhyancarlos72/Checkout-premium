@@ -40,6 +40,14 @@ export const clubOfferSchema = z.object({
       /** quem assina (ex.: "Rhyan, da Prime Pay"); vazio = "Equipe {loja}" */
       signature: z.string().trim().max(60).default(''),
       /** o que tem dentro do Clube, como exemplos (sem números exatos de materiais) */
+      /**
+       * Produto que não está na loja → produto parecido para mostrar no e-mail (ex.: quem levou o "Guia PND"
+       * recebe o "Guia Pensadores-Pedagogia"). "from" = parte do nome comprado; "to" = endereço do produto na loja.
+       */
+      productMap: z
+        .array(z.object({ from: z.string().trim().min(2).max(120), to: z.string().trim().min(2).max(80) }))
+        .max(30)
+        .default([{ from: 'Guia PND', to: 'guia-pensadores-pedagogia' }]),
       clubItems: z
         .array(z.string().trim().min(2).max(120))
         .max(8)
@@ -309,15 +317,41 @@ export async function sendClubOfferEmails(now = Date.now()) {
 type Contact = { id: string; name: string | null; first_name: string | null; email: string | null; last_product: string | null; last_purchase: string | null };
 const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 
-/** Produto da loja com o mesmo nome do que a pessoa comprou (com página na loja e entrega), ou null. */
-async function storeProductByName(name: string | null) {
+/**
+ * Chave para comparar o nome comprado com o da loja, ignorando acentos, pontuação, palavras genéricas
+ * ("guia", "pack", "de"…) e a versão ("premium", "pro", "básico"…). Ex.: "Pack Sublimação de Canecas Premium"
+ * e "Pack Sublimação Canecas (PRO)" viram "sublimacao canecas".
+ */
+const VARIANT = new Set(['premium', 'pro', 'plano', 'basico', 'completo', 'combo', 'plus', 'vip', 'super', 'desconto']);
+const GENERIC = new Set(['guia', 'metodo', 'pack', 'pacote', 'kit', 'de', 'da', 'do', 'das', 'dos', 'o', 'a']);
+const nameWords = (s: string) => norm(s).replace(/pegagogia/g, 'pedagogia').match(/[a-z0-9]+/g) ?? [];
+export const productKey = (s: string) => nameWords(s).filter((w) => !VARIANT.has(w) && !GENERIC.has(w)).join(' ');
+const isVariant = (s: string) => nameWords(s).some((w) => VARIANT.has(w) && w !== 'basico');
+
+/**
+ * Produto da loja para quem comprou `name` (com página na loja e entrega), ou null:
+ * 1º o mesmo produto (nome parecido; quem levou a versão Premium vê a Premium, se existir);
+ * 2º o produto "parecido" configurado (productMap), marcado como similar (o e-mail muda o texto).
+ */
+async function storeProductByName(name: string | null, map: { from: string; to: string }[] = []) {
   if (!name) return null;
   const { data } = await supabase.from('products').select('*').eq('active', true).eq('store_visible', true);
   const { hasDelivery } = await import('./store.js');
-  const p = ((data ?? []) as any[]).find((x) => x.store_slug && norm(x.name) === norm(name) && hasDelivery(x));
+  const list = ((data ?? []) as any[]).filter((x) => x.store_slug && !x.club && hasDelivery(x));
+  const k = productKey(name);
+  const want = isVariant(name);
+  let p: any = null;
+  let similar = false;
+  const same = list.filter((x) => k && productKey(x.name) === k).sort((a, b) => Number(isVariant(a.name) !== want) - Number(isVariant(b.name) !== want));
+  if (same.length) p = same[0];
+  else {
+    const m = map.find((r) => k.includes(productKey(r.from)) && productKey(r.from));
+    p = m ? (list.find((x) => x.store_slug === m.to) ?? null) : null;
+    similar = Boolean(p);
+  }
   if (!p) return null;
   const { data: ck } = await supabase.from('checkouts').select('price_cents').eq('product_id', p.id).eq('active', true).order('created_at', { ascending: true }).limit(1);
-  return { ...p, price: ((ck?.[0] as any)?.price_cents ?? p.price_cents) as number };
+  return { ...p, similar, price: ((ck?.[0] as any)?.price_cents ?? p.price_cents) as number };
 }
 /** O que tem dentro do Clube (seções com material), para a lista do e-mail. */
 async function clubContents(clubId: string) {
@@ -335,7 +369,7 @@ export async function returningEmailFor(c: Contact, to?: string) {
   const cfg = await getClubOffer();
   const club = await clubProduct(cfg);
   if (!club || !(to ?? c.email)) return null;
-  const prod = await storeProductByName(c.last_product);
+  const prod = await storeProductByName(c.last_product, cfg.imported.productMap);
   const contents = await clubContents(club.id);
   const bullets = prod?.short_description
     ? String(prod.short_description).split(/(?<=[.!])\s+|\s*[•;]\s*/).map((t: string) => t.replace(/[.!]$/, '').trim()).filter((t: string) => t.length > 3).slice(0, 3)
@@ -354,6 +388,7 @@ export async function returningEmailFor(c: Contact, to?: string) {
     product: prod
       ? {
           name: prod.name,
+          similar: prod.similar, // produto parecido (o comprado não está mais na loja)
           image: prod.image_url ? String(prod.image_url).split('#')[0] : null,
           url: `${env.PUBLIC_URL}/loja/p/${prod.store_slug}?utm_source=email&utm_medium=retorno&utm_campaign=importados`,
           priceCents: prod.price,

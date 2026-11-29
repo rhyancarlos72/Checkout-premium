@@ -96,3 +96,31 @@ describe('rastreio do e-mail (abertura e clique)', () => {
     expect(readTrackToken('o', 'lixo.gif')).toBeNull();
   });
 });
+
+describe('produto parecido (o comprado não está na loja)', () => {
+  it('não diz "versão nova" e muda o assunto', async () => {
+    const { buildReturningEmail } = await import('./email.js');
+    const base = {
+      to: 'a@b.com', name: 'Ana', boughtName: 'Guia PND - Professores', signature: 'Rhyan, da Prime Pay',
+      product: { name: 'Guia Pensadores-Pedagogia', image: null, url: 'https://checkout.loja.com/loja/p/x', priceCents: 997, bullets: [], similar: true },
+      club: { name: 'Clube', image: null, url: 'https://checkout.loja.com/oferta/clube', firstCents: 644, monthlyCents: 990, percent: 35, items: ['a'], modules: 0 },
+    };
+    for (const style of ['pincel', 'pessoal', 'visual'] as const) {
+      const { subject, html } = buildReturningEmail({ ...base, style } as any, 'Loja');
+      if (style !== 'visual') expect(subject).toBe('Ana, separei uma novidade pra você');
+      expect(subject).not.toMatch(/atualizado|versão nova/);
+      expect(html).not.toMatch(/ganhou uma versão nova|foi atualizado/);
+      expect(html).toContain('Guia Pensadores-Pedagogia');
+    }
+  });
+});
+
+describe('nome comprado x nome da loja', () => {
+  it('ignora acentos, pontuação, palavras genéricas e a versão', async () => {
+    const { productKey } = await import('./clubOffer.js');
+    expect(productKey('Pack Sublimação de Canecas Premium')).toBe(productKey('Pack Sublimação Canecas (PRO)'));
+    expect(productKey('Guia Pensadores- Pegagogia (Premium)')).toBe(productKey('Guia Pensadores-Pedagogia'));
+    expect(productKey('Método Inglês com Música (Plano Premium)')).toBe(productKey('Guia inglês com Música'));
+    expect(productKey('Guia PND- Professores')).not.toBe(productKey('Guia Pensadores-Pedagogia'));
+  });
+});
