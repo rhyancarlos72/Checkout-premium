@@ -394,13 +394,18 @@ function SendingBox({ im, setIm, discount, stats }: { im: Imported; setIm: (v: I
  * (ex.: Guia Pensadores-Pedagogia). O e-mail troca o "ganhou uma versão nova" por "separei um material que combina".
  */
 function SimilarMap({ value, onChange }: { value: Rule[]; onChange: (v: Rule[]) => void }) {
-  const q = useQuery({ queryKey: ['store', 'products'], queryFn: () => adminApi.get<{ products: { name: string; store_slug: string | null; store_visible: boolean; active: boolean; club: boolean }[] }>('/store/products') });
-  const opts = (q.data?.products ?? []).filter((p) => p.store_slug && p.store_visible && p.active && !p.club).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  const q = useQuery({ queryKey: ['store', 'products'], queryFn: () => adminApi.get<{ products: { id: string; name: string; store_slug: string | null; store_visible: boolean; active: boolean; club: boolean; has_checkout: boolean }[] }>('/store/products') });
+  // todos os produtos ativos com checkout (inclusive os que não estão na loja, ex.: Guia PND); os da loja são
+  // guardados pelo endereço da loja, os de fora pelo id (o link do e-mail vai direto para o checkout)
+  const opts = (q.data?.products ?? [])
+    .filter((p) => p.active && !p.club && p.has_checkout)
+    .map((p) => ({ value: p.store_visible && p.store_slug ? p.store_slug : p.id, name: p.store_visible && p.store_slug ? p.name : `${p.name} (fora da loja)` }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
   const upd = (i: number, p: Partial<Rule>) => onChange(value.map((r, j) => (j === i ? { ...r, ...p } : r)));
   const pick = (val: string, onPick: (v: string) => void, placeholder: string) => (
     <Select value={val} onChange={(e) => onPick(e.target.value)}>
       <option value="">{placeholder}</option>
-      {opts.map((p) => <option key={p.store_slug!} value={p.store_slug!}>{p.name}</option>)}
+      {opts.map((p) => <option key={p.value} value={p.value}>{p.name}</option>)}
     </Select>
   );
   return (

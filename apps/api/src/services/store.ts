@@ -201,14 +201,22 @@ export async function storeRecommendations(boughtName: string | null, n = 3) {
 }
 
 /** Produtos escolhidos à mão (pelo endereço na loja), na ordem dada; os que saíram da loja ficam de fora. */
-export async function storePicks(slugs: string[]) {
+export async function storePicks(refs: string[]) {
   const c = await catalog();
-  return slugs
-    .map((slug) => {
-      const card = c.products.find((x) => x.slug === slug);
-      const ck = card ? c.checkoutOf.get(c.byId.get(slug)?.id) : null;
-      return card && ck?.slug ? { name: card.name, image: card.image ? card.image.split('#')[0] : null, slug, checkoutSlug: ck.slug as string, priceCents: card.price_cents } : null;
-    })
-    .filter((x): x is NonNullable<typeof x> => Boolean(x))
-    .slice(0, 3);
+  const out: { name: string; image: string | null; slug: string; checkoutSlug: string; priceCents: number }[] = [];
+  for (const ref of refs.slice(0, 3)) {
+    const card = c.products.find((x) => x.slug === ref);
+    const ck = card ? c.checkoutOf.get(c.byId.get(ref)?.id) : null;
+    if (card && ck?.slug) {
+      out.push({ name: card.name, image: card.image ? card.image.split('#')[0] : null, slug: ref, checkoutSlug: ck.slug as string, priceCents: card.price_cents });
+      continue;
+    }
+    // produto fora da loja (escolhido pelo id): nome, foto e preço do próprio produto + checkout ativo
+    if (!/^[0-9a-f-]{36}$/.test(ref)) continue;
+    const { data: p } = await supabase.from('products').select('id, name, image_url, price_cents, active').eq('id', ref).maybeSingle();
+    const { data: cks } = await supabase.from('checkouts').select('slug, price_cents').eq('product_id', ref).eq('active', true).order('created_at', { ascending: true }).limit(1);
+    const k = (cks?.[0] as any) ?? null;
+    if (p && (p as any).active && k?.slug) out.push({ name: (p as any).name, image: (p as any).image_url ? String((p as any).image_url).split('#')[0] : null, slug: ref, checkoutSlug: k.slug, priceCents: k.price_cents ?? (p as any).price_cents });
+  }
+  return out;
 }

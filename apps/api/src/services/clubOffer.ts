@@ -343,9 +343,12 @@ const isVariant = (s: string) => nameWords(s).some((w) => VARIANT.has(w) && w !=
  */
 async function storeProductByName(name: string | null, map: { from: string; to: string; recs?: string[] }[] = []) {
   if (!name) return null;
-  const { data } = await supabase.from('products').select('*').eq('active', true).eq('store_visible', true);
+  // todos os produtos ativos com entrega; o "mesmo produto" e o parecido automático só olham os da loja,
+  // mas a regra do "Produto parecido" pode apontar para qualquer produto (ex.: um que não está na loja)
+  const { data } = await supabase.from('products').select('*').eq('active', true);
   const { hasDelivery } = await import('./store.js');
-  const list = ((data ?? []) as any[]).filter((x) => x.store_slug && !x.club && hasDelivery(x));
+  const all = ((data ?? []) as any[]).filter((x) => !x.club && hasDelivery(x));
+  const list = all.filter((x) => x.store_visible && x.store_slug);
   const k = productKey(name);
   const want = isVariant(name);
   let p: any = null;
@@ -355,18 +358,21 @@ async function storeProductByName(name: string | null, map: { from: string; to: 
   if (same.length) p = same[0];
   else {
     const m = map.find((r) => k.includes(productKey(r.from)) && productKey(r.from));
-    p = m ? (list.find((x) => x.store_slug === m.to) ?? null) : null;
+    p = m ? (all.find((x) => x.id === m.to || x.store_slug === m.to) ?? null) : null;
     if (p && m?.recs?.length) recs = m.recs;
     // sem regra: o produto da loja com mais palavras em comum (ex.: "UNO da Matemática" → atividades de matemática)
     if (!p) p = closestProduct(k, list);
     similar = Boolean(p);
   }
   if (!p) return null;
-  const { data: ck } = await supabase.from('checkouts').select('price_cents').eq('product_id', p.id).eq('active', true).order('created_at', { ascending: true }).limit(1);
+  const { data: ck } = await supabase.from('checkouts').select('price_cents, slug').eq('product_id', p.id).eq('active', true).order('created_at', { ascending: true }).limit(1);
+  if (!ck?.length) return null; // sem checkout ativo não dá para vender
   // o material está dentro do Clube? (nicho escolhido no Clube automático) → o e-mail avisa
   const { getClubAuto } = await import('./clubAuto.js');
   const inClub = Boolean(p.category_id && (await getClubAuto()).category_ids.includes(p.category_id));
-  return { ...p, similar, inClub, recs, price: ((ck?.[0] as any)?.price_cents ?? p.price_cents) as number };
+  // fora da loja: o link vai direto para o checkout do produto
+  const page = p.store_visible && p.store_slug ? `/loja/p/${p.store_slug}` : `/c/${(ck[0] as any).slug}`;
+  return { ...p, similar, inClub, recs, page, price: ((ck[0] as any)?.price_cents ?? p.price_cents) as number };
 }
 
 /** Palavras que não dizem nada do assunto do produto. */
@@ -430,7 +436,7 @@ export async function returningEmailFor(c: Contact, to?: string) {
           similar: prod.similar, // produto parecido (o comprado não está mais na loja)
           inClub: prod.inClub, // o material também está dentro do Clube
           image: prod.image_url ? String(prod.image_url).split('#')[0] : null,
-          url: `${env.PUBLIC_URL}/loja/p/${prod.store_slug}?utm_source=email&utm_medium=retorno&utm_campaign=importados`,
+          url: `${env.PUBLIC_URL}${prod.page}?utm_source=email&utm_medium=retorno&utm_campaign=importados`,
           priceCents: prod.price,
           bullets: bullets.length ? bullets : ['Material completo, pronto para usar', 'Acesso imediato no e-mail e no WhatsApp', 'Pagamento único no Pix'],
           label: cfg.imported.productLabel,
