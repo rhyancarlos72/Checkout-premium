@@ -199,3 +199,16 @@ export async function storeRecommendations(boughtName: string | null, n = 3) {
   }
   return out;
 }
+
+/** Produtos escolhidos à mão (pelo endereço na loja), na ordem dada; os que saíram da loja ficam de fora. */
+export async function storePicks(slugs: string[]) {
+  const c = await catalog();
+  return slugs
+    .map((slug) => {
+      const card = c.products.find((x) => x.slug === slug);
+      const ck = card ? c.checkoutOf.get(c.byId.get(slug)?.id) : null;
+      return card && ck?.slug ? { name: card.name, image: card.image ? card.image.split('#')[0] : null, slug, checkoutSlug: ck.slug as string, priceCents: card.price_cents } : null;
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x))
+    .slice(0, 3);
+}

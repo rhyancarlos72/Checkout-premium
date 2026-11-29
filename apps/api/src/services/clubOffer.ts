@@ -45,9 +45,16 @@ export const clubOfferSchema = z.object({
        * recebe o "Guia Pensadores-Pedagogia"). "from" = parte do nome comprado; "to" = endereço do produto na loja.
        */
       productMap: z
-        .array(z.object({ from: z.string().trim().min(2).max(120), to: z.string().trim().min(2).max(80) }))
+        .array(
+          z.object({
+            from: z.string().trim().min(2).max(120),
+            to: z.string().trim().min(2).max(80),
+            /** "Separei esses pra você" deste grupo (endereços na loja); vazio = automático (mesmo nicho / mais vendidos) */
+            recs: z.array(z.string().trim().min(2).max(80)).max(3).default([]),
+          }),
+        )
         .max(30)
-        .default([{ from: 'Guia PND', to: 'guia-pensadores-pedagogia' }]),
+        .default([{ from: 'Guia PND', to: 'guia-pensadores-pedagogia', recs: ['mapas-mentais-pedagogia', 'kit-2-500-atividades'] }]),
       clubItems: z
         .array(z.string().trim().min(2).max(120))
         .max(8)
@@ -333,7 +340,7 @@ const isVariant = (s: string) => nameWords(s).some((w) => VARIANT.has(w) && w !=
  * 1º o mesmo produto (nome parecido; quem levou a versão Premium vê a Premium, se existir);
  * 2º o produto "parecido" configurado (productMap), marcado como similar (o e-mail muda o texto).
  */
-async function storeProductByName(name: string | null, map: { from: string; to: string }[] = []) {
+async function storeProductByName(name: string | null, map: { from: string; to: string; recs?: string[] }[] = []) {
   if (!name) return null;
   const { data } = await supabase.from('products').select('*').eq('active', true).eq('store_visible', true);
   const { hasDelivery } = await import('./store.js');
@@ -342,11 +349,13 @@ async function storeProductByName(name: string | null, map: { from: string; to: 
   const want = isVariant(name);
   let p: any = null;
   let similar = false;
+  let recs: string[] = []; // recomendados escolhidos para o grupo (regra do produto parecido)
   const same = list.filter((x) => k && productKey(x.name) === k).sort((a, b) => Number(isVariant(a.name) !== want) - Number(isVariant(b.name) !== want));
   if (same.length) p = same[0];
   else {
     const m = map.find((r) => k.includes(productKey(r.from)) && productKey(r.from));
     p = m ? (list.find((x) => x.store_slug === m.to) ?? null) : null;
+    if (p && m?.recs?.length) recs = m.recs;
     // sem regra: o produto da loja com mais palavras em comum (ex.: "UNO da Matemática" → atividades de matemática)
     if (!p) p = closestProduct(k, list);
     similar = Boolean(p);
@@ -356,7 +365,7 @@ async function storeProductByName(name: string | null, map: { from: string; to: 
   // o material está dentro do Clube? (nicho escolhido no Clube automático) → o e-mail avisa
   const { getClubAuto } = await import('./clubAuto.js');
   const inClub = Boolean(p.category_id && (await getClubAuto()).category_ids.includes(p.category_id));
-  return { ...p, similar, inClub, price: ((ck?.[0] as any)?.price_cents ?? p.price_cents) as number };
+  return { ...p, similar, inClub, recs, price: ((ck?.[0] as any)?.price_cents ?? p.price_cents) as number };
 }
 
 /** Palavras que não dizem nada do assunto do produto. */
@@ -399,8 +408,13 @@ export async function returningEmailFor(c: Contact, to?: string) {
     ? String(prod.short_description).split(/(?<=[.!])\s+|\s*[•;]\s*/).map((t: string) => t.replace(/[.!]$/, '').trim()).filter((t: string) => t.length > 3).slice(0, 3)
     : [];
   const percent = cfg.discounts.email;
-  const { storeRecommendations } = await import('./store.js');
-  const recs = cfg.imported.style === 'pincel' && cfg.imported.recommend ? await storeRecommendations(prod?.name ?? c.last_product, 3).catch(() => []) : [];
+  const { storeRecommendations, storePicks } = await import('./store.js');
+  const recs =
+    cfg.imported.style === 'pincel' && cfg.imported.recommend
+      ? prod?.recs?.length
+        ? await storePicks(prod.recs).catch(() => []) // escolhidos para o grupo (ex.: Guia PND → Mapas Mentais + Kit de Atividades)
+        : await storeRecommendations(prod?.name ?? c.last_product, 3).catch(() => [])
+      : [];
   return {
     style: cfg.imported.style,
     // recomendados vão direto para o checkout do produto (oferta "exclusiva" do e-mail), não para a loja

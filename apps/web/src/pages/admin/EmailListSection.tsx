@@ -10,7 +10,9 @@ import { brl } from '@/lib/format';
  * Páginas upsell → Lista de e-mail: tudo do e-mail para a sua lista (checkout antigo, WooCommerce…) num lugar só.
  * Listas = subir o CSV (só o e-mail é obrigatório). Envio = o e-mail (estilo, ritmo, teste). Resultados = funil e UTMs do e-mail.
  */
-type Imported = { enabled: boolean; startPerDay: number; rampPerDay: number; maxPerDay: number; productLabel: string; style: 'pincel' | 'pessoal' | 'visual'; recommend: boolean; signature: string; productMap: { from: string; to: string }[]; clubItems: string[]; startedAt: string | null; paused_reason: string | null };
+type Imported = { enabled: boolean; startPerDay: number; rampPerDay: number; maxPerDay: number; productLabel: string; style: 'pincel' | 'pessoal' | 'visual'; recommend: boolean; signature: string; productMap: Rule[]; clubItems: string[]; startedAt: string | null; paused_reason: string | null };
+/** produto parecido: nome comprado → produto da loja, e os recomendados do grupo */
+type Rule = { from: string; to: string; recs: string[] };
 type FunnelData = { opened: number; clicked: number; orders: number; paid: number; revenue_cents: number };
 type Stats = { sent: number; today: number; quota: number; contacts: number; remaining: number; enabled: boolean; paused_reason: string | null; funnel?: FunnelData };
 type ClubData = { config: { discounts: { email: number }; imported: Imported }; imported: Stats };
@@ -390,28 +392,38 @@ function SendingBox({ im, setIm, discount, stats }: { im: Imported; setIm: (v: I
  * "Produto parecido": quem comprou um produto que não está mais na loja (ex.: Guia PND) vê outro no lugar
  * (ex.: Guia Pensadores-Pedagogia). O e-mail troca o "ganhou uma versão nova" por "separei um material que combina".
  */
-function SimilarMap({ value, onChange }: { value: { from: string; to: string }[]; onChange: (v: { from: string; to: string }[]) => void }) {
+function SimilarMap({ value, onChange }: { value: Rule[]; onChange: (v: Rule[]) => void }) {
   const q = useQuery({ queryKey: ['store', 'products'], queryFn: () => adminApi.get<{ products: { name: string; store_slug: string | null; store_visible: boolean; active: boolean; club: boolean }[] }>('/store/products') });
   const opts = (q.data?.products ?? []).filter((p) => p.store_slug && p.store_visible && p.active && !p.club).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
-  const upd = (i: number, p: Partial<{ from: string; to: string }>) => onChange(value.map((r, j) => (j === i ? { ...r, ...p } : r)));
+  const upd = (i: number, p: Partial<Rule>) => onChange(value.map((r, j) => (j === i ? { ...r, ...p } : r)));
+  const pick = (val: string, onPick: (v: string) => void, placeholder: string) => (
+    <Select value={val} onChange={(e) => onPick(e.target.value)}>
+      <option value="">{placeholder}</option>
+      {opts.map((p) => <option key={p.store_slug!} value={p.store_slug!}>{p.name}</option>)}
+    </Select>
+  );
   return (
     <div className="mt-3 rounded-xl border border-orange-200 bg-white p-3">
       <p className="text-sm font-semibold">Produto parecido</p>
-      <p className="mt-0.5 text-xs text-zinc-500">Para quem comprou um produto que não está na loja. Os nomes parecidos (com ou sem “Premium”, acento ou hífen) já são reconhecidos sozinhos.</p>
-      <div className="mt-2 space-y-2">
+      <p className="mt-0.5 text-xs text-zinc-500">Para quem comprou um produto que não está na loja. Os nomes parecidos (com ou sem “Premium”, acento ou hífen) já são reconhecidos sozinhos. Os “recomendados” trocam o “Separei esses pra você” desse grupo (vazio = automático).</p>
+      <div className="mt-2 space-y-3">
         {value.map((r, i) => (
-          <div key={i} className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <Input value={r.from} maxLength={120} placeholder="Nome comprado contém… (ex.: Guia PND)" onChange={(e) => upd(i, { from: e.target.value })} />
-            <span className="hidden text-zinc-400 sm:inline">→</span>
-            <Select value={r.to} onChange={(e) => upd(i, { to: e.target.value })}>
-              <option value="">Escolha o produto da loja</option>
-              {opts.map((p) => <option key={p.store_slug!} value={p.store_slug!}>{p.name}</option>)}
-            </Select>
-            <button type="button" className="shrink-0 text-xs font-semibold text-red-600 hover:underline" onClick={() => onChange(value.filter((_, j) => j !== i))}>Tirar</button>
+          <div key={i} className="space-y-2 rounded-lg bg-zinc-50 p-2">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <Input value={r.from} maxLength={120} placeholder="Nome comprado contém… (ex.: Guia PND)" onChange={(e) => upd(i, { from: e.target.value })} />
+              <span className="hidden text-zinc-400 sm:inline">→</span>
+              {pick(r.to, (to) => upd(i, { to }), 'Produto principal no e-mail')}
+              <button type="button" className="shrink-0 text-xs font-semibold text-red-600 hover:underline" onClick={() => onChange(value.filter((_, j) => j !== i))}>Tirar</button>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-3">
+              {[0, 1, 2].map((k) => (
+                <div key={k}>{pick(r.recs[k] ?? '', (v) => upd(i, { recs: [...r.recs.slice(0, k), v, ...r.recs.slice(k + 1)].filter(Boolean).slice(0, 3) }), `Recomendado ${k + 1} (opcional)`)}</div>
+              ))}
+            </div>
           </div>
         ))}
       </div>
-      {value.length < 30 && <button type="button" className="mt-2 text-xs font-semibold text-blue-600 hover:underline" onClick={() => onChange([...value, { from: '', to: '' }])}>+ Adicionar</button>}
+      {value.length < 30 && <button type="button" className="mt-2 text-xs font-semibold text-blue-600 hover:underline" onClick={() => onChange([...value, { from: '', to: '', recs: [] }])}>+ Adicionar</button>}
     </div>
   );
 }
