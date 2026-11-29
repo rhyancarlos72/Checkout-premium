@@ -469,7 +469,19 @@ export async function importedStats(now = Date.now()) {
     supabase.from('email_contacts').select('id', { count: 'exact', head: true }),
   ]);
   const funnel = await importedFunnel();
-  return { sent: total ?? 0, today: today ?? 0, quota: importedQuota(cfg, now), contacts: withEmail ?? 0, remaining: Math.max(0, (withEmail ?? 0) - (total ?? 0)), enabled: cfg.imported.enabled, paused_reason: cfg.imported.paused_reason, funnel };
+  const quota = importedQuota(cfg, now);
+  // situação em palavras para o painel (por que está zerado, quando começa…)
+  const h = spHour(now);
+  const status = !cfg.imported.enabled
+    ? 'Desligado: ligue “Enviando” e salve para começar.'
+    : !(withEmail ?? 0)
+      ? 'Sem e-mails na lista: suba o CSV em Listas.'
+      : h < 8 || h >= 20
+        ? `Ligado. Os envios saem das 8h às 20h (horário de Brasília): ${h >= 20 ? 'amanhã' : 'hoje'} às 8h começa a próxima leva.`
+        : (today ?? 0) >= quota
+          ? `Ligado. A cota de hoje (${quota}) já saiu; amanhã às 8h sai a próxima leva.`
+          : `Enviando agora: até 40 a cada rodada de alguns minutos, ${quota} hoje no total.`;
+  return { sent: total ?? 0, today: today ?? 0, quota, contacts: withEmail ?? 0, remaining: Math.max(0, (withEmail ?? 0) - (total ?? 0)), enabled: cfg.imported.enabled, paused_reason: cfg.imported.paused_reason, status, funnel };
 }
 
 /** Pessoas distintas (ref "imp-<contato>") com o evento; o teste ("imp-test-…") fica de fora. */

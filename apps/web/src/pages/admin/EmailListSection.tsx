@@ -14,7 +14,7 @@ type Imported = { enabled: boolean; startPerDay: number; rampPerDay: number; max
 /** produto parecido: nome comprado → produto da loja, e os recomendados do grupo */
 type Rule = { from: string; to: string; recs: string[] };
 type FunnelData = { opened: number; clicked: number; orders: number; paid: number; revenue_cents: number };
-type Stats = { sent: number; today: number; quota: number; contacts: number; remaining: number; enabled: boolean; paused_reason: string | null; funnel?: FunnelData };
+type Stats = { sent: number; today: number; quota: number; contacts: number; remaining: number; enabled: boolean; paused_reason: string | null; status?: string; funnel?: FunnelData };
 type ClubData = { config: { discounts: { email: number }; imported: Imported }; imported: Stats };
 type Lists = { ready: boolean; total: number; sent: number; lists: { name: string; total: number; sent: number }[] };
 type Report = { rows: { medium: string; campaign: string; clicked: number; orders: number; paid: number; revenue_cents: number; conversion: number }[]; total: { clicked: number; orders: number; paid: number; revenue_cents: number; conversion: number } };
@@ -339,6 +339,7 @@ function SendingBox({ im, setIm, discount, stats }: { im: Imported; setIm: (v: I
         <Switch checked={im.enabled} onChange={(v) => set({ enabled: v })} label={im.enabled ? 'Enviando' : 'Desligado'} />
       </div>
       {stats.paused_reason && <p className="mt-2 rounded-lg bg-amber-100 px-3 py-2 text-xs font-medium text-amber-800">{stats.paused_reason}</p>}
+      {!stats.paused_reason && stats.status && <p className="mt-2 rounded-lg bg-white px-3 py-2 text-xs font-medium text-zinc-700 ring-1 ring-orange-200">{stats.status}</p>}
       <div className="mt-3">
         <div className="flex justify-between text-xs text-zinc-600"><span>{stats.sent.toLocaleString('pt-BR')} de {stats.contacts.toLocaleString('pt-BR')} da lista enviados</span><span>hoje: {stats.today} de {stats.quota}</span></div>
         <div className="mt-1 h-2 overflow-hidden rounded-full bg-white ring-1 ring-orange-200"><div className="h-full rounded-full bg-orange-500" style={{ width: `${pct}%` }} /></div>
