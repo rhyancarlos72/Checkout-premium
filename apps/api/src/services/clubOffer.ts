@@ -571,7 +571,7 @@ export async function sendImportedEmails(now = Date.now()) {
     }
     todo.push(...list.filter((c) => !sentIds.has(c.id)));
   }
-  const { isUnsubscribed, sendReturningEmail } = await import('./email.js');
+  const { isUnsubscribed, sendReturningEmail, emailConfigured } = await import('./email.js');
   const { fixEmailDomain, domainAcceptsMail } = await import('./emailContacts.js');
   let sent = 0;
   for (const c of todo) {
@@ -589,7 +589,14 @@ export async function sendImportedEmails(now = Date.now()) {
     if ((cust as any)?.id && (await ownsClub((cust as any).id))) continue;
     const mail = await returningEmailFor(c);
     if (!mail) continue;
-    await sendReturningEmail(mail, `imp-${c.id}`).catch(() => false);
+    const ok = await sendReturningEmail(mail, `imp-${c.id}`).catch(() => false);
+    if (!ok && emailConfigured() && !(await isUnsubscribed(c.email!))) {
+      // falhou no envio (ex.: conexão com o servidor de e-mail caiu): volta para a fila e tenta de novo
+      // nas próximas rodadas, até 3 vezes (depois disso o endereço fica de fora)
+      await supabase.from('events').insert({ type: 'imported_email_fail', session_id: `c:${c.id}`, data: {} });
+      const { count: fails } = await supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'imported_email_fail').eq('session_id', `c:${c.id}`);
+      if ((fails ?? 0) < 3) await supabase.from('events').delete().eq('type', 'imported_email').eq('session_id', `c:${c.id}`);
+    }
     sent++; // conta a tentativa (o erro fica no log e entra na pausa automática)
   }
   // pausa automática: muitos erros seguidos (servidor de e-mail recusando)
@@ -656,7 +663,7 @@ export async function sendImportedFollowups(now = Date.now()) {
   const { count: today } = await supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'imported_followup').gte('created_at', dayStart);
   let room = Math.min(40, cfg.imported.maxPerDay - (today ?? 0));
   if (room <= 0) return 0;
-  const { isUnsubscribed, sendFunnelEmail } = await import('./email.js');
+  const { isUnsubscribed, sendFunnelEmail, emailConfigured } = await import('./email.js');
   const { fixEmailDomain, domainAcceptsMail } = await import('./emailContacts.js');
   let sent = 0;
   for (const step of [3, 2] as const) {
@@ -704,7 +711,13 @@ export async function sendImportedFollowups(now = Date.now()) {
         const mail = await followupMailFor(c, step);
         if (!mail) return sent;
         await mark();
-        await sendFunnelEmail(mail, null as any, `imp${step}-${c.id}`).catch((err) => logger.warn({ err: err?.message }, 'Sequência da lista: envio falhou'));
+        const ok = await sendFunnelEmail(mail, null as any, `imp${step}-${c.id}`).catch((err) => (logger.warn({ err: err?.message }, 'Sequência da lista: envio falhou'), false));
+        if (!ok && emailConfigured()) {
+          // falhou no envio: tira a marca para tentar de novo na próxima rodada (até 3 vezes)
+          await supabase.from('events').insert({ type: 'imported_email_fail', session_id: `${e.session_id}#${step}`, data: {} });
+          const { count: fails } = await supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'imported_email_fail').eq('session_id', `${e.session_id}#${step}`);
+          if ((fails ?? 0) < 3) await supabase.from('events').delete().eq('type', 'imported_followup').eq('session_id', e.session_id).eq('data->>step', String(step));
+        }
         sent++;
         room--;
       }

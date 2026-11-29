@@ -86,7 +86,7 @@ export async function sendFunnelEmails(now = Date.now()) {
   if (!cfg.enabled) return 0;
   const h = spHour(now);
   if (h < 7 || h >= 23) return 0;
-  const { sendFunnelEmail } = await import('./email.js');
+  const { sendFunnelEmail, emailConfigured } = await import('./email.js');
   const { ownedProductIds } = await import('./members.js');
   let signature = cfg.signature;
   if (!signature) {
@@ -136,11 +136,17 @@ export async function sendFunnelEmails(now = Date.now()) {
         if (!dec?.length) await supabase.from('events').insert({ order_id: o.id, checkout_id: o.checkout_id, type: 'upsell_declined', data: { by: 'funil_email' } });
       }
       await mark({});
-      await sendFunnelEmail(
+      const ok = await sendFunnelEmail(
         { to: o.customer.email, name: o.customer.name ?? '', boughtName: main.name, step, subject: st.subject, text: st.text, style: st.style, offer, signature: signature || undefined },
         o.id,
         `fun-${step}-${o.id}`,
-      ).catch((e) => logger.warn({ err: e?.message }, 'Funil por e-mail: envio falhou'));
+      ).catch((e) => (logger.warn({ err: e?.message }, 'Funil por e-mail: envio falhou'), false));
+      if (!ok && emailConfigured()) {
+        // falhou no envio (conexão com o servidor de e-mail): tira a marca e tenta de novo na próxima rodada (até 3 vezes)
+        await supabase.from('events').insert({ order_id: o.id, checkout_id: o.checkout_id, type: 'funnel_email_fail', data: { step } });
+        const { data: fl } = await supabase.from('events').select('data').eq('order_id', o.id).eq('type', 'funnel_email_fail');
+        if (((fl ?? []) as any[]).filter((x) => x.data?.step === step).length < 3) await supabase.from('events').delete().eq('order_id', o.id).eq('type', 'funnel_email').eq('data->>step', step);
+      }
       sent++;
     }
   }
