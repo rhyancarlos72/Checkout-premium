@@ -43,17 +43,36 @@ export function ExitOffer({ offer, slug, disabled, onApply }: { offer: ExitOffer
       track(slug, 'exit_offer_shown', { percent: offer.percent });
       return true;
     };
+    // A intenção de sair só conta depois que a pessoa usou a página: no computador, o mouse chega pela barra de
+    // endereço/abas (topo) ao abrir o link, e isso não pode abrir o popup. Por isso: o mouse precisa ter passado
+    // pelo meio da página (abaixo de 120 px) e só depois sair pelo topo; e nada nos primeiros 4 segundos.
+    const openedAt = Date.now();
+    let usedPage = false;
+    const onMove = (e: MouseEvent) => {
+      if (e.clientY > 120) usedPage = true;
+    };
+    const onUse = () => (usedPage = true);
     // segura o 1º "voltar": uma entrada a mais no histórico, na mesma página
     window.history.pushState({ ...(window.history.state ?? {}), ckExit: true }, '');
     const onPop = () => {
-      if (!show()) return;
+      if (Date.now() - openedAt < 1000) return; // alguns navegadores disparam "voltar" ao carregar
+      show();
     };
     const onOut = (e: MouseEvent) => {
-      if (!e.relatedTarget && e.clientY <= 0) show();
+      if (e.relatedTarget || e.clientY > 0) return;
+      if (!usedPage || Date.now() - openedAt < 4000) return;
+      show();
     };
     window.addEventListener('popstate', onPop);
+    document.addEventListener('mousemove', onMove, { passive: true });
+    window.addEventListener('scroll', onUse, { passive: true, once: true });
     document.addEventListener('mouseout', onOut);
-    return () => (window.removeEventListener('popstate', onPop), document.removeEventListener('mouseout', onOut));
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      document.removeEventListener('mousemove', onMove);
+      window.removeEventListener('scroll', onUse);
+      document.removeEventListener('mouseout', onOut);
+    };
   }, [slug, offer.percent]);
 
   useEffect(() => {
