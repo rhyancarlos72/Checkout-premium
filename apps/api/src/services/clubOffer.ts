@@ -333,7 +333,8 @@ export async function returningEmailFor(c: Contact, to?: string) {
   const recs = cfg.imported.style === 'pincel' && cfg.imported.recommend ? await storeRecommendations(prod?.name ?? c.last_product, 3).catch(() => []) : [];
   return {
     style: cfg.imported.style,
-    recommended: recs.map((r) => ({ ...r, url: `${env.PUBLIC_URL}/loja/p/${r.slug}?utm_source=email&utm_medium=retorno&utm_campaign=recomendados` })),
+    // recomendados vão direto para o checkout do produto (oferta "exclusiva" do e-mail), não para a loja
+    recommended: recs.map((r) => ({ name: r.name, image: r.image, priceCents: r.priceCents, url: `${env.PUBLIC_URL}/c/${r.checkoutSlug}?utm_source=email&utm_medium=retorno&utm_campaign=recomendados` })),
     signature: cfg.imported.signature || undefined,
     to: (to ?? c.email)!,
     name: c.first_name || c.name || '',

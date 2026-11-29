@@ -187,12 +187,14 @@ export async function storeRecommendations(boughtName: string | null, n = 3) {
     // mesmo nicho primeiro; a versão simples antes da Completo/PRO; depois as mais vendidas
     .sort((a, b) => Number(b.sameNiche) - Number(a.sameNiche) || Number(a.variant) - Number(b.variant) || (sales.get(b.raw?.id) ?? 0) - (sales.get(a.raw?.id) ?? 0) || a.card.price_cents - b.card.price_cents);
   const seen = new Set<string>();
-  const out: { name: string; image: string | null; slug: string; priceCents: number }[] = [];
+  const out: { name: string; image: string | null; slug: string; checkoutSlug: string; priceCents: number }[] = [];
   for (const r of rows) {
     const base = baseName(r.card.name);
     if (seen.has(base) || !r.card.image) continue; // uma versão por produto (a simples, se houver) e só com foto
     seen.add(base);
-    out.push({ name: r.card.name, image: r.card.image.split('#')[0], slug: r.card.slug, priceCents: r.card.price_cents });
+    const ck = c.checkoutOf.get(r.raw?.id);
+    if (!ck?.slug) continue;
+    out.push({ name: r.card.name, image: r.card.image.split('#')[0], slug: r.card.slug, checkoutSlug: ck.slug, priceCents: r.card.price_cents });
     if (out.length >= n) break;
   }
   return out;
