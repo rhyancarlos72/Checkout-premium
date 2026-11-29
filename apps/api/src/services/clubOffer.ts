@@ -552,11 +552,18 @@ export async function sendImportedEmails(now = Date.now()) {
     todo.push(...list.filter((c) => !sentIds.has(c.id)));
   }
   const { isUnsubscribed, sendReturningEmail } = await import('./email.js');
+  const { fixEmailDomain, domainAcceptsMail } = await import('./emailContacts.js');
   let sent = 0;
   for (const c of todo) {
     if (sent >= room) break;
     // marca antes de enviar: nunca duas vezes para o mesmo contato
     await supabase.from('events').insert({ type: 'imported_email', session_id: `c:${c.id}`, data: { product: c.last_product } });
+    // domínio digitado errado: corrige (gmail.comn → gmail.com); domínio que não recebe e-mail: pula (evita devolução)
+    c.email = fixEmailDomain(c.email!);
+    if (!(await domainAcceptsMail(c.email))) {
+      await supabase.from('integration_logs').insert({ integration: 'email', event: 'imported_skip', ok: true, message: 'domínio sem e-mail (MX)' }).then(() => {}, () => {});
+      continue;
+    }
     if (await isUnsubscribed(c.email!)) continue;
     const { data: cust } = await supabase.from('customers').select('id').eq('email', c.email!.toLowerCase()).maybeSingle();
     if ((cust as any)?.id && (await ownsClub((cust as any).id))) continue;

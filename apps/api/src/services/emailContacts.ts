@@ -1,3 +1,4 @@
+import dns from 'node:dns/promises';
 import { z } from 'zod';
 import { HttpError, supabase } from '../lib/core.js';
 
@@ -24,11 +25,52 @@ export const emailImportSchema = z.object({
   rows: z.array(emailRowSchema).min(1).max(500),
 });
 
+// ------------------------------------------------------------------ e-mails digitados errado / domínios que não existem
+/** Provedores comuns: tudo que vier depois do ".com" digitado errado é corrigido (gmail.comn, gmail.com.br, gmail.con…). */
+const PROVIDERS: [RegExp, string][] = [
+  [/^(g\.?mail|gmal|gamil|gmial|gmil|gnail|gmaill|gmai|gmali|gemail|gmsil)\.[a-z0-9.]*$/, 'gmail.com'],
+  [/^(hotmail|hormail|hotmal|hotmial|hotmil|hotmai|hotamil|hotmaill|homail)\.(c[a-z0-9]*|vom|xom)$/, 'hotmail.com'],
+  [/^(hotmail|hormail|hotmal|hotmial|hotmil|hotmai)\.com\.br[a-z]*$/, 'hotmail.com.br'],
+  [/^(outlook|outlok|outloo|outloock|outllok)\.(c[a-z0-9]*|vom)$/, 'outlook.com'],
+  [/^(outlook|outlok|outloo|outloock)\.com\.br[a-z]*$/, 'outlook.com.br'],
+  [/^(yahoo|yaho|yahooo)\.com\.br[a-z0-9]*$/, 'yahoo.com.br'],
+  [/^(yahoo|yaho|yahooo)\.(c[a-z0-9]*|vom)$/, 'yahoo.com'],
+  [/^(icloud|iclod|icoud)\.(c[a-z0-9]*|vom)$/, 'icloud.com'],
+];
+/** Corrige o domínio de e-mails dos grandes provedores digitados errado. Outros domínios ficam como estão. */
+export function fixEmailDomain(email: string) {
+  const e = email.trim().toLowerCase().replace(/\s+/g, '');
+  const at = e.lastIndexOf('@');
+  if (at < 1) return e;
+  const dom = e.slice(at + 1).replace(/\.+$/, '');
+  for (const [re, to] of PROVIDERS) if (re.test(dom)) return `${e.slice(0, at)}@${to}`;
+  return `${e.slice(0, at)}@${dom}`;
+}
+/** O domínio recebe e-mail? (registro MX; sem MX, um endereço A também serve). Resultado guardado por 1 dia. */
+const mxCache = new Map<string, { ok: boolean; at: number }>();
+export async function domainAcceptsMail(email: string) {
+  if (process.env.NODE_ENV === 'test') return true; // testes rodam sem rede
+  const dom = email.slice(email.lastIndexOf('@') + 1);
+  const hit = mxCache.get(dom);
+  if (hit && Date.now() - hit.at < 86_400_000) return hit.ok;
+  let ok = true;
+  try {
+    ok = (await dns.resolveMx(dom)).some((m) => m.exchange && m.exchange !== '.');
+  } catch (e: any) {
+    if (e?.code === 'ENOTFOUND' || e?.code === 'ENODATA') {
+      ok = await dns.resolve4(dom).then((a) => a.length > 0, () => false);
+    } else ok = true; // falha de DNS passageira: não descarta o contato
+  }
+  mxCache.set(dom, { ok, at: Date.now() });
+  return ok;
+}
+
 /** Grava um lote. Devolve quantos entraram, quantos já existiam e quantos têm e-mail inválido. */
 export async function importEmailContacts(input: z.infer<typeof emailImportSchema>) {
   let invalid = 0;
   const byEmail = new Map<string, any>();
-  for (const r of input.rows) {
+  for (const raw of input.rows) {
+    const r = { ...raw, email: fixEmailDomain(raw.email) }; // gmail.comn → gmail.com
     if (!EMAIL.test(r.email)) {
       invalid++;
       continue;
