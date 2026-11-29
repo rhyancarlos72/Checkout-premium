@@ -35,7 +35,10 @@ const button = (href: string, label: string, color = '#16a34a') =>
 
 type SendExtras = { text?: string; replyTo?: string; fromName?: string; headers?: Record<string, string> };
 
-async function send(to: string, subject: string, html: string, orderId: string, event: string, extras: SendExtras = {}) {
+async function send(toRaw: string, subject: string, html: string, orderId: string, event: string, extras: SendExtras = {}) {
+  // domínio digitado errado pelo cliente (gmail.con, g.mail.com, hormail.com…): envia para o endereço certo
+  const { fixEmailDomain } = await import('./emailContacts.js');
+  const to = fixEmailDomain(toRaw);
   const t = getTransporter();
   if (!t) {
     await supabase.from('integration_logs').insert({ integration: 'email', order_id: orderId, event, ok: false, message: 'SMTP não configurado' });
