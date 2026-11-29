@@ -16,6 +16,7 @@ import { renewalOrderFor, validRenewSig } from './services/subscriptions.js';
 import { publicCheckoutData, publicOfferData, publicOrder } from './routes/public.js';
 import { storeProduct } from './services/store.js';
 import { adminRouter } from './routes/admin.js';
+import { mountAgentReady, SPA_PATH } from './routes/agentReady.js';
 import { authRouter } from './routes/auth.js';
 import { publicRouter } from './routes/public.js';
 import { membersRouter } from './routes/members.js';
@@ -174,11 +175,8 @@ export function createApp() {
       html = { mtime, body };
       return body;
     };
-    // robots.txt válido (antes caía no index.html): checkout pode ser indexado; painel, pedidos e API não
-    app.get('/robots.txt', (_req, res) => {
-      res.type('text/plain').set('Cache-Control', 'public, max-age=3600');
-      res.send(['User-agent: *', 'Allow: /', 'Disallow: /admin', 'Disallow: /pedido/', 'Disallow: /api/', ''].join('\n'));
-    });
+    // robots.txt, sitemap.xml, páginas públicas (início, sobre, contato, termos), Markdown e WebMCP
+    mountAgentReady(app);
 
     // llms.txt (orientação para assistentes de IA): Markdown com H1 e links das páginas públicas
     app.get('/llms.txt', async (_req, res) => {
@@ -202,6 +200,10 @@ export function createApp() {
           '',
           '## Páginas',
           '',
+          `- [Início](${base}/): quem somos e o que vendemos (também em Markdown: ${base}/index.md)`,
+          `- [Loja](${base}/loja): todos os produtos, por nicho`,
+          `- [Sobre](${base}/sobre), [Contato](${base}/contato) e [Termos de uso](${base}/termos)`,
+          `- [Sitemap](${base}/sitemap.xml)`,
           `- [Checkout](${base}/checkout): página de compra de cada produto (\`/checkout?produto_id=ID\`), pagamento via Pix`,
           `- [Política de robôs](${base}/robots.txt): o que pode ser rastreado`,
           '',
@@ -255,6 +257,11 @@ export function createApp() {
     app.get(/^\/(?!api\/).*/, async (req, res) => {
       res.setHeader('Cache-Control', 'no-cache');
       let body = indexHtml();
+      // endereço que não existe: 404 de verdade (o site mostra a tela padrão, mas agentes sabem que não há página)
+      if (!SPA_PATH.test(req.path)) {
+        res.setHeader('X-Robots-Tag', 'noindex');
+        return res.status(404).type('html').send(body.replace('</head>', '    <meta name="robots" content="noindex" />\n  </head>'));
+      }
       const seo = await seoFor(req);
       if (seo && 'noindex' in seo) {
         res.setHeader('X-Robots-Tag', 'noindex, nofollow');

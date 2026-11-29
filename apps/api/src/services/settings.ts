@@ -19,8 +19,10 @@ export const settingsSchema = z.object({
       document: z.string().max(30).default(''),
       /** quem recebe o Pix (nome da conta no gateway, o mesmo que aparece no app do banco) */
       pixReceiver: z.string().trim().max(80).default('Prime Tecnologia'),
+      /** perfis oficiais (Instagram, YouTube, site…): vão no JSON-LD (sameAs) da página inicial */
+      sameAs: z.preprocess((v) => (Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : v), z.array(z.string().url('Perfil: use o endereço completo (https://…)').max(300)).max(10)).default([]),
     })
-    .default({ name: 'Minha Loja', supportEmail: '', document: '', pixReceiver: 'Prime Tecnologia' }),
+    .default({ name: 'Minha Loja', supportEmail: '', document: '', pixReceiver: 'Prime Tecnologia', sameAs: [] }),
   // identidade visual do sistema (painel, login, ícone da aba)
   brand: z
     .object({

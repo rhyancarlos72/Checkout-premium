@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Copy, Crown, Eye, EyeOff, ImageIcon, KeyRound, Trash2, UserPlus, Users, LogOut, Mail, MonitorSmartphone, Shield, ShieldCheck, ShieldOff, Store, Target, User } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Button, cn, Field, Input, PageLoader, Switch, useToast } from '@/components/ui';
+import { Button, cn, Field, Input, PageLoader, Switch, Textarea, useToast } from '@/components/ui';
 import { adminApi, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useMe } from '@/lib/me';
@@ -16,7 +16,7 @@ import { PageHeader } from './AdminApp';
 interface Settings {
   recovery: { enabled: boolean; delayMinutes: number };
   goal: { monthlyCents: number };
-  store: { name: string; supportEmail: string; document: string; pixReceiver?: string };
+  store: { name: string; supportEmail: string; document: string; pixReceiver?: string; sameAs?: string[] };
   brand: Brand;
 }
 
@@ -256,6 +256,9 @@ function StoreTab({ toast }: { toast: ReturnType<typeof useToast> }) {
         <Field label="Recebedor do Pix" hint="Aparece na página de pagamento (“Pagamento para …”). Use o mesmo nome que o app do banco mostra ao pagar."><Input value={s.store.pixReceiver ?? 'Prime Tecnologia'} onChange={(e) => setS({ ...s, store: { ...s.store, pixReceiver: e.target.value } })} placeholder="Prime Tecnologia" /></Field>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="E-mail de suporte"><Input type="email" value={s.store.supportEmail} onChange={(e) => setS({ ...s, store: { ...s.store, supportEmail: e.target.value } })} /></Field>
+          <Field label="Perfis oficiais (um por linha)" hint="Instagram, YouTube, Facebook… Ajuda o Google e as IAs a confirmarem que a loja é sua.">
+            <Textarea rows={3} value={(s.store.sameAs ?? []).join('\n')} placeholder="https://instagram.com/sualoja" onChange={(e) => setS({ ...s, store: { ...s.store, sameAs: e.target.value.split('\n').slice(0, 10) } })} />
+          </Field>
           <Field label="CNPJ/CPF"><Input value={s.store.document} onChange={(e) => setS({ ...s, store: { ...s.store, document: e.target.value } })} /></Field>
         </div>
       </Panel>
