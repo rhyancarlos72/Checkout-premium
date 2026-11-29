@@ -69,6 +69,24 @@ export const clubOfferSchema = z.object({
         ]),
       startedAt: z.string().nullable().default(null),
       paused_reason: z.string().nullable().default(null),
+      /**
+       * Sequência para quem recebeu o 1º e-mail e não comprou: 2º (condição melhor) e 3º (última chance),
+       * com o Clube num desconto maior (só pelo link do e-mail).
+       */
+      followup: z
+        .object({
+          enabled: z.boolean().default(false),
+          days2: z.number().int().min(1).max(60).default(3),
+          days3: z.number().int().min(2).max(90).default(7),
+          clubPercent: z.number().int().min(1).max(90).default(50),
+          subject2: z.string().trim().min(2).max(140).default('{nome}, consegui uma condição ainda melhor'),
+          text2: z.string().trim().min(2).max(2000).default('Oi, {nome}! Tudo bem?\n\nTe mandei uma mensagem uns dias atrás sobre o {oferta}. Como você já é cliente, consegui uma condição ainda melhor no 1º mês, por pouco tempo:'),
+          style2: z.enum(['pessoal', 'misto', 'pincel']).default('misto'),
+          subject3: z.string().trim().min(2).max(140).default('{nome}, último dia dessa condição'),
+          text3: z.string().trim().min(2).max(2000).default('Oi, {nome}!\n\nPassando só pra avisar: essa condição especial do {oferta} termina hoje. Depois volta ao preço normal.'),
+          style3: z.enum(['pessoal', 'misto', 'pincel']).default('pincel'),
+        })
+        .prefault({}),
     })
     .prefault({}),
   emailDelayHours: z.number().int().min(1).max(168).default(2),
@@ -179,22 +197,23 @@ export async function clubBumpFor(checkout: { product?: any; org_id?: string | n
 // ------------------------------------------------------------------ links com desconto (página de vendas do Clube)
 const sig = (s: string) => crypto.createHmac('sha256', env.SUPABASE_SERVICE_ROLE_KEY).update(`club-offer:${s}`).digest('hex').slice(0, 20);
 /** Link assinado do canal (e-mail/membros) para um cliente: ninguém consegue inventar o desconto. Vale 7 dias. */
-export function channelToken(customerId: string, channel: Channel, days = 7, contact = false) {
+export function channelToken(customerId: string, channel: Channel, days = 7, contact = false, followup = false) {
   const exp = Math.floor(Date.now() / 1000) + days * 86_400;
   // "i": contato importado (checkout antigo), o id é da lista de e-mail (email_contacts); o desconto é o do e-mail
-  const base = `${customerId}.${contact ? 'i' : channel[0]}.${exp}`;
+  // "j": o mesmo contato no 2º/3º e-mail da sequência (desconto maior, o da sequência)
+  const base = `${customerId}.${followup ? 'j' : contact ? 'i' : channel[0]}.${exp}`;
   return `${base}.${sig(base)}`;
 }
-export function readChannelToken(t: unknown): { customerId: string; channel: Channel; exp: number; contact?: boolean } | null {
+export function readChannelToken(t: unknown): { customerId: string; channel: Channel; exp: number; contact?: boolean; followup?: boolean } | null {
   if (typeof t !== 'string' || t.length > 120) return null;
-  const m = /^([0-9a-f-]{36})\.([btmei])\.(\d{9,11})\.([0-9a-f]{20})$/.exec(t);
+  const m = /^([0-9a-f-]{36})\.([btmeij])\.(\d{9,11})\.([0-9a-f]{20})$/.exec(t);
   if (!m) return null;
   const base = `${m[1]}.${m[2]}.${m[3]}`;
   const good = sig(base);
   if (!crypto.timingSafeEqual(Buffer.from(m[4]), Buffer.from(good))) return null;
   if (Number(m[3]) * 1000 < Date.now()) return null;
-  const channel = ({ b: 'bump', t: 'thanks', m: 'members', e: 'email', i: 'email' } as const)[m[2] as 'b' | 't' | 'm' | 'e' | 'i'];
-  return { customerId: m[1], channel, exp: Number(m[3]), ...(m[2] === 'i' ? { contact: true } : {}) };
+  const channel = ({ b: 'bump', t: 'thanks', m: 'members', e: 'email', i: 'email', j: 'email' } as const)[m[2] as 'b' | 't' | 'm' | 'e' | 'i' | 'j'];
+  return { customerId: m[1], channel, exp: Number(m[3]), ...(m[2] === 'i' || m[2] === 'j' ? { contact: true } : {}), ...(m[2] === 'j' ? { followup: true } : {}) };
 }
 export async function clubOfferUrl(customerId: string, channel: Channel) {
   const cfg = await getClubOffer();
@@ -224,18 +243,19 @@ export async function clubOfferDiscount(pageSlug: string, q: { o?: unknown; co?:
     }
   }
   if (!channel || (!cfg.channels[channel] && !importedLink)) return null;
-  const percent = cfg.discounts[channel];
+  // 2º/3º e-mail da sequência da lista: o desconto maior da sequência
+  const percent = tok?.followup ? cfg.imported.followup.clubPercent : cfg.discounts[channel];
   if (!percent) return null;
   const p = await clubProduct(cfg);
   if (!p) return null;
-  return { first_cents: withDiscount(p.monthly_cents, percent), until, percent, channel, monthly_cents: p.monthly_cents as number };
+  return { first_cents: withDiscount(p.monthly_cents, percent), until, percent, channel, couponTag: tok?.followup ? 'email2' : channel, monthly_cents: p.monthly_cents as number };
 }
 
 /** Cupom do canal (criado sozinho, código aleatório que nunca aparece): desconto fixo no checkout do Clube. */
-export async function clubOfferCoupon(checkoutId: string, orgId: string | null, offCents: number, channel: Channel) {
+export async function clubOfferCoupon(checkoutId: string, orgId: string | null, offCents: number, channel: Channel, couponTag: string = channel) {
   if (offCents <= 0) return null;
   const cfg = await getClubOffer();
-  const tag = `${channel}-${checkoutId.slice(0, 8)}`;
+  const tag = `${couponTag}-${checkoutId.slice(0, 8)}`;
   let code = cfg.coupons?.[tag];
   if (!code) {
     code = `CLUBE-${Array.from(crypto.randomBytes(10), (b) => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('')}`;
@@ -592,4 +612,127 @@ export async function sendImportedTest(to: string) {
   const { sendReturningEmail } = await import('./email.js');
   const ok = await sendReturningEmail(mail, `imp-test-${Date.now()}`, 'imported_email_test');
   return { ok, message: ok ? `Teste enviado para ${to} (exemplo: quem comprou ${c.last_product ?? 'um material'})` : 'Não foi possível enviar: confira o e-mail em Integrações' };
+}
+
+// ------------------------------------------------------------------ sequência da lista (2º e 3º e-mail)
+/** Monta o 2º/3º e-mail de um contato: o Clube com o desconto maior da sequência (link "j", só pelo e-mail). */
+async function followupMailFor(c: Contact, step: 2 | 3, to?: string) {
+  const cfg = await getClubOffer();
+  const f = cfg.imported.followup;
+  const club = await clubProduct(cfg);
+  if (!club || !(to ?? c.email)) return null;
+  const days = step === 2 ? Math.max(1, f.days3 - f.days2) : 2; // o link vale até o próximo e-mail (o último, 2 dias)
+  return {
+    to: (to ?? c.email)!,
+    name: c.first_name || c.name || '',
+    boughtName: c.last_product || 'um material',
+    step: step === 2 ? ('downsell' as const) : ('last' as const),
+    subject: step === 2 ? f.subject2 : f.subject3,
+    text: step === 2 ? f.text2 : f.text3,
+    style: step === 2 ? f.style2 : f.style3,
+    signature: cfg.imported.signature || undefined,
+    offer: {
+      name: club.name as string,
+      image: club.image_url ? String(club.image_url).split('#')[0] : null,
+      priceCents: withDiscount(club.monthly_cents, f.clubPercent),
+      compareCents: club.monthly_cents as number,
+      url: `${env.PUBLIC_URL}/oferta/${cfg.page_slug}?co=${channelToken(c.id, 'email', days, true, true)}&utm_source=email&utm_medium=retorno&utm_campaign=clube${step}`,
+    },
+  };
+}
+
+/**
+ * Rodado pelos jobs (das 7h às 23h): quem recebeu o 1º e-mail há `days2` dias e não comprou recebe o 2º;
+ * há `days3` dias, o 3º. Até 40 por rodada e o "máximo por dia" do envio. Pula descadastrados, quem comprou
+ * depois do 1º e-mail e quem já tem o Clube.
+ */
+export async function sendImportedFollowups(now = Date.now()) {
+  const cfg = await getClubOffer();
+  const f = cfg.imported.followup;
+  if (!f.enabled) return 0;
+  const h = spHour(now);
+  if (h < 7 || h >= 23) return 0;
+  const dayStart = new Date(spDayStart(now)).toISOString();
+  const { count: today } = await supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'imported_followup').gte('created_at', dayStart);
+  let room = Math.min(40, cfg.imported.maxPerDay - (today ?? 0));
+  if (room <= 0) return 0;
+  const { isUnsubscribed, sendFunnelEmail } = await import('./email.js');
+  const { fixEmailDomain, domainAcceptsMail } = await import('./emailContacts.js');
+  let sent = 0;
+  for (const step of [3, 2] as const) {
+    const days = step === 2 ? f.days2 : f.days3;
+    const until = new Date(now - days * 86_400_000).toISOString();
+    for (let page = 0; page < 20 && room > 0; page++) {
+      // quem recebeu o 1º e-mail há pelo menos `days` dias
+      const { data: firsts } = await supabase.from('events').select('session_id, created_at').eq('type', 'imported_email').lt('created_at', until).order('created_at', { ascending: true }).range(page * 1000, page * 1000 + 999);
+      const rows = ((firsts ?? []) as any[]).filter((e) => /^c:/.test(e.session_id));
+      if (!rows.length) break;
+      const refs = rows.map((e) => e.session_id as string);
+      const done = new Map<string, Map<number, string>>(); // contato → etapa → quando saiu
+      for (let i = 0; i < refs.length; i += 200) {
+        const { data: fu } = await supabase.from('events').select('session_id, data, created_at').eq('type', 'imported_followup').in('session_id', refs.slice(i, i + 200));
+        for (const e of (fu ?? []) as any[]) (done.get(e.session_id) ?? done.set(e.session_id, new Map()).get(e.session_id)!).set(Number(e.data?.step), e.created_at);
+      }
+      for (const e of rows) {
+        if (room <= 0) break;
+        const got = done.get(e.session_id) ?? new Map<number, string>();
+        if (got.has(step)) continue;
+        // o 3º só depois do 2º, com o mesmo intervalo entre eles (days3 − days2)
+        if (step === 3 && (!got.has(2) || new Date(got.get(2)!).getTime() > now - (f.days3 - f.days2) * 86_400_000)) continue;
+        const id = String(e.session_id).slice(2);
+        const { data: ct } = await supabase.from('email_contacts').select('id, name, first_name, email, last_product, last_purchase').eq('id', id).maybeSingle();
+        const c = ct as Contact | null;
+        const mark = (extra: Record<string, unknown> = {}) => supabase.from('events').insert({ type: 'imported_followup', session_id: e.session_id, data: { step, ...extra } });
+        if (!c?.email) {
+          await mark({ skipped: 'sem_contato' });
+          continue;
+        }
+        c.email = fixEmailDomain(c.email);
+        // comprou depois do 1º e-mail ou já tem o Clube: a sequência para
+        const { data: cust } = await supabase.from('customers').select('id').eq('email', c.email).maybeSingle();
+        if ((cust as any)?.id) {
+          const { data: paid } = await supabase.from('orders').select('id').eq('customer_id', (cust as any).id).eq('status', 'paid').gte('paid_at', e.created_at).limit(1);
+          if (paid?.length || (await ownsClub((cust as any).id))) {
+            await mark({ skipped: 'comprou' });
+            continue;
+          }
+        }
+        if ((await isUnsubscribed(c.email)) || !(await domainAcceptsMail(c.email))) {
+          await mark({ skipped: 'descadastrado_ou_invalido' });
+          continue;
+        }
+        const mail = await followupMailFor(c, step);
+        if (!mail) return sent;
+        await mark();
+        await sendFunnelEmail(mail, null as any, `imp${step}-${c.id}`).catch((err) => logger.warn({ err: err?.message }, 'Sequência da lista: envio falhou'));
+        sent++;
+        room--;
+      }
+      if ((firsts ?? []).length < 1000) break;
+    }
+  }
+  return sent;
+}
+
+/** Números da sequência: enviados e quem clicou em cada e-mail. */
+export async function importedFollowupStats() {
+  const out: Record<'2' | '3', { sent: number; clicked: number }> = { '2': { sent: 0, clicked: 0 }, '3': { sent: 0, clicked: 0 } };
+  for (const step of ['2', '3'] as const) {
+    const { data: ev } = await supabase.from('events').select('data').eq('type', 'imported_followup').limit(100000);
+    out[step].sent = ((ev ?? []) as any[]).filter((x) => String(x.data?.step) === step && !x.data?.skipped).length;
+    const { data: cl } = await supabase.from('events').select('session_id').eq('type', 'email_click').like('session_id', `imp${step}-%`).limit(100000);
+    out[step].clicked = new Set(((cl ?? []) as any[]).map((x) => x.session_id)).size;
+  }
+  return out;
+}
+
+/** Teste do 2º/3º e-mail: contato mais recente como exemplo, só para o e-mail informado. */
+export async function sendImportedFollowupTest(to: string, step: 2 | 3) {
+  const { data } = await supabase.from('email_contacts').select('id, name, first_name, email, last_product, last_purchase').not('last_product', 'is', null).order('last_purchase', { ascending: false, nullsFirst: false }).limit(1);
+  const c = (data?.[0] as Contact) ?? { id: '00000000-0000-4000-8000-000000000000', name: 'Cliente Teste', first_name: 'Cliente', email: to, last_product: null, last_purchase: null };
+  const mail = await followupMailFor(c, step, to);
+  if (!mail) return { ok: false, message: 'Clube não encontrado' };
+  const { sendFunnelEmail } = await import('./email.js');
+  const ok = await sendFunnelEmail(mail, null as any, `imp-test-${Date.now()}`);
+  return { ok, message: ok ? `Teste do ${step}º e-mail enviado para ${to}` : 'Não foi possível enviar: confira o e-mail em Integrações' };
 }

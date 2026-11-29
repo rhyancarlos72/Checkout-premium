@@ -145,12 +145,12 @@ async function offerCustomer(q: { wa?: unknown; o?: unknown; co?: unknown }) {
  * Desconto do 1º mês na página: última chamada do WhatsApp (?wa=) ou oferta do Clube pelo canal
  * (pedido pago ?o= → página de obrigado; link assinado ?co= → e-mail/área de membros).
  */
-export async function offerDiscount(q: { wa?: unknown; o?: unknown; co?: unknown }, slug?: string): Promise<{ first_cents: number; until: string; channel?: string } | null> {
+export async function offerDiscount(q: { wa?: unknown; o?: unknown; co?: unknown }, slug?: string): Promise<{ first_cents: number; until: string; channel?: string; couponTag?: string } | null> {
   const u2 = await upsell2Discount(q.wa).catch(() => null);
   if (u2) return u2;
   if (!slug) return null;
   const c = await clubOfferDiscount(slug, q).catch(() => null);
-  return c ? { first_cents: c.first_cents, until: c.until, channel: c.channel } : null;
+  return c ? { first_cents: c.first_cents, until: c.until, channel: c.channel, couponTag: c.couponTag } : null;
 }
 
 export async function offerPrefill(q: { wa?: unknown; o?: unknown; co?: unknown }) {
@@ -182,7 +182,7 @@ export async function buyOffer(
     // oferta do Clube: desconto = preço do checkout − 1º mês do canal
     const { loadCheckout } = await import('./orders.js');
     const ck = await loadCheckout(p.checkout.slug);
-    coupon = await clubOfferCoupon(ck.id, ck.org_id ?? null, ck.price_cents - disc.first_cents, disc.channel as any).catch(() => null);
+    coupon = await clubOfferCoupon(ck.id, ck.org_id ?? null, ck.price_cents - disc.first_cents, disc.channel as any, disc.couponTag ?? disc.channel).catch(() => null);
   }
   const tracking = body.tracking && typeof body.tracking === 'object' ? (body.tracking as Record<string, unknown>) : {};
   return createOrder(

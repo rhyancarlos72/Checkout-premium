@@ -1706,7 +1706,13 @@ adminRouter.get('/club-offer', async (_req, res) => {
     pix_auto: pixAutoConfig().enabled,
     emails_30d: emails ?? 0,
     imported: await (await import('../services/clubOffer.js')).importedStats(),
+    followup: await (await import('../services/clubOffer.js')).importedFollowupStats().catch(() => null),
   });
+});
+adminRouter.post('/club-offer/imported/followup-test', async (req, res) => {
+  const b = z.object({ to: z.string().trim().email('E-mail inválido'), step: z.union([z.literal(2), z.literal(3)]) }).parse(req.body);
+  const { sendImportedFollowupTest } = await import('../services/clubOffer.js');
+  res.json(await sendImportedFollowupTest(b.to, b.step));
 });
 adminRouter.post('/club-offer/imported/test', async (req, res) => {
   const to = z.object({ to: z.string().trim().email('E-mail inválido') }).parse(req.body).to;

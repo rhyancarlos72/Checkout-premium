@@ -10,12 +10,13 @@ import { brl } from '@/lib/format';
  * Páginas upsell → Lista de e-mail: tudo do e-mail para a sua lista (checkout antigo, WooCommerce…) num lugar só.
  * Listas = subir o CSV (só o e-mail é obrigatório). Envio = o e-mail (estilo, ritmo, teste). Resultados = funil e UTMs do e-mail.
  */
-type Imported = { enabled: boolean; startPerDay: number; rampPerDay: number; maxPerDay: number; productLabel: string; style: 'pincel' | 'pessoal' | 'visual'; recommend: boolean; signature: string; productMap: Rule[]; clubItems: string[]; startedAt: string | null; paused_reason: string | null };
+type Followup = { enabled: boolean; days2: number; days3: number; clubPercent: number; subject2: string; text2: string; style2: 'pessoal' | 'misto' | 'pincel'; subject3: string; text3: string; style3: 'pessoal' | 'misto' | 'pincel' };
+type Imported = { followup: Followup; enabled: boolean; startPerDay: number; rampPerDay: number; maxPerDay: number; productLabel: string; style: 'pincel' | 'pessoal' | 'visual'; recommend: boolean; signature: string; productMap: Rule[]; clubItems: string[]; startedAt: string | null; paused_reason: string | null };
 /** produto parecido: nome comprado → produto da loja, e os recomendados do grupo */
 type Rule = { from: string; to: string; recs: string[] };
 type FunnelData = { opened: number; clicked: number; orders: number; paid: number; revenue_cents: number };
 type Stats = { sent: number; today: number; quota: number; contacts: number; remaining: number; enabled: boolean; paused_reason: string | null; status?: string; funnel?: FunnelData };
-type ClubData = { config: { discounts: { email: number }; imported: Imported }; imported: Stats };
+type ClubData = { config: { discounts: { email: number }; imported: Imported }; imported: Stats; product: { monthly_cents: number } | null; followup: Record<'2' | '3', { sent: number; clicked: number }> | null };
 type Lists = { ready: boolean; total: number; sent: number; lists: { name: string; total: number; sent: number }[] };
 type Report = { rows: { medium: string; campaign: string; clicked: number; orders: number; paid: number; revenue_cents: number; conversion: number }[]; total: { clicked: number; orders: number; paid: number; revenue_cents: number; conversion: number } };
 
@@ -215,6 +216,7 @@ function SendingTab() {
     <div className="space-y-4">
       {toast.node}
       <SendingBox im={im} setIm={setIm} discount={q.data.config.discounts.email} stats={q.data.imported} />
+      <FollowupBox f={im.followup} set={(x) => setIm({ ...im, followup: { ...im.followup, ...x } })} monthly={q.data.product?.monthly_cents ?? 0} stats={q.data.followup} />
       <div className="flex justify-end">
         <Button loading={save.isPending} disabled={!dirty} onClick={() => save.mutate(im)}>Salvar envio</Button>
       </div>
@@ -430,6 +432,56 @@ function SimilarMap({ value, onChange }: { value: Rule[]; onChange: (v: Rule[]) 
         ))}
       </div>
       {value.length < 30 && <button type="button" className="mt-2 text-xs font-semibold text-blue-600 hover:underline" onClick={() => onChange([...value, { from: '', to: '', recs: [] }])}>+ Adicionar</button>}
+    </div>
+  );
+}
+
+/** Sequência da lista: 2º e-mail (condição melhor) e 3º (última chance) para quem recebeu o 1º e não comprou. */
+function FollowupBox({ f, set, monthly, stats }: { f: Followup; set: (x: Partial<Followup>) => void; monthly: number; stats: Record<'2' | '3', { sent: number; clicked: number }> | null }) {
+  const toast = useToast();
+  const [to, setTo] = useState('');
+  const test = useMutation({
+    mutationFn: (step: 2 | 3) => adminApi.post<{ ok: boolean; message: string }>('/club-offer/imported/followup-test', { to: to.trim(), step }),
+    onSuccess: (r) => (r.ok ? toast.ok(r.message) : toast.err(r.message)),
+    onError: (e) => toast.err(e instanceof ApiError ? e.message : 'Erro'),
+  });
+  const first = monthly ? Math.max(100, Math.round((monthly * (100 - f.clubPercent)) / 100)) : 0;
+  const styleSel = (v: Followup['style2'], on: (v: Followup['style2']) => void) => (
+    <Select value={v} onChange={(e) => on(e.target.value as Followup['style2'])}>
+      <option value="misto">Pessoal com foto</option>
+      <option value="pessoal">Pessoal (só texto)</option>
+      <option value="pincel">Pincel (foto, preço e botão)</option>
+    </Select>
+  );
+  return (
+    <div className="rounded-xl border border-violet-200 bg-violet-50/50 p-4">
+      {toast.node}
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <p className="font-semibold">Sequência: 2º e 3º e-mail (para quem não comprou)</p>
+          <p className="mt-1 text-xs text-zinc-600">Quem recebeu o 1º e-mail e não comprou recebe o Clube com um desconto maior: o 2º e-mail (condição melhor) e, depois, o 3º (última chance). O desconto vale só pelo link do e-mail. Para quando a pessoa compra, se descadastra ou já tem o Clube. Envio das 7h às 23h, dentro do “Máximo por dia”. Use {'{nome}'}, {'{produto}'} (o que comprou) e {'{oferta}'}.</p>
+        </div>
+        <Switch checked={f.enabled} onChange={(v) => set({ enabled: v })} label={f.enabled ? 'Ligada' : 'Desligada'} />
+      </div>
+      <div className="mt-3 grid grid-cols-3 gap-3">
+        <Field label="Desconto (%)" hint={first ? `1º mês por ${brl(first)}` : undefined}><Input type="number" min={1} max={90} value={f.clubPercent} onChange={(e) => set({ clubPercent: Math.min(90, Math.max(1, Number(e.target.value) || 1)) })} /></Field>
+        <Field label="2º e-mail após (dias)"><Input type="number" min={1} max={60} value={f.days2} onChange={(e) => set({ days2: Math.max(1, Number(e.target.value) || 1) })} /></Field>
+        <Field label="3º e-mail após (dias)"><Input type="number" min={2} max={90} value={f.days3} onChange={(e) => set({ days3: Math.max(f.days2 + 1, Number(e.target.value) || 2) })} /></Field>
+      </div>
+      <div className="mt-3 grid gap-3 lg:grid-cols-2">
+        {([2, 3] as const).map((n) => (
+          <div key={n} className="rounded-xl border border-violet-200 bg-white p-3">
+            <p className="font-semibold">{n === 2 ? '2º e-mail: condição melhor' : '3º e-mail: última chance'}</p>
+            {stats && <p className="text-xs font-medium text-zinc-600">{stats[String(n) as '2' | '3'].sent} enviados · {stats[String(n) as '2' | '3'].clicked} clicaram</p>}
+            <Field label="Estilo" className="mt-2">{styleSel(n === 2 ? f.style2 : f.style3, (v) => set(n === 2 ? { style2: v } : { style3: v }))}</Field>
+            <Field label="Assunto" className="mt-2"><Input value={n === 2 ? f.subject2 : f.subject3} maxLength={140} onChange={(e) => set(n === 2 ? { subject2: e.target.value } : { subject3: e.target.value })} /></Field>
+            <Field label="Texto" className="mt-2"><Textarea rows={5} value={n === 2 ? f.text2 : f.text3} maxLength={2000} onChange={(e) => set(n === 2 ? { text2: e.target.value } : { text3: e.target.value })} /></Field>
+            <Button variant="secondary" className="mt-2" loading={test.isPending && test.variables === n} disabled={!/@/.test(to)} onClick={() => test.mutate(n)}>Testar o {n}º e-mail</Button>
+          </div>
+        ))}
+      </div>
+      <Field label="E-mail para os testes" className="mt-3 max-w-sm"><Input type="email" value={to} onChange={(e) => setTo(e.target.value)} placeholder="seu@email.com" /></Field>
+      <p className="mt-1 text-[11px] text-zinc-500">Ligar ou mudar a sequência exige clicar em “Salvar envio”.</p>
     </div>
   );
 }

@@ -150,6 +150,8 @@ export async function runJobs() {
     await runUpsellBackfill().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Upsell para compradores antigos falhou'));
     // e-mail para os contatos importados (envio gradual, só das 8h às 20h)
     await import('./clubOffer.js').then((m) => m.sendImportedEmails()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'E-mail para importados falhou'));
+    // sequência da lista: 2º (condição melhor) e 3º (última chance) para quem não comprou
+    await import('./clubOffer.js').then((m) => m.sendImportedFollowups()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'Sequência da lista falhou'));
     // oferta do Clube por e-mail (algumas horas depois da compra)
     await import('./clubOffer.js').then((m) => m.sendClubOfferEmails()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'E-mail da oferta do Clube falhou'));
     // funil por e-mail: upsell (3 h), downsell (24 h) e última chance (3 dias) para quem não levou

@@ -1231,6 +1231,22 @@ describe('marketplace multiusuário', () => {
       expect(pre).toMatchObject({ customer: { email: 'imp1@x.com', name: 'Contato 1' }, discount: { first_cents: 650, channel: 'email' } });
       const stats = (await as('owner', 'GET', '/api/admin/club-offer')).body.imported;
       expect(stats).toMatchObject({ sent: 4, contacts: 4, remaining: 0 });
+      // sequência: quem não comprou recebe o 2º e, depois, o 3º e-mail (Clube com desconto maior, só pelo link)
+      const cur = (await as('owner', 'GET', '/api/admin/club-offer')).body.config.imported;
+      const putF = await as('owner', 'PUT', '/api/admin/email-list/sending', { ...cur, followup: { enabled: true, days2: 3, days3: 7, clubPercent: 50 } });
+      expect(putF.status, JSON.stringify(putF.body)).toBe(200);
+      co.clearClubOfferCache();
+      const t2 = Date.now() + 4 * 86_400_000;
+      const t2noon = t2 - (t2 % 86_400_000) + 15 * 3600_000; // 12h em Brasília, 4 dias depois
+      const fsent = () => db.events.filter((e) => e.type === 'imported_followup' && !e.data?.skipped).map((e) => `${e.data.step}:${e.session_id.slice(-1)}`);
+      expect(await co.sendImportedFollowups(t2noon)).toBe(3); // contatos 1, 2 e 4 (o 3 se descadastrou)
+      expect(fsent().sort()).toEqual(['2:1', '2:2', '2:4']);
+      expect(await co.sendImportedFollowups(t2noon)).toBe(0); // não repete e o 3º espera o intervalo
+      expect(await co.sendImportedFollowups(t2noon + 4 * 86_400_000)).toBe(3);
+      expect(fsent().filter((x) => x.startsWith('3:'))).toHaveLength(3);
+      const tokF = co.channelToken('0f000000-0000-4000-8000-000000000001', 'email', 3, true, true);
+      const preF = (await api('GET', `/api/public/offers/clube-imp/prefill?co=${tokF}`)).body;
+      expect(preF).toMatchObject({ customer: { email: 'imp1@x.com' }, discount: { first_cents: 500 } }); // 50% no 1º mês
     } finally {
       Object.assign(p1, saved.p1);
       Object.assign(p3, saved.p3);
@@ -1240,7 +1256,7 @@ describe('marketplace multiusuário', () => {
       db.checkouts = db.checkouts.filter((c) => c.id !== CKC);
       db.upsell_pages = db.upsell_pages.filter((x) => x.slug !== 'clube-imp');
       db.settings = db.settings.filter((x) => x.key !== 'club_offer');
-      db.events = db.events.filter((e) => e.type !== 'imported_email' && e.session_id !== 'imp3@x.com');
+      db.events = db.events.filter((e) => e.type !== 'imported_email' && e.type !== 'imported_followup' && e.session_id !== 'imp3@x.com');
       co.clearClubOfferCache();
     }
   });
