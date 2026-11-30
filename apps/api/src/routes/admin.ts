@@ -689,21 +689,25 @@ adminRouter.post('/orders/:id/recovery-email', async (req, res) => {
   if (!o) throw new HttpError(404, 'Pedido não encontrado');
   if (o.status !== 'pending' && o.status !== 'expired') throw new HttpError(400, 'Só pedidos pendentes recebem recuperação');
 
-  // e-mail
-  let email: { ok: boolean; text: string };
-  if (!mailConfig().configured) email = { ok: false, text: 'e-mail: SMTP não configurado' };
-  else if (!o.customer?.email || !o.checkout) email = { ok: false, text: 'e-mail: pedido sem e-mail do cliente' };
-  else if (await sendRecoveryForOrder(o)) email = { ok: true, text: `e-mail enviado para ${o.customer.email}` };
-  else {
-    // mostra o motivo real (ex.: senha do SMTP recusada, cliente descadastrado)
+  // e-mail e WhatsApp AO MESMO TEMPO, com tempo máximo de resposta: o botão não fica rodando; o que ainda não
+  // terminou continua em segundo plano e sai em instantes
+  const LIMIT = 20_000;
+  const late = <T,>(p: Promise<T>, fallback: T) => Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), LIMIT))]);
+  const emailJob = (async (): Promise<{ ok: boolean; text: string }> => {
+    if (!mailConfig().configured) return { ok: false, text: 'e-mail: SMTP não configurado' };
+    if (!o.customer?.email || !o.checkout) return { ok: false, text: 'e-mail: pedido sem e-mail do cliente' };
+    if (await sendRecoveryForOrder(o)) return { ok: true, text: `e-mail enviado para ${o.customer.email}` };
+    // mostra o motivo real (ex.: senha do SMTP recusada, limite do servidor, cliente descadastrado)
     const { data: last } = await supabase.from('integration_logs').select('message').eq('order_id', id).eq('integration', 'email').eq('event', 'recovery').order('created_at', { ascending: false }).limit(1).maybeSingle();
     const why = String((last as any)?.message ?? '');
-    const hint = /auth|535|credentials|password|login/i.test(why) ? ' (confira usuário e senha do SMTP)' : /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|timeout/i.test(why) ? ' (confira servidor e porta do SMTP)' : '';
-    email = { ok: false, text: `e-mail não enviado${why ? `: ${why}` : ''}${hint}` };
-  }
-
-  // WhatsApp (mesmo número e mensagem dos lembretes automáticos, com o código Pix em seguida)
-  const wa = await sendWhatsAppRecoveryNow(id).catch((e) => ({ ok: false, message: String(e?.message ?? e) }));
+    const hint = /auth|535|credentials|password|login/i.test(why) ? ' (confira usuário e senha do SMTP)' : /ratelimit|4\.7\.1/i.test(why) ? ' (limite por hora da Hostinger: tente de novo em alguns minutos)' : /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|timeout/i.test(why) ? ' (confira servidor e porta do SMTP)' : '';
+    return { ok: false, text: `e-mail não enviado${why ? `: ${why}` : ''}${hint}` };
+  })().catch((e) => ({ ok: false, text: `e-mail não enviado: ${String(e?.message ?? e)}` }));
+  const waJob = sendWhatsAppRecoveryNow(id).catch((e) => ({ ok: false, message: String(e?.message ?? e) }));
+  const [email, wa] = await Promise.all([
+    late(emailJob, { ok: true, text: 'e-mail sendo enviado (sai em instantes)' }),
+    late(waJob, { ok: true, message: 'sendo enviado (sai em instantes)' }),
+  ]);
   const waText = wa.ok ? `WhatsApp enviado (${wa.message})` : `WhatsApp não enviado: ${wa.message}`;
 
   const ok = email.ok || wa.ok;

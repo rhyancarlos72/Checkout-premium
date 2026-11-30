@@ -11,7 +11,23 @@ function getTransporter() {
   const m = mailConfig();
   if (!m.configured) return null;
   if (!transporter || transporter.key !== m.key) {
-    transporter = { key: m.key, t: nodemailer.createTransport({ host: m.host, port: m.port, secure: m.secure, auth: { user: m.user, pass: m.pass } }) };
+    transporter = {
+      key: m.key,
+      t: nodemailer.createTransport({
+        host: m.host,
+        port: m.port,
+        secure: m.secure,
+        auth: { user: m.user, pass: m.pass },
+        // conexão reaproveitada (antes abria uma nova a cada e-mail: mais lento e conta no limite da Hostinger)
+        pool: true,
+        maxConnections: 3,
+        maxMessages: 100,
+        // sem isto o padrão é esperar até 2 min para conectar e 10 min sem resposta (o botão "Recuperar" ficava rodando)
+        connectionTimeout: 15_000,
+        greetingTimeout: 10_000,
+        socketTimeout: 30_000,
+      }),
+    };
   }
   return transporter.t;
 }
