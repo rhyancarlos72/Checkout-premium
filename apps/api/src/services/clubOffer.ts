@@ -289,6 +289,8 @@ export async function ownsClub(customerId: string) {
 export async function sendClubOfferEmails(now = Date.now()) {
   const cfg = await getClubOffer();
   if (!cfg.enabled || !cfg.channels.email) return 0;
+  const { marketingRoom } = await import('./email.js');
+  if ((await marketingRoom(now)) <= 0) return 0; // limite do servidor de e-mail: o de acesso tem prioridade
   const p = await clubProduct(cfg);
   if (!p) return 0;
   const { data: page } = await supabase.from('upsell_pages').select('slug, active').eq('slug', cfg.page_slug).maybeSingle();
@@ -502,7 +504,11 @@ export async function importedStats(now = Date.now()) {
   const quota = importedQuota(cfg, now);
   // situação em palavras para o painel (por que está zerado, quando começa…)
   const h = spHour(now);
-  const status = !cfg.imported.enabled
+  const { marketingCooldown } = await import('./email.js');
+  const cool = marketingCooldown(now);
+  const status = cool && cfg.imported.enabled
+    ? `Esperando: o servidor de e-mail (Hostinger) chegou no limite por hora. Volta sozinho às ${new Date(cool).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' })}. O e-mail de acesso dos compradores tem prioridade.`
+    : !cfg.imported.enabled
     ? 'Desligado: ligue “Enviando” e salve para começar.'
     : !(withEmail ?? 0)
       ? 'Sem e-mails na lista: suba o CSV em Listas.'
@@ -551,7 +557,9 @@ export async function sendImportedEmails(now = Date.now()) {
   if (h < SEND_FROM || h >= SEND_TO) return 0;
   if (!cfg.imported.startedAt) await store({ ...cfg, imported: { ...cfg.imported, startedAt: new Date(now).toISOString() } });
   const stats = await importedStats(now);
-  const room = Math.min(40, stats.quota - stats.today);
+  const { marketingRoom } = await import('./email.js');
+  // limite do servidor de e-mail: o que cabe nesta hora (e nada durante a pausa de 1 h depois de bater no limite)
+  const room = Math.min(40, stats.quota - stats.today, await marketingRoom(now));
   if (room <= 0) return 0;
   // anda pela lista (mais recentes primeiro) até achar contatos ainda não enviados
   const todo: Contact[] = [];
@@ -571,7 +579,7 @@ export async function sendImportedEmails(now = Date.now()) {
     }
     todo.push(...list.filter((c) => !sentIds.has(c.id)));
   }
-  const { isUnsubscribed, sendReturningEmail, emailConfigured } = await import('./email.js');
+  const { isUnsubscribed, sendReturningEmail, emailConfigured, marketingCooldown } = await import('./email.js');
   const { fixEmailDomain, domainAcceptsMail } = await import('./emailContacts.js');
   let sent = 0;
   for (const c of todo) {
@@ -591,17 +599,21 @@ export async function sendImportedEmails(now = Date.now()) {
     if (!mail) continue;
     const ok = await sendReturningEmail(mail, `imp-${c.id}`).catch(() => false);
     if (!ok && emailConfigured() && !(await isUnsubscribed(c.email!))) {
-      // falhou no envio (ex.: conexão com o servidor de e-mail caiu): volta para a fila e tenta de novo
-      // nas próximas rodadas, até 3 vezes (depois disso o endereço fica de fora)
-      await supabase.from('events').insert({ type: 'imported_email_fail', session_id: `c:${c.id}`, data: {} });
-      const { count: fails } = await supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'imported_email_fail').eq('session_id', `c:${c.id}`);
+      const limited = Boolean(marketingCooldown());
+      // falhou no envio: volta para a fila. Limite do servidor não é culpa do contato (sempre volta);
+      // outras falhas (ex.: conexão caiu) contam, até 3 vezes
+      if (!limited) await supabase.from('events').insert({ type: 'imported_email_fail', session_id: `c:${c.id}`, data: {} });
+      const { count: fails } = limited ? { count: 0 } : await supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'imported_email_fail').eq('session_id', `c:${c.id}`);
       if ((fails ?? 0) < 3) await supabase.from('events').delete().eq('type', 'imported_email').eq('session_id', `c:${c.id}`);
+      if (limited) break; // bateu no limite: para a rodada (volta em 1 hora)
     }
     sent++; // conta a tentativa (o erro fica no log e entra na pausa automática)
   }
   // pausa automática: muitos erros seguidos (servidor de e-mail recusando)
-  const { data: last } = await supabase.from('integration_logs').select('ok').eq('integration', 'email').eq('event', 'imported_email').order('created_at', { ascending: false }).limit(50);
-  const fails = ((last ?? []) as any[]).filter((l) => !l.ok).length;
+  const { data: last } = await supabase.from('integration_logs').select('ok, message').eq('integration', 'email').eq('event', 'imported_email').order('created_at', { ascending: false }).limit(50);
+  // limite do servidor e queda de conexão não desligam o envio (ele só espera); outras falhas sim (ex.: senha errada)
+  const { isRateLimitError } = await import('./email.js');
+  const fails = ((last ?? []) as any[]).filter((l) => !l.ok && !isRateLimitError(String(l.message ?? '')) && !/connection closed|ECONNRESET|ETIMEDOUT|timeout/i.test(String(l.message ?? ''))).length;
   if ((last ?? []).length >= 20 && fails / (last ?? []).length > 0.3) {
     const c2 = await getClubOffer();
     await store({ ...c2, imported: { ...c2.imported, enabled: false, paused_reason: `Pausado sozinho: ${fails} de ${(last ?? []).length} envios falharam. Confira o e-mail em Integrações.` } });
@@ -661,9 +673,9 @@ export async function sendImportedFollowups(now = Date.now()) {
   if (h < 7 || h >= 23) return 0;
   const dayStart = new Date(spDayStart(now)).toISOString();
   const { count: today } = await supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'imported_followup').gte('created_at', dayStart);
-  let room = Math.min(40, cfg.imported.maxPerDay - (today ?? 0));
+  const { isUnsubscribed, sendFunnelEmail, emailConfigured, marketingRoom, marketingCooldown } = await import('./email.js');
+  let room = Math.min(40, cfg.imported.maxPerDay - (today ?? 0), await marketingRoom(now));
   if (room <= 0) return 0;
-  const { isUnsubscribed, sendFunnelEmail, emailConfigured } = await import('./email.js');
   const { fixEmailDomain, domainAcceptsMail } = await import('./emailContacts.js');
   let sent = 0;
   for (const step of [3, 2] as const) {
@@ -713,10 +725,12 @@ export async function sendImportedFollowups(now = Date.now()) {
         await mark();
         const ok = await sendFunnelEmail(mail, null as any, `imp${step}-${c.id}`).catch((err) => (logger.warn({ err: err?.message }, 'Sequência da lista: envio falhou'), false));
         if (!ok && emailConfigured()) {
-          // falhou no envio: tira a marca para tentar de novo na próxima rodada (até 3 vezes)
-          await supabase.from('events').insert({ type: 'imported_email_fail', session_id: `${e.session_id}#${step}`, data: {} });
-          const { count: fails } = await supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'imported_email_fail').eq('session_id', `${e.session_id}#${step}`);
+          // falhou no envio: tira a marca para tentar de novo (limite do servidor sempre volta; outras falhas, até 3 vezes)
+          const limited = Boolean(marketingCooldown());
+          if (!limited) await supabase.from('events').insert({ type: 'imported_email_fail', session_id: `${e.session_id}#${step}`, data: {} });
+          const { count: fails } = limited ? { count: 0 } : await supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'imported_email_fail').eq('session_id', `${e.session_id}#${step}`);
           if ((fails ?? 0) < 3) await supabase.from('events').delete().eq('type', 'imported_followup').eq('session_id', e.session_id).eq('data->>step', String(step));
+          if (limited) return sent;
         }
         sent++;
         room--;

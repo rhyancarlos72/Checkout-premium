@@ -35,6 +35,31 @@ const button = (href: string, label: string, color = '#16a34a') =>
 
 type SendExtras = { text?: string; replyTo?: string; fromName?: string; headers?: Record<string, string> };
 
+// ------------------------------------------------------------------ limite do servidor de e-mail (Hostinger)
+/**
+ * A Hostinger limita quantos e-mails saem por hora ("451 4.7.1 Ratelimit … exceeded"). Quando isso acontece, os
+ * e-mails de MARKETING (lista, sequência, funil, oferta do Clube) param por 1 hora, para sobrar espaço para o que
+ * importa: o e-mail de acesso de quem comprou, a recuperação do Pix e o código de login.
+ */
+const MARKETING_EVENTS = ['imported_email', 'funnel_upsell', 'funnel_downsell', 'funnel_last', 'club_offer'];
+let coolUntil = 0;
+export const isRateLimitError = (msg: string) => /ratelimit|rate limit|4\.7\.1|too many (messages|recipients|connections)|sending limit|quota/i.test(msg);
+/** Marketing em pausa por causa do limite do servidor? (até quando, ou null) */
+export function marketingCooldown(now = Date.now()) {
+  return coolUntil > now ? new Date(coolUntil).toISOString() : null;
+}
+/**
+ * Quantos e-mails de marketing ainda podem sair nesta hora (limite configurável, padrão 150/h), para não
+ * bater no limite do servidor e não atrasar o e-mail de acesso dos compradores. 0 em pausa.
+ */
+export async function marketingRoom(now = Date.now()) {
+  if (marketingCooldown(now)) return 0;
+  const { data } = await supabase.from('settings').select('value').eq('key', 'email_limits').maybeSingle();
+  const perHour = Math.max(10, Math.min(2000, Number((data as any)?.value?.marketingPerHour) || 150));
+  const { count } = await supabase.from('integration_logs').select('id', { count: 'exact', head: true }).eq('integration', 'email').in('event', MARKETING_EVENTS).gte('created_at', new Date(now - 3600_000).toISOString());
+  return Math.max(0, perHour - (count ?? 0));
+}
+
 async function send(toRaw: string, subject: string, html: string, orderId: string, event: string, extras: SendExtras = {}) {
   // domínio digitado errado pelo cliente (gmail.con, g.mail.com, hormail.com…): envia para o endereço certo
   const { fixEmailDomain } = await import('./emailContacts.js');
@@ -62,6 +87,8 @@ async function send(toRaw: string, subject: string, html: string, orderId: strin
     return true;
   } catch (e: any) {
     logger.error({ err: e?.message, orderId }, 'Falha ao enviar e-mail');
+    // limite do servidor: segura o marketing por 1 hora (o e-mail de acesso continua tentando)
+    if (isRateLimitError(String(e?.message ?? ''))) coolUntil = Date.now() + 60 * 60_000;
     await supabase.from('integration_logs').insert({ integration: 'email', order_id: orderId, event, ok: false, message: String(e?.message ?? e).slice(0, 300) });
     return false;
   }

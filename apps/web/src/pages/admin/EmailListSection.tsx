@@ -216,6 +216,7 @@ function SendingTab() {
     <div className="space-y-4">
       {toast.node}
       <SendingBox im={im} setIm={setIm} discount={q.data.config.discounts.email} stats={q.data.imported} />
+      <LimitsBox />
       <FollowupBox f={im.followup} set={(x) => setIm({ ...im, followup: { ...im.followup, ...x } })} monthly={q.data.product?.monthly_cents ?? 0} stats={q.data.followup} />
       <div className="flex justify-end">
         <Button loading={save.isPending} disabled={!dirty} onClick={() => save.mutate(im)}>Salvar envio</Button>
@@ -482,6 +483,30 @@ function FollowupBox({ f, set, monthly, stats }: { f: Followup; set: (x: Partial
       </div>
       <Field label="E-mail para os testes" className="mt-3 max-w-sm"><Input type="email" value={to} onChange={(e) => setTo(e.target.value)} placeholder="seu@email.com" /></Field>
       <p className="mt-1 text-[11px] text-zinc-500">Ligar ou mudar a sequência exige clicar em “Salvar envio”.</p>
+    </div>
+  );
+}
+
+/** Limite de e-mails de marketing por hora: abaixo do limite da Hostinger, sobra espaço para o e-mail de acesso. */
+function LimitsBox() {
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['email-list', 'limits'], queryFn: () => adminApi.get<{ marketingPerHour: number }>('/email-list/limits') });
+  const [v, setV] = useState<number | null>(null);
+  const save = useMutation({
+    mutationFn: (n: number) => adminApi.put('/email-list/limits', { marketingPerHour: n }),
+    onSuccess: () => toast.ok('Limite por hora salvo'),
+    onError: (e) => toast.err(e instanceof ApiError ? e.message : 'Erro'),
+  });
+  const cur = v ?? q.data?.marketingPerHour ?? 150;
+  return (
+    <div className="rounded-xl border border-zinc-200 bg-white p-4">
+      {toast.node}
+      <p className="font-semibold">Limite por hora (todos os e-mails de oferta)</p>
+      <p className="mt-1 text-xs text-zinc-600">Lista, sequência, funil e oferta do Clube juntos. A Hostinger bloqueia por 1 hora quem passa do limite dela; ficando abaixo, o e-mail de acesso de quem compra nunca atrasa. Se o servidor recusar mesmo assim, as ofertas param 1 hora sozinhas e voltam depois.</p>
+      <div className="mt-3 flex items-end gap-2">
+        <Field label="E-mails de oferta por hora"><Input type="number" min={10} max={2000} value={cur} onChange={(e) => setV(Number(e.target.value))} className="w-32" /></Field>
+        <Button variant="secondary" loading={save.isPending} onClick={() => save.mutate(Math.min(2000, Math.max(10, Math.round(cur) || 150)))}>Salvar</Button>
+      </div>
     </div>
   );
 }

@@ -1837,6 +1837,16 @@ adminRouter.delete('/email-list/lists/:name', async (req, res) => {
   await deleteEmailList(String(req.params.name).slice(0, 80));
   res.json({ ok: true });
 });
+// limite de e-mails de marketing por hora (para não bater no limite do servidor e atrasar o e-mail de acesso)
+adminRouter.get('/email-list/limits', async (_req, res) => {
+  const { data } = await supabase.from('settings').select('value').eq('key', 'email_limits').maybeSingle();
+  res.json({ marketingPerHour: Number((data as any)?.value?.marketingPerHour) || 150 });
+});
+adminRouter.put('/email-list/limits', async (req, res) => {
+  const marketingPerHour = z.number().int().min(10).max(2000).parse(req.body?.marketingPerHour);
+  await supabase.from('settings').upsert({ key: 'email_limits', value: { marketingPerHour }, updated_at: new Date().toISOString() });
+  res.json({ marketingPerHour });
+});
 adminRouter.get('/email-list/report', async (_req, res) => {
   const { emailUtmReport } = await import('../services/emailContacts.js');
   res.json(await emailUtmReport());

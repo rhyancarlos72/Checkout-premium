@@ -86,7 +86,9 @@ export async function sendFunnelEmails(now = Date.now()) {
   if (!cfg.enabled) return 0;
   const h = spHour(now);
   if (h < 7 || h >= 23) return 0;
-  const { sendFunnelEmail, emailConfigured } = await import('./email.js');
+  const { sendFunnelEmail, emailConfigured, marketingRoom, marketingCooldown } = await import('./email.js');
+  let room = Math.min(40, await marketingRoom(now)); // limite do servidor de e-mail (o de acesso tem prioridade)
+  if (room <= 0) return 0;
   const { ownedProductIds } = await import('./members.js');
   let signature = cfg.signature;
   if (!signature) {
@@ -113,7 +115,7 @@ export async function sendFunnelEmails(now = Date.now()) {
     const { data: done } = await supabase.from('events').select('order_id, data').eq('type', 'funnel_email').in('order_id', list.map((o) => o.id));
     const already = new Set(((done ?? []) as any[]).filter((e) => e.data?.step === step).map((e) => e.order_id));
     for (const o of list) {
-      if (sent >= 40) return sent;
+      if (room <= 0) return sent;
       if (already.has(o.id)) continue;
       const main = (o.items ?? []).find((i: any) => i.kind === 'main');
       if (!main?.product_id) continue;
@@ -142,12 +144,15 @@ export async function sendFunnelEmails(now = Date.now()) {
         `fun-${step}-${o.id}`,
       ).catch((e) => (logger.warn({ err: e?.message }, 'Funil por e-mail: envio falhou'), false));
       if (!ok && emailConfigured()) {
-        // falhou no envio (conexão com o servidor de e-mail): tira a marca e tenta de novo na próxima rodada (até 3 vezes)
-        await supabase.from('events').insert({ order_id: o.id, checkout_id: o.checkout_id, type: 'funnel_email_fail', data: { step } });
-        const { data: fl } = await supabase.from('events').select('data').eq('order_id', o.id).eq('type', 'funnel_email_fail');
+        // falhou no envio: tira a marca e tenta de novo (limite do servidor sempre volta; outras falhas, até 3 vezes)
+        const limited = Boolean(marketingCooldown());
+        if (!limited) await supabase.from('events').insert({ order_id: o.id, checkout_id: o.checkout_id, type: 'funnel_email_fail', data: { step } });
+        const { data: fl } = limited ? { data: [] as any[] } : await supabase.from('events').select('data').eq('order_id', o.id).eq('type', 'funnel_email_fail');
         if (((fl ?? []) as any[]).filter((x) => x.data?.step === step).length < 3) await supabase.from('events').delete().eq('order_id', o.id).eq('type', 'funnel_email').eq('data->>step', step);
+        if (limited) return sent; // bateu no limite: para (volta em 1 hora)
       }
       sent++;
+      room--;
     }
   }
   return sent;
