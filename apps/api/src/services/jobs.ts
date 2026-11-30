@@ -131,9 +131,16 @@ export async function retryDeliveries() {
 }
 
 let running = false;
+let runningMkt = false;
 /** Momento da última execução dos jobs (exibido no diagnóstico do WhatsApp). */
 export let lastJobRunAt: number | null = null;
-export async function runJobs() {
+
+/**
+ * Rotinas rápidas e urgentes (a cada 1 min): conciliação do Pix, recuperação (e-mail + WhatsApp), entrega,
+ * Pixel, assinaturas e notas. Ficam SEPARADAS dos e-mails de oferta: antes rodavam na mesma fila e a recuperação
+ * esperava a lista/funil terminar de enviar (dezenas de e-mails), atrasando o lembrete do Pix.
+ */
+export async function runCoreJobs() {
   if (running) return;
   running = true;
   lastJobRunAt = Date.now();
@@ -146,9 +153,23 @@ export async function runJobs() {
     await retryDeliveries();
     await retryFailedTracking().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Reenvio de eventos falhou'));
     await runSubscriptionJobs().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Rotina das assinaturas falhou'));
+    await refreshPendingInvoices();
+    await retryClockErrors(); // nota recusada só pelo relógio do Emissor Nacional: tenta de novo sozinha
+  } catch (e) {
+    logger.error({ err: e }, 'Jobs falharam');
+  } finally {
+    running = false;
+  }
+}
+
+/** Ofertas e marketing (a cada 2 min, em paralelo às rotinas urgentes): podem demorar sem atrasar a recuperação. */
+export async function runMarketingJobs() {
+  if (runningMkt) return;
+  runningMkt = true;
+  try {
     await scheduleUpsell2().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Última chamada do upsell falhou'));
     await runUpsellBackfill().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Upsell para compradores antigos falhou'));
-    // e-mail para os contatos importados (envio gradual, só das 8h às 20h)
+    // e-mail para os contatos importados (envio gradual)
     await import('./clubOffer.js').then((m) => m.sendImportedEmails()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'E-mail para importados falhou'));
     // sequência da lista: 2º (condição melhor) e 3º (última chance) para quem não comprou
     await import('./clubOffer.js').then((m) => m.sendImportedFollowups()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'Sequência da lista falhou'));
@@ -162,13 +183,17 @@ export async function runJobs() {
       const c = await getClubAuto();
       if (c.product_id && c.category_ids.length && (!c.last_sync || Date.now() - new Date(c.last_sync.at).getTime() > 3600_000)) await syncClubAuto();
     })().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Clube automático falhou'));
-    await refreshPendingInvoices();
-    await retryClockErrors(); // nota recusada só pelo relógio do Emissor Nacional: tenta de novo sozinha
   } catch (e) {
-    logger.error({ err: e }, 'Jobs falharam');
+    logger.error({ err: e }, 'Jobs de marketing falharam');
   } finally {
-    running = false;
+    runningMkt = false;
   }
+}
+
+/** Tudo (usado pelo cron externo /api/jobs/run): as urgentes primeiro. */
+export async function runJobs() {
+  await runCoreJobs();
+  await runMarketingJobs();
 }
 
 /** Ao ligar o servidor: deixa em memória o que toda visita ao checkout usa (a 1ª visita não espera o banco). */
@@ -191,9 +216,12 @@ export function startJobs() {
   // roda uma vez ao iniciar, mesmo com os jobs desligados
   setTimeout(() => void restoreExpiredToPending().catch(() => {}), 5_000).unref();
   if (!env.JOBS_ENABLED || env.NODE_ENV === 'test') return;
-  setInterval(runJobs, 2 * 60 * 1000).unref();
+  // urgentes (Pix, recuperação, entrega) a cada 1 min; ofertas/marketing a cada 2 min, em paralelo
+  setInterval(() => void runCoreJobs(), 60 * 1000).unref();
+  setInterval(() => void runMarketingJobs(), 2 * 60 * 1000).unref();
   // fila dos áudios do WhatsApp: a cada 20 s (o áudio sai ~45 s depois do "posso falar com você?")
   setInterval(() => void processWaQueue(), 20_000).unref();
-  setTimeout(runJobs, 15_000).unref();
-  logger.info('Jobs de conciliação/recuperação ativos (a cada 2 min)');
+  setTimeout(() => void runCoreJobs(), 15_000).unref();
+  setTimeout(() => void runMarketingJobs(), 45_000).unref();
+  logger.info('Jobs ativos: recuperação/entrega a cada 1 min, ofertas a cada 2 min');
 }
