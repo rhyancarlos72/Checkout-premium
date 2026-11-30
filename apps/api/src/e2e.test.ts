@@ -1209,7 +1209,15 @@ describe('marketplace multiusuário', () => {
       const putR = await as('owner', 'PUT', '/api/admin/club-offer', { enabled: false, product_id: P3, page_slug: 'clube-imp', imported: { enabled: true, startPerDay: 2, rampPerDay: 1, maxPerDay: 10 } });
       expect(putR.status, JSON.stringify(putR.body)).toBe(200);
       const mail = await co.returningEmailFor(db.email_contacts[0] as any);
-      expect(mail!.product).toMatchObject({ name: p1.name, url: expect.stringMatching(/\/c\/[a-z0-9-]+\?utm_source=email/), bullets: ['Etiquetas novas para 2026', 'Editáveis no Canva'] });
+      expect(mail!.product).toMatchObject({ name: p1.name, url: expect.stringMatching(/\/c\/[a-z0-9-]+\?ct=[^&]+&utm_source=email/), bullets: ['Etiquetas novas para 2026', 'Editáveis no Canva'] });
+      // checkout já preenchido pelo código do link (sem dado pessoal na URL)
+      const ckUrl = mail!.product!.url;
+      expect(ckUrl).not.toContain('imp1');
+      const ct = ckUrl.match(/ct=([^&]+)/)![1];
+      const slug = ckUrl.match(/\/c\/([^?]+)/)![1];
+      expect((await api('GET', `/api/public/checkouts/${slug}/prefill?ct=${ct}`)).body).toEqual({ customer: { name: 'Contato 1', email: 'imp1@x.com', phone: '1190000001' } });
+      expect((await api('GET', `/api/public/checkouts/${slug}/prefill?ct=${ct.slice(0, -1)}0`)).body.customer).toBeNull(); // código adulterado
+      expect((await api('GET', `/api/public/checkouts/${slug}/prefill?ct=${co.channelToken('0f000000-0000-4000-8000-000000000001', 'email')}`)).body.customer).toBeNull(); // só código de contato da lista
       expect(mail!.club).toMatchObject({ percent: 35, firstCents: 650, monthlyCents: 1000 });
       expect((await co.returningEmailFor(db.email_contacts[1] as any))!.product).toBeNull(); // produto que não existe mais: só o Clube
       // fora do horário: espera

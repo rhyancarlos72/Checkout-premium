@@ -241,6 +241,14 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
         .then((o) => o.customer && reset({ name: o.customer.name, email: o.customer.email, phone: maskPhone(o.customer.phone ?? '') }))
         .catch(() => {});
     }
+    // veio do e-mail da lista (?ct=código assinado): já abre com nome, e-mail e WhatsApp do contato
+    const ct = params.get('ct');
+    if (!recover && ct && ct.length <= 120) {
+      publicApi
+        .get<{ customer: { name: string; email: string; phone: string } | null }>(`/checkouts/${checkout.slug}/prefill?ct=${encodeURIComponent(ct)}`)
+        .then((o) => o.customer && reset({ name: o.customer.name, email: o.customer.email, phone: maskPhone(o.customer.phone) }))
+        .catch(() => {});
+    }
   }, [checkout.slug]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Barra fixa no celular aparece só quando o botão principal sai da tela

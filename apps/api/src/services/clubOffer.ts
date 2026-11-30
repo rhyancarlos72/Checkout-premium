@@ -444,10 +444,12 @@ export async function returningEmailFor(c: Contact, to?: string) {
         ? await storePicks(prod.recs).catch(() => []) // escolhidos para o grupo (ex.: Guia PND → Mapas Mentais + Kit de Atividades)
         : await storeRecommendations(prod?.name ?? c.last_product, 3).catch(() => [])
       : [];
+  // código assinado (14 dias): o checkout troca por nome, e-mail e WhatsApp do contato — nada pessoal aberto no link
+  const ct = channelToken(c.id, 'email', 14, true);
   return {
     style: cfg.imported.style,
     // recomendados vão direto para o checkout do produto (oferta "exclusiva" do e-mail), não para a loja
-    recommended: recs.map((r) => ({ name: r.name, image: r.image, priceCents: r.priceCents, url: `${env.PUBLIC_URL}/c/${r.checkoutSlug}?utm_source=email&utm_medium=retorno&utm_campaign=recomendados` })),
+    recommended: recs.map((r) => ({ name: r.name, image: r.image, priceCents: r.priceCents, url: `${env.PUBLIC_URL}/c/${r.checkoutSlug}?ct=${ct}&utm_source=email&utm_medium=retorno&utm_campaign=recomendados` })),
     signature: cfg.imported.signature || undefined,
     to: (to ?? c.email)!,
     name: c.first_name || c.name || '',
@@ -458,7 +460,7 @@ export async function returningEmailFor(c: Contact, to?: string) {
           similar: prod.similar, // produto parecido (o comprado não está mais na loja)
           inClub: prod.inClub, // o material também está dentro do Clube
           image: prod.image_url ? String(prod.image_url).split('#')[0] : null,
-          url: `${env.PUBLIC_URL}${prod.page}?utm_source=email&utm_medium=retorno&utm_campaign=importados`,
+          url: `${env.PUBLIC_URL}${prod.page}?ct=${ct}&utm_source=email&utm_medium=retorno&utm_campaign=importados`,
           priceCents: prod.price,
           bullets: bullets.length ? bullets : ['Material completo, pronto para usar', 'Acesso imediato no e-mail e no WhatsApp', 'Pagamento único no Pix'],
           label: cfg.imported.productLabel,

@@ -12,6 +12,7 @@ import { getSettings } from '../services/settings.js';
 import { isOwnerOrg, ownerOrgId, runAsOrg } from '../lib/tenant.js';
 import { readTrackToken, unsubscribe, unsubscribeSig } from '../services/email.js';
 import { exitCode, exitOfferFor } from '../services/exitOffer.js';
+import { readChannelToken } from '../services/clubOffer.js';
 import { buyOffer, loadOffer, offerDiscount, offerPrefill, publicOffer } from '../services/offers.js';
 
 /** Cupom da última chamada (ULTIMA-…): vale só pelo link do WhatsApp, nunca digitado no checkout. */
@@ -129,6 +130,20 @@ publicRouter.get('/offers/:slug/prefill', pollLimiter, async (req, res) => {
   const q = { wa: req.query.wa, o: req.query.o, co: req.query.co };
   const [customer, discount] = await Promise.all([offerPrefill(q), offerDiscount(q, String(req.params.slug))]);
   res.json({ customer, discount });
+});
+
+/**
+ * Checkout já preenchido para quem veio do e-mail da lista (?ct=código assinado).
+ * Só aceita código de contato da lista e devolve só nome, e-mail e WhatsApp.
+ */
+publicRouter.get('/checkouts/:slug/prefill', pollLimiter, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const tok = readChannelToken(req.query.ct);
+  if (!tok?.contact) return res.json({ customer: null });
+  const { data } = await supabase.from('email_contacts').select('name, email, phone').eq('id', tok.customerId).maybeSingle();
+  const c = data as { name: string | null; email: string | null; phone: string | null } | null;
+  if (!c?.email) return res.json({ customer: null });
+  res.json({ customer: { name: c.name ?? '', email: c.email, phone: (c.phone ?? '').replace(/\D/g, '').replace(/^55(?=\d{10,11}$)/, '') } });
 });
 
 /** Compra a um toque (quem veio de um pedido pago ou do link do áudio): Pix com os dados do cadastro. */
