@@ -406,7 +406,7 @@ describe('venda completa', () => {
     upToken = r.body.token;
     expect(upToken).not.toBe(token);
     expect(r.body.order.total_cents).toBe(790);
-    expect(r.body.order.items).toEqual([{ kind: 'main', name: 'Kit Convites', price_cents: 790 }]);
+    expect(r.body.order.items).toMatchObject([{ kind: 'main', name: 'Kit Convites', price_cents: 790 }]);
     expect(r.body.order.upsell).toBeNull();
     const again = await api('POST', `/api/public/orders/${token}/upsell`);
     expect(again.body.token).toBe(upToken);

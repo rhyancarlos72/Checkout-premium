@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, CheckCircle2, Clock, Gift, Zap, Copy, CopyCheck, ExternalLink, Lock, Mail, QrCode, RefreshCw, Repeat, ShieldCheck, Smartphone } from 'lucide-react';
+import { Check, CheckCircle2, ChevronDown, Clock, Gift, Zap, Copy, CopyCheck, ExternalLink, Lock, Mail, MessageCircle, QrCode, RefreshCw, Repeat, ShieldCheck, Smartphone } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { cn } from '@/components/ui';
@@ -24,7 +24,7 @@ interface PublicOrder {
   pix_qr_image: string | null;
   expires_at: string | null;
   created_at: string;
-  items: { kind: string; name: string; price_cents: number }[];
+  items: { kind: string; name: string; price_cents: number; image?: string | null }[];
   customer: { name: string; email: string; phone?: string | null } | null;
   content_ids?: string[];
   upsell?: UpsellOffer | null;
@@ -36,7 +36,7 @@ interface PublicOrder {
   content_category?: string | null;
   audio_id?: string | null;
   delivery: { name: string; url: string | null; note: string | null }[];
-  store?: { name: string | null; document: string | null; supportEmail: string | null } | null;
+  store?: { name: string | null; document: string | null; supportEmail: string | null; supportWhatsapp?: string | null } | null;
 }
 
 function useNow() {
@@ -293,6 +293,7 @@ export default function PaymentPage() {
       .finally(() => qc.invalidateQueries({ queryKey: ['order', token] })); // depois do upsell, o downsell (se houver)
   };
   const [copied, setCopied] = useState(false);
+  const [showQr, setShowQr] = useState(false); // celular: QR recolhido (quase ninguém escaneia com o próprio celular)
   const firedRef = useRef(false);
 
   useEffect(() => {
@@ -327,7 +328,7 @@ export default function PaymentPage() {
       ta.remove();
     }
     setCopied(true);
-    setTimeout(() => setCopied(false), 2500);
+    setTimeout(() => setCopied(false), 6000);
     if (order.checkout) track(order.checkout.slug, 'pix_copied');
   }
 
@@ -467,6 +468,12 @@ export default function PaymentPage() {
   const guarantee = (theme as any)?.guaranteeDays ?? 7;
   const storeName = order.store?.name;
   const pctLeft = Math.min(100, (shown / CYCLE) * 100);
+  // o que a pessoa está comprando (foto + nome do principal e quantos adicionais)
+  const mainItem = order.items.find((i) => i.kind === 'main') ?? order.items[0];
+  const extras = order.items.length - 1;
+  // código Pix encurtado na tela (o botão copia o código inteiro)
+  const pixShort = order.pix_code && order.pix_code.length > 60 ? `${order.pix_code.slice(0, 34)}…${order.pix_code.slice(-12)}` : order.pix_code;
+  const wa = order.store?.supportWhatsapp ? `https://wa.me/${order.store.supportWhatsapp.length <= 11 ? '55' : ''}${order.store.supportWhatsapp}?text=${encodeURIComponent(`Olá! Estou com dúvida para pagar o Pix do pedido ${productCode(order.number)}.`)}` : null;
 
   // cartão pendente: o cliente paga na página segura do gateway; aqui a tela atualiza sozinha quando aprovar
   if (order.payment_method === 'card' && order.status === 'pending')
@@ -507,11 +514,25 @@ export default function PaymentPage() {
             <span className="relative flex h-2 w-2"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-500 opacity-75" /><span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500" /></span>
             Aguardando pagamento
           </span>
+          {mainItem && (
+            <div className="mx-auto mt-4 flex max-w-sm items-center gap-3 rounded-[calc(var(--ck-r)*.7)] border border-ck-border bg-ck-surface-2 p-2.5 text-left">
+              {mainItem.image ? (
+                <img {...thumbProps(mainItem.image, 56)} alt="" className="h-12 w-12 shrink-0 rounded-lg bg-[#fff] object-contain" />
+              ) : (
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-brand/10 text-brand"><Gift className="h-5 w-5" /></span>
+              )}
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium uppercase tracking-wide text-ck-muted">Você está comprando</p>
+                <p className="truncate text-sm font-semibold text-ck-text">{mainItem.name}</p>
+                {extras > 0 && <p className="text-xs text-ck-muted">+ {extras} {extras === 1 ? 'item adicional' : 'itens adicionais'}</p>}
+              </div>
+            </div>
+          )}
           <p className="mt-3 text-sm text-ck-muted">Valor a pagar</p>
           <p className="text-[34px] font-bold leading-tight tracking-tight tabular-nums">{brl(order.total_cents)}</p>
           {storeName && (
-            <p className="mt-1 text-xs text-ck-muted">
-              Pagamento para <b className="text-ck-text">{storeName}</b>{order.store?.document ? ` · ${order.store.document}` : ''}
+            <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-ck-muted">
+              No app do banco, o recebedor aparece como <b className="text-ck-text">{storeName}</b>{order.store?.document ? ` (${order.store.document})` : ''}. É a nossa empresa, pode pagar tranquilo.
             </p>
           )}
           {order.subscription && (
@@ -540,11 +561,18 @@ export default function PaymentPage() {
           <div className="space-y-4">
             <div>
               <p className="mb-2 flex items-center gap-2 text-sm font-semibold"><PixIcon className="h-4 w-4" /> Pix Copia e Cola</p>
-              <div className="max-h-24 overflow-y-auto break-all rounded-[calc(var(--ck-r)*.7)] border border-dashed border-ck-border bg-ck-surface-2 p-3 font-mono text-[12px] leading-relaxed text-ck-muted">{order.pix_code}</div>
+              <button type="button" onClick={copy} title="Copiar código Pix" className="w-full break-all rounded-[calc(var(--ck-r)*.7)] border border-dashed border-ck-border bg-ck-surface-2 p-3 text-left font-mono text-[12px] leading-relaxed text-ck-muted">{pixShort}</button>
             </div>
             <button onClick={copy} className={cn('ck-cta flex h-14 w-full items-center justify-center gap-2.5 text-base font-bold', copied && 'bg-emerald-600! text-white!')}>
-              {copied ? <><CopyCheck className="h-5 w-5" /> Código copiado!</> : <><Copy className="h-5 w-5" /> Copiar código Pix</>}
+              {copied ? <><CopyCheck className="h-5 w-5" /> Copiado! Agora abra o app do banco</> : <><Copy className="h-5 w-5" /> Copiar código Pix</>}
             </button>
+            {copied && <p className="-mt-2 text-center text-xs font-medium text-emerald-600">No app, entre em Pix → “Pix Copia e Cola” e cole o código.</p>}
+            {order.customer?.email && (
+              <p className="flex items-start gap-2 text-[13px] text-ck-muted">
+                <Mail className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
+                <span>O acesso chega em <b className="text-ck-text [overflow-wrap:anywhere]">{order.customer.email}</b>{order.customer.phone ? ' e no seu WhatsApp' : ''} assim que o Pix for confirmado.</span>
+              </p>
+            )}
             <ol className="space-y-3 pt-1 text-sm">
               {[
                 [Smartphone, 'Abra o app do seu banco e entre na área Pix'],
@@ -553,14 +581,19 @@ export default function PaymentPage() {
               ].map(([Icon, text]: any, i) => (
                 <li key={i} className="flex items-center gap-3">
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand/10 text-brand"><Icon className="h-4 w-4" /></span>
-                  <span className="text-ck-muted">{text}</span>
+                  <span className="text-ck-text/80">{text}</span>
                 </li>
               ))}
             </ol>
           </div>
 
           {order.pix_qr_image && (
-            <div className="flex flex-col items-center md:border-l md:border-ck-border md:pl-6">
+            <button type="button" onClick={() => setShowQr((v) => !v)} className="flex items-center justify-center gap-2 text-sm font-semibold text-brand md:hidden">
+              <QrCode className="h-4 w-4" /> {showQr ? 'Esconder QR Code' : 'Pagar por outro aparelho (QR Code)'} <ChevronDown className={cn('h-4 w-4 transition', showQr && 'rotate-180')} />
+            </button>
+          )}
+          {order.pix_qr_image && (
+            <div className={cn('flex-col items-center md:flex md:border-l md:border-ck-border md:pl-6', showQr ? 'flex' : 'hidden')}>
               <p className="mb-3 flex items-center gap-2 text-sm font-semibold"><QrCode className="h-4 w-4 text-brand" /> Ou escaneie</p>
               <div className="relative rounded-2xl bg-white p-3 shadow-sm ring-1 ring-black/5">
                 {(['left-0 top-0 border-l-[3px] border-t-[3px] rounded-tl-xl', 'right-0 top-0 border-r-[3px] border-t-[3px] rounded-tr-xl', 'left-0 bottom-0 border-l-[3px] border-b-[3px] rounded-bl-xl', 'right-0 bottom-0 border-r-[3px] border-b-[3px] rounded-br-xl'] as const).map((c) => (
@@ -582,6 +615,11 @@ export default function PaymentPage() {
             <RefreshCw className={cn('h-4 w-4', refresh.isPending && 'animate-spin')} /> Já paguei
           </button>
         </div>
+        {wa && (
+          <a href={wa} target="_blank" rel="noopener noreferrer" className="flex items-center justify-center gap-2 border-t border-ck-border px-5 py-3 text-sm text-ck-muted transition hover:text-brand">
+            <MessageCircle className="h-4 w-4 text-emerald-600" /> Dúvida para pagar? <b className="text-ck-text">Fale com a gente no WhatsApp</b>
+          </a>
+        )}
       </section>
 
       {/* Segurança + dúvidas: para pagar sem medo */}

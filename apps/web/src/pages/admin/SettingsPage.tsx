@@ -16,7 +16,7 @@ import { PageHeader } from './AdminApp';
 interface Settings {
   recovery: { enabled: boolean; delayMinutes: number };
   goal: { monthlyCents: number };
-  store: { name: string; supportEmail: string; document: string; pixReceiver?: string; sameAs?: string[] };
+  store: { name: string; supportEmail: string; document: string; pixReceiver?: string; supportWhatsapp?: string; sameAs?: string[] };
   brand: Brand;
 }
 
@@ -256,6 +256,7 @@ function StoreTab({ toast }: { toast: ReturnType<typeof useToast> }) {
         <Field label="Recebedor do Pix" hint="Aparece na página de pagamento (“Pagamento para …”). Use o mesmo nome que o app do banco mostra ao pagar."><Input value={s.store.pixReceiver ?? 'Prime Tecnologia'} onChange={(e) => setS({ ...s, store: { ...s.store, pixReceiver: e.target.value } })} placeholder="Prime Tecnologia" /></Field>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="E-mail de suporte"><Input type="email" value={s.store.supportEmail} onChange={(e) => setS({ ...s, store: { ...s.store, supportEmail: e.target.value } })} /></Field>
+          <Field label="WhatsApp de suporte" hint="Com DDD. Aparece na página do Pix como “Dúvida para pagar? Fale com a gente”."><Input inputMode="tel" value={s.store.supportWhatsapp ?? ''} placeholder="11 99999-9999" onChange={(e) => setS({ ...s, store: { ...s.store, supportWhatsapp: e.target.value } })} /></Field>
           <Field label="Perfis oficiais (um por linha)" hint="Instagram, YouTube, Facebook… Ajuda o Google e as IAs a confirmarem que a loja é sua.">
             <Textarea rows={3} value={(s.store.sameAs ?? []).join('\n')} placeholder="https://instagram.com/sualoja" onChange={(e) => setS({ ...s, store: { ...s.store, sameAs: e.target.value.split('\n').slice(0, 10) } })} />
           </Field>

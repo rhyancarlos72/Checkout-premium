@@ -229,7 +229,7 @@ export async function publicOrder(token: string) {
   const o: any = must(
     await supabase
       .from('orders')
-      .select('*, customer:customers(name, email, phone), checkout:checkouts(slug, name, theme, tracking), items:order_items(kind, name, price_cents, product_id, product:products(number))')
+      .select('*, customer:customers(name, email, phone), checkout:checkouts(slug, name, theme, tracking), items:order_items(kind, name, price_cents, product_id, product:products(number, image_url))')
       .eq('public_token', token)
       .maybeSingle(),
     'Pedido não encontrado',
@@ -247,7 +247,8 @@ export async function publicOrder(token: string) {
     expires_at: o.expires_at,
     paid_at: o.paid_at,
     created_at: o.created_at,
-    items: o.items.map((i: any) => ({ kind: i.kind, name: i.name, price_cents: i.price_cents })),
+    // o principal leva a foto: a página do Pix mostra o que a pessoa está comprando
+    items: o.items.map((i: any) => ({ kind: i.kind, name: i.name, price_cents: i.price_cents, ...(i.kind === 'main' ? { image: i.product?.image_url ? String(i.product.image_url).split('#')[0] : null } : {}) })),
     external_id: o.tracking?.external_id || o.tracking?.pt_xid || o.customer_id || null,
     content_ids: o.items.map((i: any) => productCode(i.product?.number)).filter(Boolean),
     customer: o.customer,
@@ -258,7 +259,7 @@ export async function publicOrder(token: string) {
     audio_id: o.tracking?.wa_audio_id ?? null,
     delivery: o.status === 'paid' ? await deliveryItems(o.id) : [],
     // quem recebe o pagamento (dá segurança a quem vai pagar)
-    store: await runAsOrg(o.org_id ?? null, () => getSettings()).then((st) => ({ name: st.store.pixReceiver || (st.store.name && st.store.name !== 'Minha Loja' ? st.store.name : null), document: st.store.document || null, supportEmail: st.store.supportEmail || null })).catch(() => null),
+    store: await runAsOrg(o.org_id ?? null, () => getSettings()).then((st) => ({ name: st.store.pixReceiver || (st.store.name && st.store.name !== 'Minha Loja' ? st.store.name : null), document: st.store.document || null, supportEmail: st.store.supportEmail || null, supportWhatsapp: st.store.supportWhatsapp || null })).catch(() => null),
     upsell: o.status === 'paid' ? await upsellOfferFor(o).catch(() => null) : null,
     is_upsell: Boolean(o.tracking?.upsell_of),
     // assinatura mensal: a página explica a autorização do Pix Automático no app do banco
