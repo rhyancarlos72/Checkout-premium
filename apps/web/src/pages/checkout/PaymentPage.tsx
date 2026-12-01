@@ -567,6 +567,18 @@ export default function PaymentPage() {
               {copied ? <><CopyCheck className="h-5 w-5" /> Copiado! Agora abra o app do banco</> : <><Copy className="h-5 w-5" /> Copiar código Pix</>}
             </button>
             {copied && <p className="-mt-2 text-center text-xs font-medium text-emerald-600">No app, entre em Pix → “Pix Copia e Cola” e cole o código.</p>}
+            {/* celular: botão do QR Code logo abaixo do "Copiar" (no computador o QR já fica aberto ao lado) */}
+            {order.pix_qr_image && (
+              <button type="button" onClick={() => setShowQr((v) => !v)} aria-expanded={showQr} className="flex h-12 w-full items-center justify-center gap-2 rounded-[calc(var(--ck-r)*.8)] border-2 border-brand bg-ck-surface text-[15px] font-bold text-brand transition active:scale-[.99] md:hidden">
+                <QrCode className="h-5 w-5" /> {showQr ? 'Esconder QR Code' : 'Pagar por QR Code'} <ChevronDown className={cn('h-4 w-4 transition', showQr && 'rotate-180')} />
+              </button>
+            )}
+            {order.pix_qr_image && showQr && (
+              <div className="flex flex-col items-center md:hidden">
+                <div className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-black/5"><img src={order.pix_qr_image} alt="QR Code Pix" className="h-52 w-52" /></div>
+                <p className="mt-2 text-center text-xs text-ck-muted">Escaneie com a câmera do app do banco em outro aparelho</p>
+              </div>
+            )}
             {order.customer?.email && (
               <p className="flex items-start gap-2 text-[13px] text-ck-muted">
                 <Mail className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
@@ -588,12 +600,7 @@ export default function PaymentPage() {
           </div>
 
           {order.pix_qr_image && (
-            <button type="button" onClick={() => setShowQr((v) => !v)} className="flex items-center justify-center gap-2 text-sm font-semibold text-brand md:hidden">
-              <QrCode className="h-4 w-4" /> {showQr ? 'Esconder QR Code' : 'Pagar por outro aparelho (QR Code)'} <ChevronDown className={cn('h-4 w-4 transition', showQr && 'rotate-180')} />
-            </button>
-          )}
-          {order.pix_qr_image && (
-            <div className={cn('flex-col items-center md:flex md:border-l md:border-ck-border md:pl-6', showQr ? 'flex' : 'hidden')}>
+            <div className="hidden flex-col items-center md:flex md:border-l md:border-ck-border md:pl-6">
               <p className="mb-3 flex items-center gap-2 text-sm font-semibold"><QrCode className="h-4 w-4 text-brand" /> Ou escaneie</p>
               <div className="relative rounded-2xl bg-white p-3 shadow-sm ring-1 ring-black/5">
                 {(['left-0 top-0 border-l-[3px] border-t-[3px] rounded-tl-xl', 'right-0 top-0 border-r-[3px] border-t-[3px] rounded-tr-xl', 'left-0 bottom-0 border-l-[3px] border-b-[3px] rounded-bl-xl', 'right-0 bottom-0 border-r-[3px] border-b-[3px] rounded-br-xl'] as const).map((c) => (
