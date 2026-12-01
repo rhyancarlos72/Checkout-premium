@@ -1725,6 +1725,8 @@ describe('marketplace multiusuário', () => {
       });
       expect(calls[3].path).toBe(`/v2/rec/RR1?txid=${txid}`);
       expect(db.order_items.filter((i) => i.order_id === o.id).find((i) => i.product_id === CLUB)).toMatchObject({ recurring: true, price_cents: 490 });
+      // produto avulso no mesmo pedido: vai com recurring=false (NULL o banco recusa e o pedido ficava sem itens)
+      expect(db.order_items.find((i) => i.order_id === o.id && i.kind === 'main')).toMatchObject({ recurring: false });
       const sub = db.subscriptions.find((x) => x.origin_order_id === o.id)!;
       expect(sub).toMatchObject({ status: 'pending', price_cents: 990, rec_id: 'RR1', rec_status: 'CRIADA', product_ids: [CLUB] });
       expect(o.subscription_id).toBe(sub.id);

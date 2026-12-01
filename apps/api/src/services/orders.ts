@@ -164,6 +164,24 @@ async function findCoupon(code: string | null | undefined, orgId?: string | null
   return (data as CouponRow) ?? null;
 }
 
+/**
+ * Grava os itens do pedido. Todas as linhas vão com as MESMAS colunas: numa gravação em lote, a coluna que falta
+ * numa linha vira NULL (e não o padrão), e "recurring" não aceita NULL. Antes, um pedido com o Clube (mensal)
+ * + produtos avulsos perdia todos os itens (e a entrega). Se der erro, tenta de novo e registra no log.
+ */
+export async function saveOrderItems(rows: Array<Record<string, any> & { recurring?: boolean }>) {
+  const anyRecurring = rows.some((r) => r.recurring);
+  // sem item mensal: não manda a coluna (funciona mesmo em banco sem ela)
+  const clean = rows.map(({ recurring, ...r }) => (anyRecurring ? { ...r, recurring: Boolean(recurring) } : r));
+  for (let i = 0; i < 3; i++) {
+    const { error } = await supabase.from('order_items').insert(clean);
+    if (!error) return;
+    logger.error({ err: error.message, order: rows[0]?.order_id, try: i + 1 }, 'Itens do pedido não gravados');
+    await new Promise((r) => setTimeout(r, 400 * (i + 1)));
+  }
+  throw new HttpError(500, 'Não foi possível registrar os itens do pedido. Tente de novo.');
+}
+
 export async function quote(slug: string, bumpIds: string[], couponCode?: string | null) {
   const checkout = await loadCheckout(slug);
   const lines: PriceLine[] = [
@@ -302,7 +320,8 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
   if (waLink) void supabase.from('orders').update({ audio_id: waLink.audio_id, wa_link_token: waLink.token }).eq('id', order.id).then(() => {}); // sem a coluna (SQL não rodado): fica só no tracking
 
   // itens gravados em paralelo com a geração do Pix (não precisa esperar um pelo outro)
-  const itemsSaved = supabase.from('order_items').insert(q.lines.map(({ monthly_cents: _m, recurring, ...l }) => ({ ...l, ...(recurring ? { recurring: true } : {}), order_id: order.id })));
+  const itemsSaved = saveOrderItems(q.lines.map(({ monthly_cents: _m, ...l }) => ({ ...l, order_id: order.id })));
+  itemsSaved.catch(() => {}); // o erro aparece no Promise.all abaixo; aqui só evita derrubar o processo
 
   try {
     // ---------------- cartão Efí (API de Cobranças): resposta na hora (aprovado / recusado / verificação do banco)
@@ -727,7 +746,8 @@ export async function renewOrder(token: string): Promise<{ token: string; renewe
       .select('id, number, public_token')
       .single(),
   ) as { id: string; number: number; public_token: string };
-  const itemsSaved = supabase.from('order_items').insert(old.items.map((i: any) => ({ kind: i.kind, name: i.name, price_cents: i.price_cents, product_id: i.product_id, bump_id: i.bump_id, ...(i.recurring ? { recurring: true } : {}), order_id: order.id })));
+  const itemsSaved = saveOrderItems(old.items.map((i: any) => ({ kind: i.kind, name: i.name, price_cents: i.price_cents, product_id: i.product_id, bump_id: i.bump_id, recurring: i.recurring, order_id: order.id })));
+  itemsSaved.catch(() => {}); // o erro aparece no Promise.all abaixo; aqui só evita derrubar o processo
 
   try {
     const description = `Pedido #${order.number} - ${checkout.product?.name ?? checkout.name}`;
