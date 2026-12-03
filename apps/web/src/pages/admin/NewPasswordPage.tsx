@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { cn } from '@/components/ui';
 import { supabase } from '@/lib/supabase';
 import { AuthLayout, DarkButton } from './AuthLayout';
+import { MfaChallenge } from './LoginPage';
 
 function strength(p: string) {
   let s = 0;
@@ -27,6 +28,8 @@ export default function NewPasswordPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(false);
+  // conta com verificação em 2 etapas: o Supabase só troca a senha depois do código do app autenticador (AAL2)
+  const [needMfa, setNeedMfa] = useState(false);
 
   useEffect(() => {
     const hash = new URLSearchParams(window.location.hash.slice(1));
@@ -50,15 +53,32 @@ export default function NewPasswordPage() {
     if (pw.length < 8) return setError('Use pelo menos 8 caracteres.');
     if (pw !== pw2) return setError('As senhas não conferem.');
     setLoading(true);
+    // link do e-mail entra sem o 2º fator: pede o código antes de salvar
+    const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (aal && aal.nextLevel === 'aal2' && aal.currentLevel !== 'aal2') {
+      setLoading(false);
+      return setNeedMfa(true);
+    }
+    await savePassword();
+  }
+
+  async function savePassword() {
+    setError(null);
+    setLoading(true);
     const { error } = await supabase.auth.updateUser({ password: pw });
     setLoading(false);
-    if (error) return setError(error.message.includes('different from the old') ? 'A nova senha precisa ser diferente da anterior.' : error.message);
+    if (error) {
+      if (/aal2|mfa/i.test(error.message)) return setNeedMfa(true);
+      return setError(error.message.includes('different from the old') ? 'A nova senha precisa ser diferente da anterior.' : error.message);
+    }
     setDone(true);
     window.history.replaceState(null, '', '/admin/nova-senha');
     setTimeout(() => navigate('/admin', { replace: true }), 1600);
   }
 
   const s = strength(pw);
+  // código confirmado: salva a senha que a pessoa já digitou (sem digitar de novo)
+  if (needMfa && !done) return <MfaChallenge onDone={() => { setNeedMfa(false); void savePassword(); }} />;
   return (
     <AuthLayout>
       {done ? (
