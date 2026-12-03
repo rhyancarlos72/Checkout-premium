@@ -1,6 +1,6 @@
 import { ensureMemberAccess, membersLink } from './members.js';
 import { assertCanSell, isOwnerOrg, orgInfo, orgOfOrder, runAsOrg, withOrderOrg } from '../lib/tenant.js';
-import type { SplitSpec } from '../providers/types.js';
+import type { CreateChargeInput, CreatedCharge, PixProvider, SplitSpec } from '../providers/types.js';
 import { feeFieldsFor } from './fees.js';
 import { recordChargeback, recordRefund, recordSale } from './ledger.js';
 import { createEfiCardCharge, getEfiCardCharge } from './efiCard.js';
@@ -180,6 +180,36 @@ export async function saveOrderItems(rows: Array<Record<string, any> & { recurri
     await new Promise((r) => setTimeout(r, 400 * (i + 1)));
   }
   throw new HttpError(500, 'Não foi possível registrar os itens do pedido. Tente de novo.');
+}
+
+/** O gateway caiu (erro 5xx, queda de conexão ou demora), e não recusou os dados da venda. */
+function gatewayDown(e: any) {
+  return e?.efiStatus >= 500 || e?.efiConnection || /respondeu 5\d\d|Falha de conexão|Timeout|ECONNRESET|ETIMEDOUT|fetch failed/i.test(String(e?.message ?? ''));
+}
+
+/**
+ * Gera o Pix no gateway escolhido e, se ele estiver fora do ar, no outro (Efí ↔ Woovi), sem o cliente perceber.
+ * Só troca em venda sem split (o split de produtor só existe no gateway dele) e só no Pix.
+ * O pedido passa a apontar para o gateway que gerou o Pix (a confirmação do pagamento vem de lá).
+ */
+async function chargeWithFallback(provider: PixProvider, input: CreateChargeInput): Promise<CreatedCharge> {
+  try {
+    return await provider.createCharge(input);
+  } catch (e: any) {
+    const otherName = provider.name === 'efi' ? 'woovi' : 'efi';
+    if (input.split || (input.method && input.method !== 'pix') || !gatewayDown(e)) throw e;
+    let other: PixProvider;
+    try {
+      other = getProvider(otherName as ProviderName);
+    } catch {
+      throw e; // o outro gateway não está configurado
+    }
+    logger.error({ orderId: input.orderId, from: provider.name, to: otherName, err: e?.message }, 'Gateway fora do ar: Pix gerado no outro gateway');
+    const charge = await other.createCharge(input);
+    await supabase.from('orders').update({ provider: otherName }).eq('id', input.orderId);
+    void supabase.from('integration_logs').insert({ integration: 'pix', order_id: input.orderId, event: 'gateway_fallback', ok: true, message: `${provider.name} fora (${String(e?.message ?? '').slice(0, 200)}): Pix gerado na ${otherName}` }).then(() => {}, () => {});
+    return charge;
+  }
 }
 
 export async function quote(slug: string, bumpIds: string[], couponCode?: string | null) {
@@ -393,7 +423,7 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
           items: subLines,
           firstDue: addMonths(Date.now(), 1),
         })
-      : await provider!.createCharge({
+      : await chargeWithFallback(provider!, {
           orderId: order.id,
           amountCents: q.totalCents,
           description: `Pedido #${order.number} - ${checkout.product.name}`,
@@ -766,7 +796,7 @@ export async function renewOrder(token: string): Promise<{ token: string; renewe
         .eq('id', old.subscription_id);
       if (charge.recId) await supabase.from('orders').update({ rec_id: charge.recId }).eq('id', order.id);
     } else {
-      charge = await provider.createCharge({ orderId: order.id, amountCents: old.total_cents, description, expiresInSeconds: pixExpiresMinutes() * 60, customer, split: await splitFor(order.id) });
+      charge = await chargeWithFallback(provider, { orderId: order.id, amountCents: old.total_cents, description, expiresInSeconds: pixExpiresMinutes() * 60, customer, split: await splitFor(order.id) });
     }
     void saveSplit(order.id, charge.splitInfo);
     const qrImage = (await pixQrDataUrl(charge.pixCode)) ?? charge.qrImage;
@@ -951,7 +981,7 @@ export async function createUpsellOrder(parentToken: string): Promise<{ token: s
   const itemsSaved = supabase.from('order_items').insert({ order_id: order.id, kind: 'main', name: offer.title, price_cents: offer.price_cents, product_id: (up as any).offer_product_id });
 
   try {
-    const charge = await provider.createCharge({
+    const charge = await chargeWithFallback(provider, {
       orderId: order.id,
       amountCents: offer.price_cents,
       description: `Pedido #${order.number} - ${offer.title}`,

@@ -35,7 +35,27 @@ export class EfiProvider implements PixProvider {
     return this.agent;
   }
 
-  private request<T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+  /**
+   * Chamada à Efí com nova tentativa: erro 5xx (ex.: 520 da Cloudflare deles) ou queda de conexão
+   * descarta a conexão mTLS guardada e tenta de novo com uma nova (até 3 vezes, 0,6 s e 1,5 s de pausa).
+   * As chamadas que criam cobrança usam PUT com txid fixo: repetir não duplica o Pix.
+   */
+  private async request<T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.requestOnce<T>(method, path, body, headers);
+      } catch (e: any) {
+        const retriable = e?.efiStatus >= 500 || e?.efiConnection;
+        if (!retriable || attempt >= 3) throw e;
+        logger.warn({ path, attempt, err: e?.message }, 'Efí instável: tentando de novo com conexão nova');
+        this.agent?.destroy();
+        this.agent = null; // força novo agente (e nova conexão) na próxima tentativa
+        await new Promise((r) => setTimeout(r, attempt === 1 ? 600 : 1500));
+      }
+    }
+  }
+
+  private requestOnce<T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
     const url = new URL(path, this.baseUrl);
     const payload = body === undefined ? undefined : JSON.stringify(body);
     return new Promise((resolve, reject) => {
@@ -64,12 +84,12 @@ export class EfiProvider implements PixProvider {
             const status = res.statusCode ?? 0;
             if (status >= 200 && status < 300) return resolve(json as T);
             logger.warn({ status, path: url.pathname, err: json?.nome ?? json?.error }, 'Efí API error');
-            reject(new HttpError(502, `Efí respondeu ${status}: ${json?.mensagem ?? json?.error_description ?? 'erro'}`));
+            reject(Object.assign(new HttpError(502, `Efí respondeu ${status}: ${json?.mensagem ?? json?.error_description ?? 'erro'}`), { efiStatus: status }));
           });
         },
       );
       req.on('timeout', () => req.destroy(new Error('Timeout na API Efí')));
-      req.on('error', (e) => reject(new HttpError(502, `Falha de conexão com a Efí: ${e.message}`)));
+      req.on('error', (e) => reject(Object.assign(new HttpError(502, `Falha de conexão com a Efí: ${e.message}`), { efiConnection: true })));
       if (payload) req.write(payload);
       req.end();
     });

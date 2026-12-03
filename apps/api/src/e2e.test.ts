@@ -2839,3 +2839,31 @@ describe('marketplace multiusuário', () => {
     }
   });
 });
+
+describe('gateway fora do ar', () => {
+  it('Pix sai pelo outro gateway quando o escolhido responde 5xx; erro de dados não troca', async () => {
+    const { woovi, efi } = await import('./providers/index.js');
+    const { HttpError } = await import('./lib/core.js');
+    const down = vi.spyOn(woovi, 'createCharge').mockRejectedValue(new HttpError(502, 'Woovi respondeu 520: erro desconhecido'));
+    const cfg = vi.spyOn(efi, 'isConfigured').mockReturnValue(true);
+    const backup = vi.spyOn(efi, 'createCharge').mockResolvedValue({ chargeId: 'EFI-BACKUP', pixCode: '00020101PIX-BACKUP', qrImage: null, expiresAt: new Date(Date.now() + 3600_000), splitInfo: null } as any);
+    try {
+      const r = await api('POST', '/api/public/orders', { checkout_slug: '8931442', customer: { name: 'Gateway Caiu', email: 'gateway.caiu@x.com', phone: '(11) 97777-6666' } });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      expect(r.body.order.pix_code).toBe('00020101PIX-BACKUP');
+      const o = db.orders.find((x) => x.public_token === r.body.token)!;
+      expect(o).toMatchObject({ provider: 'efi', provider_charge_id: 'EFI-BACKUP', status: 'pending' });
+      expect(db.integration_logs.some((l) => l.order_id === o.id && l.event === 'gateway_fallback')).toBe(true);
+      // recusa de dados (4xx) não é queda: não troca de gateway
+      down.mockRejectedValue(new HttpError(400, 'Woovi respondeu 400: dados inválidos'));
+      backup.mockClear();
+      const r2 = await api('POST', '/api/public/orders', { checkout_slug: '8931442', customer: { name: 'Outra Pessoa', email: 'outra.pessoa@x.com', phone: '(11) 96666-5555' } });
+      expect(r2.status).not.toBe(201);
+      expect(backup).not.toHaveBeenCalled();
+    } finally {
+      down.mockRestore();
+      cfg.mockRestore();
+      backup.mockRestore();
+    }
+  });
+});
