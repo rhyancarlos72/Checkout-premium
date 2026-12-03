@@ -740,8 +740,16 @@ export async function renewOrder(token: string): Promise<{ token: string; renewe
     const { data: next } = await supabase.from('orders').select('public_token').eq('tracking->>renewed_from', old.id).order('created_at', { ascending: false }).limit(1).maybeSingle();
     if (next) return renewOrder((next as any).public_token);
   }
-  if (old.status !== 'pending') throw new HttpError(400, 'Este pedido não pode mais ser pago. Faça um novo pedido pelo checkout.');
-  if (old.expires_at && new Date(old.expires_at).getTime() > Date.now() + 30_000) return { token: old.public_token, renewed: false };
+  // Pix que falhou ao gerar (gateway fora do ar): dá para gerar de novo, com os mesmos itens e valor. Cartão recusado não.
+  const failedPix = old.status === 'failed' && old.payment_method !== 'card';
+  if (old.status !== 'pending' && !failedPix) throw new HttpError(400, 'Este pedido não pode mais ser pago. Faça um novo pedido pelo checkout.');
+  if (failedPix) {
+    // já foi recuperado antes: segue para o Pix novo dessa compra
+    const { data: next } = await supabase.from('orders').select('public_token, status').eq('tracking->>renewed_from', old.id).order('created_at', { ascending: false }).limit(1).maybeSingle();
+    if (next && (next as any).status !== 'failed') return renewOrder((next as any).public_token);
+    if (!(old.items ?? []).length) throw new HttpError(400, 'Pedido sem itens: faça um novo pedido pelo checkout.');
+  }
+  if (!failedPix && old.expires_at && new Date(old.expires_at).getTime() > Date.now() + 30_000) return { token: old.public_token, renewed: false };
 
   const { data: ck } = await supabase.from('checkouts').select('id, slug, name, provider, pix_expires_minutes, theme, tracking, product:products(name, number)').eq('id', old.checkout_id).maybeSingle();
   const checkout: any = ck;
@@ -804,12 +812,17 @@ export async function renewOrder(token: string): Promise<{ token: string; renewe
     await Promise.all([
       itemsSaved,
       supabase.from('orders').update({ provider_charge_id: charge.chargeId, pix_code: charge.pixCode, pix_qr_image: qrImage, expires_at: expiresAt }).eq('id', order.id),
-      supabase.from('orders').update({ status: 'canceled', error: `Pix renovado no pedido ${productCode(order.number)}` }).eq('id', old.id).eq('status', 'pending'),
-      // a tentativa de recuperação já feita conta para o novo pedido (não reinicia os lembretes)
+      supabase.from('orders').update({ status: 'canceled', error: `${failedPix ? 'Pix gerado de novo' : 'Pix renovado'} no pedido ${productCode(order.number)}` }).eq('id', old.id).in('status', ['pending', 'failed']),
+      // a tentativa de recuperação já feita conta para o novo pedido (não reinicia os lembretes);
+      // o Pix que falhou nunca chegou ao cliente: os lembretes começam do 1º
       supabase.from('events').insert([
         { checkout_id: old.checkout_id, order_id: order.id, type: 'pix_generated', data: { total_cents: old.total_cents, renewed_from: old.id } },
-        { checkout_id: old.checkout_id, order_id: order.id, type: 'wa_recovery', data: { attempt: 'renewed' } },
-        { checkout_id: old.checkout_id, order_id: order.id, type: 'wa_recovery', data: { attempt: 'renewed' } },
+        ...(failedPix
+          ? []
+          : [
+              { checkout_id: old.checkout_id, order_id: order.id, type: 'wa_recovery', data: { attempt: 'renewed' } },
+              { checkout_id: old.checkout_id, order_id: order.id, type: 'wa_recovery', data: { attempt: 'renewed' } },
+            ]),
       ]),
     ]);
     return { token: order.public_token, renewed: true };

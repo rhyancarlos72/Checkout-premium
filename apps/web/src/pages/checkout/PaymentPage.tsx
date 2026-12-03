@@ -442,6 +442,23 @@ export default function PaymentPage() {
       </Shell>
     );
 
+  // Pix que falhou ao gerar (gateway fora do ar): o pedido continua salvo, gera de novo em um toque
+  if (order.status === 'failed' && order.payment_method !== 'card')
+    return (
+      <Shell theme={theme}>
+        <section className="ck-card p-8 text-center">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-brand/10 text-brand"><QrCode className="h-8 w-8" /></div>
+          <h1 className="mt-4 text-xl font-bold">Seu pedido está salvo</h1>
+          <p className="mt-2 text-ck-muted">Tivemos uma instabilidade ao gerar o seu Pix. Toque abaixo para gerar o código agora, com o mesmo valor e sem preencher nada.</p>
+          <button type="button" disabled={renew.isPending} onClick={() => renew.mutate()} className="ck-cta mt-6 inline-flex h-12 items-center justify-center gap-2 px-8 font-bold disabled:opacity-70">
+            {renew.isPending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <QrCode className="h-4 w-4" />} {renew.isPending ? 'Gerando seu Pix…' : 'Gerar meu Pix'}
+          </button>
+          {renew.isError && <p className="mt-3 text-sm text-red-500">{renew.error instanceof Error ? renew.error.message : 'Não foi possível gerar agora. Tente de novo.'}</p>}
+        </section>
+        {summary}
+      </Shell>
+    );
+
   if (order.status !== 'pending')
     return (
       <Shell theme={theme}>

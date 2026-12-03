@@ -20,7 +20,7 @@ import { efiConfig, googleConfig, mailConfig, mask as gwMask, patchGateways, ran
 import { RECOVERY_ORDER_SELECT, sendRecoveryForOrder, testEmail } from '../services/email.js';
 import { emailDeliverability } from '../services/deliverability.js';
 import { runJobs } from '../services/jobs.js';
-import { clearCheckoutCache, dispatchTracking, resendDelivery, syncOrderWithProvider } from '../services/orders.js';
+import { clearCheckoutCache, dispatchTracking, renewOrder, resendDelivery, syncOrderWithProvider } from '../services/orders.js';
 import { testPayTracking, testWebhook } from '../services/paytracking.js';
 import { lastJobRunAt } from '../services/jobs.js';
 import { OFFER_NEW_FIELDS, OFFER_SELECT, OFFER_SELECT_BASE, OFFER_SELECT_VSL, missingOfferColumns, offerSchema, offerStats, selectOffers } from '../services/offers.js';
@@ -680,14 +680,25 @@ adminRouter.post('/orders/:id/resend-delivery', async (req, res) => {
 // Recuperação manual (botão em Vendas): e-mail + WhatsApp na hora. No WhatsApp conta como a próxima tentativa
 // da sequência automática (ex.: o 1º já saiu → este é o 2º) e o próximo automático conta a partir deste.
 adminRouter.post('/orders/:id/recovery-email', async (req, res) => {
-  const id = uuid.parse(req.params.id);
-  const { data: o }: any = await supabase
+  let id = uuid.parse(req.params.id);
+  let { data: o }: any = await supabase
     .from('orders')
-    .select(RECOVERY_ORDER_SELECT)
+    .select(`${RECOVERY_ORDER_SELECT}, payment_method`)
     .eq('id', id)
     .maybeSingle();
   if (!o) throw new HttpError(404, 'Pedido não encontrado');
-  if (o.status !== 'pending' && o.status !== 'expired') throw new HttpError(400, 'Só pedidos pendentes recebem recuperação');
+  // Pix que falhou ao gerar (ex.: gateway fora do ar): gera um Pix novo com os mesmos itens e manda ESSE para o cliente
+  let regenerated = '';
+  if (o.status === 'failed' && o.payment_method !== 'card') {
+    const { token } = await renewOrder(o.public_token);
+    const { data: fresh }: any = await supabase.from('orders').select(`${RECOVERY_ORDER_SELECT}, payment_method, number`).eq('public_token', token).maybeSingle();
+    if (!fresh || fresh.status === 'failed') throw new HttpError(502, 'Não foi possível gerar o novo Pix agora. Tente de novo em alguns minutos.');
+    if (fresh.status === 'paid') throw new HttpError(400, 'Este cliente já pagou essa compra em outro pedido.');
+    o = fresh;
+    id = fresh.id;
+    regenerated = `Pix novo gerado (pedido ${productCode(fresh.number)}) · `;
+  }
+  if (o.status !== 'pending' && o.status !== 'expired') throw new HttpError(400, 'Só pedidos pendentes ou com Pix que falhou recebem recuperação');
 
   // e-mail e WhatsApp AO MESMO TEMPO, com tempo máximo de resposta: o botão não fica rodando; o que ainda não
   // terminou continua em segundo plano e sai em instantes
@@ -716,7 +727,7 @@ adminRouter.post('/orders/:id/recovery-email', async (req, res) => {
     sentAt = new Date().toISOString();
     await supabase.from('orders').update({ recovery_sent_at: sentAt }).eq('id', id);
   }
-  res.json({ ok, message: `${email.ok ? 'Recuperação enviada: ' : ''}${email.text} · ${waText}`, sent_at: sentAt, email: email.ok, whatsapp: wa.ok });
+  res.json({ ok, message: `${regenerated}${email.ok ? 'Recuperação enviada: ' : ''}${email.text} · ${waText}`, sent_at: sentAt, email: email.ok, whatsapp: wa.ok });
 });
 
 // ------------------------------------------------------------------ nota fiscal do pedido (Spedy)

@@ -133,7 +133,7 @@ export default function OrdersPage() {
                     <td className="px-5 py-3 text-gray-600">{(() => { const m = o.items.find((i) => i.kind === 'main'); return m ? <span className="pv">{m.product?.number && <span className="mr-1.5 rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-zinc-600">ID: {productCode(m.product.number)}</span>}{m.name}</span> : null; })()}{o.items.some((i) => i.kind === 'bump') && <span className="ml-1 inline-flex items-center gap-0.5 text-xs text-teal-700"><Zap className="h-3 w-3" />+{o.items.filter((i) => i.kind === 'bump').length}</span>}</td>
                     <td className="px-5 py-3 text-xs text-gray-500">{o.tracking?.utm_source ?? 'direto'}{o.tracking?.utm_campaign ? ` / ${o.tracking.utm_campaign}` : ''}</td>
                     <td className="pv px-5 py-3 text-right font-semibold tabular-nums">{brl(o.total_cents)}</td>
-                    <td className="px-5 py-3"><div className="flex items-center gap-2"><StatusBadge status={o.status} /><MethodBadge method={o.payment_method} />{(o.status === 'pending' || o.status === 'expired') && <RecoveryEmailButton order={o} />}{isOwner && <DeleteOrderButton order={o} />}</div></td>
+                    <td className="px-5 py-3"><div className="flex items-center gap-2"><StatusBadge status={o.status} /><MethodBadge method={o.payment_method} />{(o.status === 'pending' || o.status === 'expired' || (o.status === 'failed' && o.payment_method !== 'card')) && <RecoveryEmailButton order={o} />}{isOwner && <DeleteOrderButton order={o} />}</div></td>
                   </tr>
                 ))}
               </tbody>
@@ -166,7 +166,12 @@ function RecoveryEmailButton({ order }: { order: OrderRow }) {
     onError: (e) => toast.err(e instanceof ApiError ? e.message : 'Erro ao enviar'),
   });
   const sent = Boolean(order.recovery_sent_at);
-  const title = sent ? `Recuperação enviada em ${dateTime(order.recovery_sent_at!)}. Clique para enviar de novo (e-mail + WhatsApp)` : `Enviar recuperação por e-mail e WhatsApp para ${order.customer?.name ?? 'o cliente'}`;
+  const failed = order.status === 'failed';
+  const title = failed
+    ? `O Pix falhou ao gerar. Clique para gerar um Pix novo e enviar por e-mail e WhatsApp para ${order.customer?.name ?? 'o cliente'}`
+    : sent
+      ? `Recuperação enviada em ${dateTime(order.recovery_sent_at!)}. Clique para enviar de novo (e-mail + WhatsApp)`
+      : `Enviar recuperação por e-mail e WhatsApp para ${order.customer?.name ?? 'o cliente'}`;
   return (
     <>
       <button

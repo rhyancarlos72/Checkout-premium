@@ -2866,4 +2866,31 @@ describe('gateway fora do ar', () => {
       backup.mockRestore();
     }
   });
+
+  it('Pix que falhou: o botão de recuperação gera um Pix novo com os mesmos itens; a página do pedido também gera', async () => {
+    const { woovi } = await import('./providers/index.js');
+    const { HttpError } = await import('./lib/core.js');
+    const down = vi.spyOn(woovi, 'createCharge').mockRejectedValue(new HttpError(502, 'Woovi respondeu 520: erro desconhecido'));
+    const r = await api('POST', '/api/public/orders', { checkout_slug: '8931442', customer: { name: 'Pix Falhou', email: 'pix.falhou@x.com', phone: '(11) 95555-4444' } });
+    down.mockRestore();
+    expect(r.status).not.toBe(201);
+    const failed = db.orders.filter((x) => x.status === 'failed').at(-1)!;
+    expect(db.order_items.filter((i) => i.order_id === failed.id).length).toBeGreaterThan(0);
+    const asOwner = async (path: string) => {
+      const res = await fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-owner', 'X-Forwarded-For': '187.10.20.77' } });
+      const text = await res.text();
+      return { status: res.status, body: text ? JSON.parse(text) : null };
+    };
+    const rec = await asOwner(`/api/admin/orders/${failed.id}/recovery-email`);
+    expect(rec.status, JSON.stringify(rec.body)).toBe(200);
+    expect(rec.body.message).toMatch(/Pix novo gerado/);
+    const fresh = db.orders.find((x) => x.tracking?.renewed_from === failed.id)!;
+    expect(fresh).toMatchObject({ status: 'pending', total_cents: failed.total_cents });
+    expect(fresh.pix_code).toBeTruthy();
+    expect(db.orders.find((x) => x.id === failed.id)!.status).toBe('canceled');
+    // link antigo do pedido que falhou leva ao Pix novo (sem gerar outro)
+    const again = await api('POST', `/api/public/orders/${failed.public_token}/renew`);
+    expect(again.status).toBe(200);
+    expect(again.body.token).toBe(fresh.public_token);
+  });
 });
