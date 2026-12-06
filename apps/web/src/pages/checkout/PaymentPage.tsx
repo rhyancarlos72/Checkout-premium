@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, CheckCircle2, ChevronDown, Clock, Gift, Zap, Copy, CopyCheck, ExternalLink, Lock, Mail, MessageCircle, QrCode, RefreshCw, Repeat, ShieldCheck, Smartphone } from 'lucide-react';
+import { Check, ChevronDown, Clock, Gift, Copy, CopyCheck, ExternalLink, Lock, Mail, MessageCircle, QrCode, RefreshCw, Repeat, ShieldCheck } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { cn } from '@/components/ui';
@@ -601,18 +601,8 @@ export default function PaymentPage() {
                 <span>O acesso chega em <b className="text-ck-text [overflow-wrap:anywhere]">{order.customer.email}</b>{order.customer.phone ? ' e no seu WhatsApp' : ''} assim que o Pix for confirmado.</span>
               </p>
             )}
-            <ol className="space-y-3 pt-1 text-sm">
-              {[
-                [Smartphone, 'Abra o app do seu banco e entre na área Pix'],
-                [Copy, 'Escolha “Pix Copia e Cola” e cole o código'],
-                [CheckCircle2, 'Confirme o pagamento. A liberação é automática'],
-              ].map(([Icon, text]: any, i) => (
-                <li key={i} className="flex items-center gap-3">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand/10 text-brand"><Icon className="h-4 w-4" /></span>
-                  <span className="text-ck-text/80">{text}</span>
-                </li>
-              ))}
-            </ol>
+            {/* passo a passo em 1 linha (antes eram 3 blocos): quem paga Pix já conhece o caminho */}
+            {!copied && <p className="text-center text-xs text-ck-muted">No app do banco: <b className="text-ck-text">Pix → Pix Copia e Cola</b> → cole o código e confirme.</p>}
           </div>
 
           {order.pix_qr_image && (
@@ -645,45 +635,34 @@ export default function PaymentPage() {
         )}
       </section>
 
-      {/* Segurança + dúvidas: para pagar sem medo */}
-      <section className="ck-card grid grid-cols-1 gap-3 p-5 text-sm sm:grid-cols-3 sm:p-6">
-        {[
-          [ShieldCheck, 'Pix oficial do Banco Central', 'O pagamento cai direto pelo app do seu banco, com a segurança do Pix.'],
-          [Lock, 'Seus dados protegidos', 'Conexão criptografada. Não pedimos senha nem dados do seu cartão.'],
-          [Zap, 'Liberação automática', 'Assim que o Pix é confirmado, o acesso chega no seu e-mail em instantes.'],
-        ].map(([Icon, t, d]: any) => (
-          <div key={t} className="flex gap-3">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600"><Icon className="h-4 w-4" /></span>
-            <div>
-              <p className="font-semibold">{t}</p>
-              <p className="mt-0.5 text-xs leading-relaxed text-ck-muted">{d}</p>
-            </div>
-          </div>
-        ))}
-      </section>
-
-      <section className="ck-card divide-y divide-ck-border text-sm">
-        <p className="px-5 py-4 font-semibold sm:px-6">Dúvidas frequentes</p>
-        {[
-          ['É seguro pagar por Pix?', `Sim. O Pix é o sistema de pagamentos do Banco Central e o valor sai direto do app do seu banco. Antes de confirmar, o app mostra o nome de quem recebe${storeName ? ` (${storeName})` : ''} e o valor de ${brl(order.total_cents)}.`],
-          ['Quanto tempo leva para liberar?', 'Normalmente segundos. Esta página atualiza sozinha e você também recebe o acesso no e-mail (confira o spam e a aba Promoções).'],
-          ['Paguei e ainda não liberou. E agora?', 'Toque em “Já paguei” acima para conferir na hora. Se ainda assim não aparecer em alguns minutos, fale com a gente com o comprovante, que resolvemos.'],
-          ['Posso pagar pelo computador?', 'Sim: abra o app do banco no celular e escaneie o QR Code desta página.'],
-          ['E se eu não gostar?', guarantee > 0 ? `Você tem ${guarantee} dias de garantia: se não gostar, devolvemos 100% do valor.` : 'Fale com a gente pelo e-mail de suporte.'],
-        ].map(([q, a]) => (
-          <details key={q} className="group px-5 py-3 sm:px-6">
-            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 font-medium">
-              {q}
-              <span className="text-lg leading-none text-ck-muted transition group-open:rotate-45">+</span>
-            </summary>
-            <p className="mt-2 text-[13px] leading-relaxed text-ck-muted">{a}</p>
-          </details>
-        ))}
-        {order.store?.supportEmail && (
-          <p className="flex flex-wrap items-center gap-1.5 px-5 py-3 text-xs text-ck-muted sm:px-6"><Mail className="h-3.5 w-3.5" /> Suporte: <a href={`mailto:${order.store.supportEmail}`} className="font-medium text-brand hover:underline">{order.store.supportEmail}</a></p>
-        )}
-      </section>
-      {summary}
+      {/* dúvidas recolhidas em 1 linha: só abre quem precisa (a página fica curta no celular) */}
+      <details className="group/faq ck-card text-sm">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4 font-semibold sm:px-6">
+          Dúvidas para pagar?
+          <ChevronDown className="h-4 w-4 text-ck-muted transition group-open/faq:rotate-180" />
+        </summary>
+        <div className="divide-y divide-ck-border border-t border-ck-border">
+          {[
+            ['É seguro pagar por Pix?', `Sim. O Pix é o sistema de pagamentos do Banco Central e o valor sai direto do app do seu banco. Antes de confirmar, o app mostra o nome de quem recebe${storeName ? ` (${storeName})` : ''} e o valor de ${brl(order.total_cents)}.`],
+            ['Quanto tempo leva para liberar?', 'Normalmente segundos. Esta página atualiza sozinha e você também recebe o acesso no e-mail (confira o spam e a aba Promoções).'],
+            ['Paguei e ainda não liberou. E agora?', 'Toque em “Já paguei” acima para conferir na hora. Se ainda assim não aparecer em alguns minutos, fale com a gente com o comprovante, que resolvemos.'],
+            ['Posso pagar pelo computador?', 'Sim: abra o app do banco no celular e escaneie o QR Code desta página.'],
+            ['E se eu não gostar?', guarantee > 0 ? `Você tem ${guarantee} dias de garantia: se não gostar, devolvemos 100% do valor.` : 'Fale com a gente pelo e-mail de suporte.'],
+          ].map(([q, a]) => (
+            <details key={q} className="group px-5 py-3 sm:px-6">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 font-medium">
+                {q}
+                <span className="text-lg leading-none text-ck-muted transition group-open:rotate-45">+</span>
+              </summary>
+              <p className="mt-2 text-[13px] leading-relaxed text-ck-muted">{a}</p>
+            </details>
+          ))}
+          {/* e-mail "não responda" não serve de suporte: só mostra um contato de verdade */}
+          {order.store?.supportEmail && !/^no-?reply@/i.test(order.store.supportEmail) && (
+            <p className="flex flex-wrap items-center gap-1.5 px-5 py-3 text-xs text-ck-muted sm:px-6"><Mail className="h-3.5 w-3.5" /> Suporte: <a href={`mailto:${order.store.supportEmail}`} className="font-medium text-brand hover:underline">{order.store.supportEmail}</a></p>
+          )}
+        </div>
+      </details>
     </Shell>
   );
 }
