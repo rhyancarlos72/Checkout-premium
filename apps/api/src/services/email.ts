@@ -350,54 +350,29 @@ export async function sendRecoveryEmail(p: RecoveryEmailInput) {
   const guarantee = p.guaranteeDays && p.guaranteeDays > 0 ? p.guaranteeDays : null;
   const preheader = `Seu pedido de ${p.productName} está guardado. Pelo Pix, leva menos de 1 minuto para concluir.`;
 
+  // Estilo pessoal (parece escrito por uma pessoa: sem cabeçalho de loja, sem cartão, sem botão grande).
+  // É o formato que o Gmail costuma deixar na caixa Principal em vez de "Atualizações"/"Promoções".
   const benefits = [
     ['Acesso na hora', 'assim que o Pix é confirmado, o acesso chega neste e-mail.'],
-    ['Pagamento seguro', 'Pix processado por instituição autorizada pelo Banco Central.'],
     ...(guarantee ? [[`Garantia de ${guarantee} dias`, 'se não gostar, devolvemos 100% do valor.']] : []),
   ];
-
-  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${product}</title></head>
-<body style="margin:0;padding:0;background:#f4f5f7;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1f2937">
+  const para = (t: string) => `<p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#1f2937">${t}</p>`;
+  const extrasTxt = p.extras?.length ? ` + ${p.extras.map(escapeHtml).join(', ')}` : '';
+  const link = `<a href="${escapeHtml(p.url)}" style="color:${accent};font-weight:700">pagar meu Pix agora</a>`;
+  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${product}</title></head>
+<body style="margin:0;padding:0;background:#ffffff;font-family:Arial,Helvetica,sans-serif">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0">${escapeHtml(preheader)}${'&nbsp;&zwnj;'.repeat(40)}</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7"><tr><td align="center" style="padding:28px 12px">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:540px;background:#ffffff;border-radius:16px;border:1px solid #e5e7eb">
-  <tr><td style="padding:28px 28px 8px">
-    <p style="margin:0 0 6px;font-size:13px;color:#6b7280">${escapeHtml(storeName)}</p>
-    <h1 style="margin:0 0 14px;font-size:22px;line-height:1.3;color:#111827">${first ? `${first}, seu` : 'Seu'} pedido está guardado</h1>
-    <p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#374151">Vimos que você gerou o Pix para <b>${product}</b>, mas o pagamento ainda não foi concluído. Pode ter sido o tempo do Pix, o app do banco ou só uma interrupção. Acontece.</p>
-  </td></tr>
-  <tr><td style="padding:0 28px">
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e5e7eb;border-radius:12px">
-      <tr>
-        ${p.productImage ? `<td width="76" style="padding:14px 0 14px 14px"><img src="${escapeHtml(p.productImage)}" width="64" height="64" alt="" style="display:block;width:64px;height:64px;border-radius:10px;object-fit:cover;border:1px solid #e5e7eb"></td>` : ''}
-        <td style="padding:14px">
-          <p style="margin:0;font-size:15px;font-weight:600;color:#111827">${product}</p>
-          ${p.extras?.length ? `<p style="margin:4px 0 0;font-size:13px;color:#6b7280">+ ${p.extras.map(escapeHtml).join(', ')}</p>` : ''}
-          <p style="margin:6px 0 0;font-size:18px;font-weight:700;color:${accent}">${price} <span style="font-size:13px;font-weight:400;color:#6b7280">à vista no Pix</span></p>
-        </td>
-      </tr>
-    </table>
-  </td></tr>
-  <tr><td align="center" style="padding:24px 28px 8px">
-    <table role="presentation" cellpadding="0" cellspacing="0"><tr><td align="center" bgcolor="${accent}" style="border-radius:10px">
-      <a href="${escapeHtml(p.url)}" target="_blank" style="display:inline-block;padding:14px 30px;font-size:16px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:10px">Pagar meu Pix</a>
-    </td></tr></table>
-    <p style="margin:10px 0 0;font-size:12px;color:#6b7280">Seu Pix abre direto. Se tiver vencido, gere outro com um toque.</p>
-  </td></tr>
-  <tr><td style="padding:18px 28px 6px">
-    ${benefits.map(([t, d]) => `<p style="margin:0 0 10px;font-size:14px;line-height:1.5;color:#374151"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${accent};vertical-align:middle;margin-right:8px"></span><b>${escapeHtml(t)}</b>: ${escapeHtml(d)}</p>`).join('')}
-  </td></tr>
-  <tr><td style="padding:8px 28px 26px">
-    <p style="margin:0;font-size:14px;line-height:1.6;color:#374151">Teve alguma dificuldade para pagar? É só responder este e-mail que a gente ajuda.</p>
-    <p style="margin:12px 0 0;font-size:13px;color:#6b7280">Se você já pagou, pode ignorar esta mensagem.</p>
-  </td></tr>
-</table>
-<p style="max-width:540px;margin:16px auto 0;font-size:11px;line-height:1.6;color:#9ca3af;text-align:center">
-  ${escapeHtml(storeName)}${store.document ? ` · ${escapeHtml(store.document)}` : ''}<br>
-  Você recebeu este e-mail porque iniciou uma compra em ${escapeHtml(new URL(env.PUBLIC_URL).host)}.<br>
-  <a href="${escapeHtml(unsub)}" style="color:#9ca3af">Não quero mais receber estes e-mails</a>
-</p>
-</td></tr></table></body></html>`;
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:20px 16px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px"><tr><td>
+${para(`Oi${first ? `, ${first}` : ''}! Tudo bem?`)}
+${para(`Vi que você gerou o Pix de <b>${product}</b>${extrasTxt}, mas o pagamento não chegou a ser concluído. Pode ter sido o tempo do Pix ou o app do banco. Acontece!`)}
+${para(`Seu pedido continua guardado, no mesmo valor: <b>${price}</b>. O link abre o seu Pix direto (se tiver vencido, um novo é gerado na hora):`)}
+${para(`👉 ${link}`)}
+${benefits.map(([t, d]) => para(`<b>${escapeHtml(t)}</b>: ${escapeHtml(d)}`)).join('')}
+${para('Se teve alguma dificuldade, é só responder este e-mail que eu te ajudo.')}
+${para(`Um abraço,<br>${escapeHtml(storeName)}`)}
+<p style="margin:28px 0 0;font-size:12px;line-height:1.5;color:#9ca3af">Se você já pagou, pode ignorar esta mensagem. Recebeu porque iniciou uma compra em ${escapeHtml(new URL(env.PUBLIC_URL).host)}. <a href="${escapeHtml(unsub)}" style="color:#9ca3af">Não quero mais receber</a>.</p>
+</td></tr></table></td></tr></table></body></html>`;
 
   const text = [
     `${firstRaw ? `${firstRaw}, seu` : 'Seu'} pedido está guardado`,
@@ -407,7 +382,7 @@ export async function sendRecoveryEmail(p: RecoveryEmailInput) {
     `${p.productName}${p.extras?.length ? ` + ${p.extras.join(', ')}` : ''}: ${price} à vista no Pix`,
     '',
     `Pagar meu Pix: ${p.url}`,
-    '(seu Pix abre direto; se tiver vencido, gere outro com um toque)',
+    '(seu Pix abre direto; se tiver vencido, um novo é gerado na hora)',
     '',
     ...benefits.map(([t, d]) => `- ${t}: ${d}`),
     '',
@@ -422,7 +397,7 @@ export async function sendRecoveryEmail(p: RecoveryEmailInput) {
   const from = mailConfig().from;
   const subject =
     p.attempt === 3
-      ? `Último lembrete: seu pedido de ${p.productName}`
+      ? `${firstRaw ? `${firstRaw}, seu` : 'Seu'} pedido de ${p.productName} ainda está guardado`
       : p.attempt === 2
         ? `${firstRaw ? `${firstRaw}, ainda` : 'Ainda'} dá tempo de garantir ${p.productName}`
         : `${firstRaw ? `${firstRaw}, seu` : 'Seu'} pedido de ${p.productName} ficou pendente`;

@@ -332,10 +332,24 @@ export default function PaymentPage() {
     if (order.checkout) track(order.checkout.slug, 'pix_copied');
   }
 
-  if (isLoading)
+  // Pix vencido, substituído ou que falhou (ex.: cliente veio do e-mail de recuperação horas depois):
+  // gera o Pix novo sozinho ao abrir, sem a pessoa precisar tocar em "Gerar novo Pix". Só 1 vez por página.
+  const autoRenewed = useRef(false);
+  const needsNewPix =
+    !!order &&
+    order.payment_method !== 'card' &&
+    (order.status === 'expired' || order.status === 'canceled' || order.status === 'failed' || (order.status === 'pending' && !!order.expires_at && new Date(order.expires_at).getTime() <= now));
+  useEffect(() => {
+    if (!needsNewPix || autoRenewed.current || renew.isPending) return;
+    autoRenewed.current = true;
+    renew.mutate();
+  }, [needsNewPix]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (isLoading || (needsNewPix && renew.isPending))
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#f4f5f7]">
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[#f4f5f7] text-sm text-zinc-600">
         <span className="h-8 w-8 animate-spin rounded-full border-[3px] border-zinc-300 border-t-zinc-800" />
+        {renew.isPending && 'Gerando seu Pix…'}
       </div>
     );
   if (error || !order) return <div className="flex min-h-screen items-center justify-center p-6 text-center text-zinc-600">Pedido não encontrado.</div>;

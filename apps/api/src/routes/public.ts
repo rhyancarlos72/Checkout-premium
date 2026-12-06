@@ -64,8 +64,9 @@ publicRouter.get('/e/c/:token', trackLimiter, async (req, res) => {
   const url = String(req.query.u ?? '');
   const ref = readTrackToken('c', String(req.params.token), url);
   const safe = ref && /^https?:\/\//i.test(url) ? url : '/';
-  if (ref && safe !== '/') await supabase.from('events').insert({ type: 'email_click', session_id: ref.slice(0, 64), data: clickData(safe) }).then(() => {}, () => {});
+  // redireciona na hora; o clique é gravado depois (o cliente não espera o banco)
   res.redirect(302, safe);
+  if (ref && safe !== '/') void supabase.from('events').insert({ type: 'email_click', session_id: ref.slice(0, 64), data: clickData(safe) }).then(() => {}, () => {});
 });
 
 // miniaturas das imagens do Storage (order bumps, produto): WebP pequeno, cache de 1 ano
