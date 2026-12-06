@@ -488,8 +488,6 @@ export default function PaymentPage() {
   // o que a pessoa está comprando (foto + nome do principal e quantos adicionais)
   const mainItem = order.items.find((i) => i.kind === 'main') ?? order.items[0];
   const extras = order.items.length - 1;
-  // código Pix encurtado na tela (o botão copia o código inteiro)
-  const pixShort = order.pix_code && order.pix_code.length > 60 ? `${order.pix_code.slice(0, 34)}…${order.pix_code.slice(-12)}` : order.pix_code;
   const wa = order.store?.supportWhatsapp ? `https://wa.me/${order.store.supportWhatsapp.length <= 11 ? '55' : ''}${order.store.supportWhatsapp}?text=${encodeURIComponent(`Olá! Estou com dúvida para pagar o Pix do pedido ${productCode(order.number)}.`)}` : null;
 
   // cartão pendente: o cliente paga na página segura do gateway; aqui a tela atualiza sozinha quando aprovar
@@ -578,7 +576,8 @@ export default function PaymentPage() {
           <div className="space-y-4">
             <div>
               <p className="mb-2 flex items-center gap-2 text-sm font-semibold"><PixIcon className="h-4 w-4" /> Pix Copia e Cola</p>
-              <button type="button" onClick={copy} title="Copiar código Pix" className="w-full break-all rounded-[calc(var(--ck-r)*.7)] border border-dashed border-ck-border bg-ck-surface-2 p-3 text-left font-mono text-[12px] leading-relaxed text-ck-muted">{pixShort}</button>
+              {/* código Pix inteiro (sem "…"): passa confiança de que é um código de verdade */}
+              <button type="button" onClick={copy} title="Copiar código Pix" className="w-full break-all rounded-[calc(var(--ck-r)*.7)] border border-dashed border-ck-border bg-ck-surface-2 p-3 text-left font-mono text-[12px] leading-relaxed text-ck-muted max-h-36 overflow-y-auto">{order.pix_code}</button>
             </div>
             <button onClick={copy} className={cn('ck-cta flex h-14 w-full items-center justify-center gap-2.5 text-base font-bold', copied && 'bg-emerald-600! text-white!')}>
               {copied ? <><CopyCheck className="h-5 w-5" /> Copiado! Agora abra o app do banco</> : <><Copy className="h-5 w-5" /> Copiar código Pix</>}
