@@ -51,6 +51,19 @@ function ScrollToTop() {
 
 const qc = new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false, staleTime: 15_000 } } });
 
+// Parte da página não baixou (ex.: link aberto com uma versão antiga do site em cache, depois de uma publicação):
+// recarrega 1 vez para pegar a versão nova, em vez de ficar carregando para sempre.
+window.addEventListener('vite:preloadError', (e) => {
+  try {
+    if (sessionStorage.getItem('ck_reloaded')) return;
+    sessionStorage.setItem('ck_reloaded', '1');
+  } catch {
+    /* sem armazenamento: recarrega mesmo assim (só acontece em erro de carregamento) */
+  }
+  e.preventDefault();
+  window.location.reload();
+});
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={qc}>
