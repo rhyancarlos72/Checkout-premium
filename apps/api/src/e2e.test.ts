@@ -2719,9 +2719,12 @@ describe('marketplace multiusuário', () => {
     expect(audios(1)).toHaveLength(0);
     expect(a).toMatchObject({ status: 'pending', step: 1, error: 'aguardando resposta' });
     expect(new Date(a.run_at).getTime() - Date.now()).toBeGreaterThan(23 * 3600_000);
-    // a pessoa respondeu "oi": em segundos vão o áudio e o link
+    // a pessoa respondeu "oi": uns 5 min depois vão o áudio e o link
     await wa.handleEvolutionEvent({ event: 'messages.upsert', data: { key: { remoteJid: '551198700001@s.whatsapp.net', fromMe: false }, message: { conversation: 'oi, pode falar' } } });
     expect(a).toMatchObject({ error: 'respondeu' });
+    const wait = new Date(a.run_at).getTime() - Date.now();
+    expect(wait).toBeGreaterThan(4.5 * 60_000);
+    expect(wait).toBeLessThanOrEqual(5 * 60_000);
     for (let i = 0; i < 2; i++) {
       a.run_at = new Date(Date.now() - 1000).toISOString();
       await wa.processWaQueue();

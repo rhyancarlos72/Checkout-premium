@@ -395,13 +395,16 @@ export const AWAIT = 'aguardando resposta';
 /** A pessoa respondeu: o áudio e o link já podem ir (e ela conta como "engajada" para a última chamada). */
 export const REPLIED = 'respondeu';
 
-/** Mensagem recebida de alguém: libera na hora o áudio e o link das conversas que esperavam a resposta dela. */
+/** Espera depois da resposta antes do áudio: parece mais natural do que responder no mesmo segundo. */
+export const REPLY_DELAY_MS = 5 * 60_000;
+
+/** Mensagem recebida de alguém: libera o áudio e o link (5 min depois) das conversas que esperavam a resposta dela. */
 export async function markReplied(phoneRaw: string) {
   const n = normalizePhoneBR(phoneRaw);
   if (!n) return 0;
   const { data } = await supabase
     .from('wa_queue')
-    .update({ run_at: new Date(Date.now() + 8_000).toISOString(), error: REPLIED, updated_at: new Date().toISOString() })
+    .update({ run_at: new Date(Date.now() + REPLY_DELAY_MS).toISOString(), error: REPLIED, updated_at: new Date().toISOString() })
     .in('phone', phoneVariants(n))
     .eq('status', 'pending')
     .eq('error', AWAIT)
