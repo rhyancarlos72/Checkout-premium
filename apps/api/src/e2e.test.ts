@@ -1845,6 +1845,20 @@ describe('marketplace multiusuário', () => {
       expect((await api('GET', '/api/public/checkouts/8931442')).body.bumps.find((b: any) => b.id === SUB_BUMP).recurring).toBeUndefined();
       const once = await buy('olga@x.com', { customer: { name: 'Olga Souza' } });
       expect(once.status).toBe(201);
+
+      // compra com assinatura SEM CPF (feita com o Pix Automático desligado) e Pix vencido; depois o Pix Automático
+      // é ligado: gerar o Pix de novo sai com Pix normal (renova pelo link), sem falhar com "Informe um CPF válido"
+      g.value = { ...g.value, pixAuto: { enabled: true, account: '7654321' } };
+      await refreshGateways(true);
+      locrecDown = false;
+      db.customers.find((c) => c.id === fo.customer_id)!.document = null;
+      fo.expires_at = new Date(Date.now() - 60_000).toISOString();
+      const rn = await api('POST', `/api/public/orders/${fb.body.token}/renew`);
+      expect(rn.status).toBe(200);
+      const no = db.orders.find((x) => x.public_token === rn.body.token)!;
+      expect(no.id).not.toBe(fo.id);
+      expect(no.status).toBe('pending');
+      expect(no.pix_code).toBe(`000201COB${no.provider_charge_id}`);
     } finally {
       (efi as any).authed = realAuthed;
       g.value = before;

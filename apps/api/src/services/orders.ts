@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 import { HttpError, isValidCnpj, isValidCpf, logger, must, onlyDigits, productCode, supabase } from '../lib/core.js';
 import { getProvider, type ProviderName } from '../providers/index.js';
-import { cardConfig, globalProvider, pixExpiresMinutes } from './gateways.js';
+import { cardConfig, globalProvider, pixAutoConfig, pixExpiresMinutes } from './gateways.js';
 import { pixQrDataUrl } from '../lib/qr.js';
 import { emitInvoice } from './invoices.js';
 import { sendDeliveryEmail, type DeliveryItem } from './email.js';
@@ -793,7 +793,10 @@ export async function renewOrder(token: string): Promise<{ token: string; renewe
     let charge: Awaited<ReturnType<typeof provider.createCharge>> & { recId?: string | null };
     if (withSub) {
       const { data: sub } = await supabase.from('subscriptions').select('price_cents, rec_status, origin_order_id').eq('id', old.subscription_id).maybeSingle();
-      const needsAuth = (sub as any)?.rec_status !== 'APROVADA';
+      // a autorização mensal (Pix Automático) exige CPF/CNPJ válido (Banco Central). Sem ele — ex.: compra feita
+      // quando o Pix Automático estava desligado — gera o Pix normal e a mensalidade renova pelo link, em vez de falhar.
+      const doc = onlyDigits(customer.document);
+      const needsAuth = (sub as any)?.rec_status !== 'APROVADA' && pixAutoConfig().enabled && (isValidCpf(doc) || isValidCnpj(doc));
       charge = needsAuth
         ? await issueAutoCharge({ orderId: order.id, orderNumber: order.number, totalCents: old.total_cents, description, customer, monthlyCents: (sub as any)?.price_cents ?? subItems.reduce((n, i) => n + i.price_cents, 0), items: subItems, firstDue: addMonths(Date.now(), 1) })
         : await provider.createCharge({ orderId: order.id, amountCents: old.total_cents, description, expiresInSeconds: pixExpiresMinutes() * 60, customer });

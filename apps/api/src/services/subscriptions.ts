@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { env } from '../config/env.js';
-import { HttpError, logger, must, onlyDigits, productCode, supabase } from '../lib/core.js';
+import { HttpError, isValidCnpj, isValidCpf, logger, must, onlyDigits, productCode, supabase } from '../lib/core.js';
 import { pixQrDataUrl } from '../lib/qr.js';
 import { runAsOrg } from '../lib/tenant.js';
 import { efi, getProvider, type ProviderName } from '../providers/index.js';
@@ -297,7 +297,7 @@ export async function renewalOrderFor(subId: string): Promise<string> {
     await supabase.from('order_items').insert(lines.map((l) => ({ ...l, order_id: order.id })));
     const c = sub.customer ?? {};
     // autorização ainda válida: só o Pix do mês; sem autorização: o mesmo QR já pede a autorização de novo
-    const needsAuth = pixAutoConfig().enabled && sub.rec_status !== 'APROVADA' && onlyDigits(c.document).length >= 11;
+    const needsAuth = pixAutoConfig().enabled && sub.rec_status !== 'APROVADA' && (isValidCpf(onlyDigits(c.document)) || isValidCnpj(onlyDigits(c.document))); // CPF inválido: Pix normal, sem falhar
     const base = sub.paid_until && new Date(sub.paid_until).getTime() + GRACE_DAYS * DAY > Date.now() ? new Date(sub.paid_until) : new Date();
     const charge = needsAuth
       ? await issueAutoCharge({ orderId: order.id, orderNumber: order.number, totalCents: sub.price_cents, description: `Mensalidade #${order.number} - ${namesOf(sub.items)}`, customer: c, monthlyCents: sub.price_cents, items: sub.items, firstDue: addMonths(base, 1) })
