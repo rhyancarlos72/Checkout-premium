@@ -220,3 +220,15 @@ export async function storePicks(refs: string[]) {
   }
   return out;
 }
+
+/** Última alteração de cada produto da loja (slug → data ISO): usado no <lastmod> do sitemap. */
+export async function storeLastmods(): Promise<Map<string, string>> {
+  const c = await catalog();
+  const out = new Map<string, string>();
+  for (const p of c.products) {
+    const raw = c.byId.get(p.slug);
+    const at = raw?.updated_at ?? raw?.created_at;
+    if (at) out.set(p.slug, new Date(at).toISOString());
+  }
+  return out;
+}

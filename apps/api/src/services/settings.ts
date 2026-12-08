@@ -19,12 +19,14 @@ export const settingsSchema = z.object({
       /** WhatsApp de suporte (só números, com DDD): link "Dúvida para pagar?" na página do Pix */
       supportWhatsapp: z.preprocess((v) => String(v ?? '').replace(/\D/g, ''), z.string().max(15)).default(''),
       document: z.string().max(30).default(''),
+      /** endereço comercial (uma linha: rua, número, cidade/UF, CEP): vai no JSON-LD da página inicial */
+      address: z.string().trim().max(200).default(''),
       /** quem recebe o Pix (nome da conta no gateway, o mesmo que aparece no app do banco) */
       pixReceiver: z.string().trim().max(80).default('Prime Tecnologia'),
       /** perfis oficiais (Instagram, YouTube, site…): vão no JSON-LD (sameAs) da página inicial */
       sameAs: z.preprocess((v) => (Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : v), z.array(z.string().url('Perfil: use o endereço completo (https://…)').max(300)).max(10)).default([]),
     })
-    .default({ name: 'Minha Loja', supportEmail: '', supportWhatsapp: '', document: '', pixReceiver: 'Prime Tecnologia', sameAs: [] }),
+    .default({ name: 'Minha Loja', supportEmail: '', supportWhatsapp: '', document: '', address: '', pixReceiver: 'Prime Tecnologia', sameAs: [] }),
   // identidade visual do sistema (painel, login, ícone da aba)
   brand: z
     .object({

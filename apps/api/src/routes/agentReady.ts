@@ -1,11 +1,13 @@
 import type { Express, Request, Response } from 'express';
 import { env } from '../config/env.js';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { escapeHtml } from '../lib/core.js';
 
 /**
  * Páginas públicas para buscadores e agentes de IA (sem JavaScript): início, sobre, contato e termos,
  * com título, descrição, canonical, um <h1>, dados estruturados (JSON-LD) e versão em Markdown
- * (Accept: text/markdown). Também robots.txt (Content-Signal + Sitemap), sitemap.xml e o script do WebMCP.
+ * (Accept: text/markdown). Também robots.txt (Content-Signal + Sitemap), sitemap.xml, o script do WebMCP
+ * e um servidor MCP só de leitura (/mcp) com o cartão em /.well-known/mcp/server-card.json.
  */
 const base = () => env.PUBLIC_URL.replace(/\/+$/, '');
 
@@ -22,6 +24,14 @@ async function company() {
     name: String(name),
     email: String(st?.store?.supportEmail || ''),
     document: String(st?.store?.document || ''),
+    address: String(st?.store?.address || '').trim(),
+    // WhatsApp de suporte em formato internacional (+55 DDD número); vazio se não preenchido
+    phone: (() => {
+      const d = String(st?.store?.supportWhatsapp || '').replace(/\D/g, '');
+      if (d.length === 10 || d.length === 11) return `+55${d}`;
+      if ((d.length === 12 || d.length === 13) && d.startsWith('55')) return `+${d}`;
+      return '';
+    })(),
     sameAs: (Array.isArray(st?.store?.sameAs) ? st.store.sameAs : []).filter((u: unknown) => typeof u === 'string' && /^https:\/\//.test(u)) as string[],
   };
 }
@@ -130,6 +140,11 @@ async function jsonLd(p: Page) {
     org.email = c.email;
     org.contactPoint = { '@type': 'ContactPoint', contactType: 'customer support', email: c.email, availableLanguage: 'pt-BR' };
   }
+  if (c.phone) {
+    org.telephone = c.phone;
+    org.contactPoint = { '@type': 'ContactPoint', contactType: 'customer support', availableLanguage: 'pt-BR', ...(c.email ? { email: c.email } : {}), telephone: c.phone };
+  }
+  if (c.address) org.address = { '@type': 'PostalAddress', streetAddress: c.address, addressCountry: 'BR' };
   if (c.document) org.taxID = c.document;
   if (c.sameAs.length) org.sameAs = c.sameAs;
   return {
@@ -159,6 +174,7 @@ async function render(req: Request, res: Response, p: Page) {
 <link rel="canonical" href="${b}${p.path}">
 <link rel="alternate" type="text/markdown" href="${b}${p.path === '/' ? '/index.md' : `${p.path}.md`}">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="terms-of-service" href="${b}/termos"><link rel="help" href="${b}/contato">
 <meta property="og:type" content="website"><meta property="og:title" content="${escapeHtml(p.title)}"><meta property="og:description" content="${escapeHtml(p.description)}"><meta property="og:url" content="${b}${p.path}">
 <script type="application/ld+json">${ld}</script>
 <script src="/agent.js" defer></script>
@@ -169,11 +185,113 @@ async function render(req: Request, res: Response, p: Page) {
 ${mdToHtml(p.md)}
 ${p.path === '/' ? `<p><a class="cta" href="/loja">Ver a loja</a></p>` : ''}
 </main>
-<footer><p>${escapeHtml(c.name)}${c.document ? ` · ${escapeHtml(c.document)}` : ''}${c.email ? ` · <a href="mailto:${escapeHtml(c.email)}">${escapeHtml(c.email)}</a>` : ''}</p><p><a href="/admin">Painel</a></p></footer>
+<footer><p>${escapeHtml(c.name)}${c.document ? ` · ${escapeHtml(c.document)}` : ''}${c.email ? ` · <a href="mailto:${escapeHtml(c.email)}">${escapeHtml(c.email)}</a>` : ''}</p><p><a href="/sobre" rel="about">Sobre nós</a> · <a href="/contato" rel="help">Contato</a> · <a href="/termos" rel="terms-of-service">Termos de uso</a> · <a href="/admin">Painel</a></p></footer>
 </body></html>`);
 }
 
+/** Quando este servidor subiu (= último deploy): data mínima das páginas fixas no sitemap. */
+const DEPLOYED_AT = new Date().toISOString();
+
+// ------------------------------------------------------------------ MCP (só leitura): busca de produtos da loja
+const MCP_VERSION = '1.0.0';
+const MCP_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+const MCP_TOOL = {
+  name: 'buscar_produtos',
+  title: 'Buscar produtos',
+  description: 'Busca produtos digitais da loja (nome, preço em reais, nicho e link da página do produto). Só leitura.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      busca: { type: 'string', description: 'Palavras do nome do produto (opcional)' },
+      nicho: { type: 'string', description: 'Nicho, ex.: alfabetizacao, matematica (opcional)' },
+    },
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true, openWorldHint: false },
+};
+
+async function searchProducts(input: any) {
+  const { storeHome } = await import('../services/store.js');
+  const q = String(input?.busca ?? '').toLowerCase().slice(0, 100);
+  const n = String(input?.nicho ?? '').toLowerCase().slice(0, 60);
+  return (await storeHome()).products
+    .filter((p) => (!q || p.name.toLowerCase().includes(q)) && (!n || String(p.category ?? '').includes(n)))
+    .slice(0, 20)
+    .map((p) => ({ nome: p.name, preco: (p.price_cents / 100).toFixed(2), nicho: p.category, url: `${base()}/loja/p/${p.slug}` }));
+}
+
+/** Responde uma mensagem JSON-RPC do MCP; null = notificação (sem resposta). */
+async function mcpHandle(msg: any): Promise<any | null> {
+  const id = msg?.id ?? null;
+  const ok = (result: unknown) => ({ jsonrpc: '2.0', id, result });
+  const fail = (code: number, message: string) => ({ jsonrpc: '2.0', id, error: { code, message } });
+  if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return fail(-32600, 'Invalid Request');
+  if (msg.id === undefined) return null; // notificações (ex.: notifications/initialized): nada a responder
+  const c = await company();
+  switch (msg.method) {
+    case 'initialize': {
+      const asked = String(msg.params?.protocolVersion ?? '');
+      return ok({
+        protocolVersion: MCP_PROTOCOLS.includes(asked) ? asked : MCP_PROTOCOLS[0],
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: 'loja', title: `${c.name} · Loja`, version: MCP_VERSION },
+        instructions: 'Servidor só de leitura: use buscar_produtos para encontrar produtos e o link da página de compra.',
+      });
+    }
+    case 'ping':
+      return ok({});
+    case 'tools/list':
+      return ok({ tools: [MCP_TOOL] });
+    case 'tools/call': {
+      if (msg.params?.name !== MCP_TOOL.name) return fail(-32602, 'Ferramenta desconhecida');
+      try {
+        const list = await searchProducts(msg.params?.arguments ?? {});
+        return ok({ content: [{ type: 'text', text: JSON.stringify(list) }], structuredContent: { produtos: list } });
+      } catch {
+        return ok({ content: [{ type: 'text', text: 'Loja indisponível no momento.' }], isError: true });
+      }
+    }
+    default:
+      return fail(-32601, 'Method not found');
+  }
+}
+
 export function mountAgentReady(app: Express) {
+  // MCP Server Card (SEP-1649): nome, versão, endereço e o que o servidor oferece
+  app.get('/.well-known/mcp/server-card.json', async (_req, res) => {
+    const c = await company();
+    res.set('Cache-Control', 'public, max-age=3600').set('Access-Control-Allow-Origin', '*');
+    res.json({
+      $schema: 'https://static.modelcontextprotocol.io/schemas/mcp-server-card/v1.json',
+      version: '1.0',
+      protocolVersion: MCP_PROTOCOLS[0],
+      serverInfo: { name: 'loja', title: `${c.name} · Loja`, version: MCP_VERSION },
+      description: `Busca os produtos digitais da loja ${c.name} (só leitura).`,
+      documentationUrl: `${base()}/llms.txt`,
+      transport: { type: 'streamable-http', endpoint: `${base()}/mcp` },
+      capabilities: { tools: { listChanged: false } },
+      authentication: { required: false },
+      tools: [MCP_TOOL],
+    });
+  });
+
+  // servidor MCP (HTTP "streamable", respostas JSON, sem sessão): só leitura, com limite por IP
+  const mcpLimiter = rateLimit({ windowMs: 60_000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false, keyGenerator: (req) => ipKeyGenerator(req.ip ?? '0.0.0.0') });
+  app.post('/mcp', mcpLimiter, async (req, res) => {
+    const body = req.body;
+    if (Array.isArray(body)) {
+      if (!body.length || body.length > 20) return res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
+      const out = (await Promise.all(body.map(mcpHandle))).filter(Boolean);
+      return out.length ? res.json(out) : res.status(202).end();
+    }
+    const r = await mcpHandle(body);
+    return r ? res.json(r) : res.status(202).end();
+  });
+  app.get('/mcp', (_req, res) => res.status(405).set('Allow', 'POST').json({ error: 'Use POST (MCP streamable HTTP). Veja /.well-known/mcp/server-card.json' }));
+
+  // nomes em inglês que agentes procuram: levam às páginas em português
+  for (const [from, to] of [['/about', '/sobre'], ['/contact', '/contato'], ['/terms', '/termos'], ['/legal', '/termos']]) app.get(from, (_req, res) => res.redirect(301, to));
+
   // robots.txt: o que pode ser lido, como o conteúdo pode ser usado (Content-Signal) e onde está o sitemap
   app.get('/robots.txt', (_req, res) => {
     res.type('text/plain').set('Cache-Control', 'public, max-age=3600');
@@ -196,15 +314,27 @@ export function mountAgentReady(app: Express) {
   // sitemap.xml: páginas públicas + loja e cada produto da loja
   app.get('/sitemap.xml', async (_req, res) => {
     const b = base();
-    const urls = ['/', '/loja', '/sobre', '/contato', '/termos'];
+    // <lastmod>: produto = última edição dele; páginas fixas e loja = a mais recente entre produtos, configurações e o deploy
+    const urls: { path: string; at: string }[] = [];
+    const products: { path: string; at: string }[] = [];
     try {
-      const { storeHome } = await import('../services/store.js');
-      for (const p of (await storeHome()).products) urls.push(`/loja/p/${p.slug}`);
+      const { storeLastmods } = await import('../services/store.js');
+      for (const [slug, at] of await storeLastmods()) products.push({ path: `/loja/p/${slug}`, at });
     } catch {
       /* sem banco: só as páginas fixas */
     }
+    let settingsAt: string | null = null;
+    try {
+      const { supabase } = await import('../lib/core.js');
+      settingsAt = ((await supabase.from('settings').select('updated_at').eq('key', 'general').maybeSingle()).data as any)?.updated_at ?? null;
+    } catch {
+      /* sem banco */
+    }
+    const latest = [DEPLOYED_AT, settingsAt, ...products.map((p) => p.at)].filter(Boolean).map((d) => new Date(d as string).toISOString()).sort().pop()!;
+    for (const path of ['/', '/loja', '/sobre', '/contato', '/termos']) urls.push({ path, at: latest });
+    urls.push(...products);
     res.type('application/xml').set('Cache-Control', 'public, max-age=3600');
-    res.send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `  <url><loc>${escapeHtml(b + u)}</loc></url>`).join('\n')}\n</urlset>\n`);
+    res.send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `  <url><loc>${escapeHtml(b + u.path)}</loc><lastmod>${u.at}</lastmod></url>`).join('\n')}\n</urlset>\n`);
   });
 
   // WebMCP: ferramenta "buscar_produtos" para agentes no navegador (só leitura, usa a API pública da loja)

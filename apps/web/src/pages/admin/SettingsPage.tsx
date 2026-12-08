@@ -16,7 +16,7 @@ import { PageHeader } from './AdminApp';
 interface Settings {
   recovery: { enabled: boolean; delayMinutes: number };
   goal: { monthlyCents: number };
-  store: { name: string; supportEmail: string; document: string; pixReceiver?: string; supportWhatsapp?: string; sameAs?: string[] };
+  store: { name: string; supportEmail: string; document: string; pixReceiver?: string; supportWhatsapp?: string; sameAs?: string[]; address?: string };
   brand: Brand;
 }
 
@@ -261,6 +261,9 @@ function StoreTab({ toast }: { toast: ReturnType<typeof useToast> }) {
             <Textarea rows={3} value={(s.store.sameAs ?? []).join('\n')} placeholder="https://instagram.com/sualoja" onChange={(e) => setS({ ...s, store: { ...s.store, sameAs: e.target.value.split('\n').slice(0, 10) } })} />
           </Field>
           <Field label="CNPJ/CPF"><Input value={s.store.document} onChange={(e) => setS({ ...s, store: { ...s.store, document: e.target.value } })} /></Field>
+          <Field label="Endereço comercial" hint="Uma linha: rua, número, cidade/UF e CEP. Aparece para o Google e as IAs (dados da empresa).">
+            <Input value={s.store.address ?? ''} placeholder="Rua Exemplo, 123, São Paulo/SP, 01000-000" onChange={(e) => setS({ ...s, store: { ...s.store, address: e.target.value } })} />
+          </Field>
         </div>
       </Panel>
       <div className="space-y-6">
