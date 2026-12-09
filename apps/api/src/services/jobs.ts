@@ -107,8 +107,8 @@ export async function sendRecoveries() {
 }
 
 /**
- * Venda paga sem e-mail de entrega (SMTP fora do ar na hora): tenta de novo, até 3 vezes no total,
- * espaçado (a rotina roda a cada 2 min; só reenvia 10 min após a última tentativa).
+ * Venda paga sem e-mail de entrega (SMTP fora do ar ou limite do servidor): tenta de novo, até 5 vezes no total
+ * (3 min depois se foi o limite do servidor; 10 min nos outros erros).
  */
 export async function retryDeliveries() {
   const now = Date.now();
@@ -121,11 +121,15 @@ export async function retryDeliveries() {
     .gt('paid_at', new Date(now - 24 * 3600_000).toISOString())
     .limit(10);
   for (const o of data ?? []) {
-    const { data: logs } = await supabase.from('integration_logs').select('created_at').eq('integration', 'email').eq('order_id', o.id).eq('event', 'delivery');
-    const tries = (logs ?? []) as { created_at: string }[];
-    if (tries.length >= 3) continue;
-    const last = Math.max(0, ...tries.map((l) => new Date(l.created_at).getTime() || 0));
-    if (last && now - last < 10 * 60_000) continue;
+    const { data: logs } = await supabase.from('integration_logs').select('created_at, message').eq('integration', 'email').eq('order_id', o.id).eq('event', 'delivery');
+    const tries = (logs ?? []) as { created_at: string; message?: string | null }[];
+    if (tries.length >= 5) continue;
+    const lastLog = tries.reduce<(typeof tries)[number] | null>((a, l) => (!a || l.created_at > a.created_at ? l : a), null);
+    const last = lastLog ? new Date(lastLog.created_at).getTime() || 0 : 0;
+    // limite do servidor de e-mail: tenta de novo em 3 min (o marketing já está em pausa); outros erros: 10 min
+    const { isRateLimitError } = await import('./email.js');
+    const gap = isRateLimitError(String(lastLog?.message ?? '')) ? 3 * 60_000 : 10 * 60_000;
+    if (last && now - last < gap) continue;
     await fulfill(o.id).catch((e) => logger.warn({ orderId: o.id, err: e?.message }, 'Reenvio da entrega falhou'));
   }
 }

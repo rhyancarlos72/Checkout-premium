@@ -6,12 +6,14 @@ import { escapeHtml, formatBRL, logger, supabase } from '../lib/core.js';
 import { getSettings } from './settings.js';
 
 // SMTP vem do painel (Integrações → E-mail) ou das variáveis; trocar no painel recria a conexão
-let transporter: { t: Transporter; key: string } | null = null;
-function getTransporter() {
+// duas conexões separadas: e-mails importantes (entrega, recuperação, código) nunca esperam na fila do marketing
+const transporters: Record<'priority' | 'marketing', { t: Transporter; key: string } | null> = { priority: null, marketing: null };
+function getTransporter(kind: 'priority' | 'marketing' = 'priority') {
   const m = mailConfig();
   if (!m.configured) return null;
+  let transporter = transporters[kind];
   if (!transporter || transporter.key !== m.key) {
-    transporter = {
+    transporter = transporters[kind] = {
       key: m.key,
       t: nodemailer.createTransport({
         host: m.host,
@@ -20,7 +22,7 @@ function getTransporter() {
         auth: { user: m.user, pass: m.pass },
         // conexão reaproveitada (antes abria uma nova a cada e-mail: mais lento e conta no limite da Hostinger)
         pool: true,
-        maxConnections: 3,
+        maxConnections: kind === 'marketing' ? 1 : 2,
         maxMessages: 100,
         // sem isto o padrão é esperar até 2 min para conectar e 10 min sem resposta (o botão "Recuperar" ficava rodando)
         connectionTimeout: 15_000,
@@ -58,7 +60,38 @@ type SendExtras = { text?: string; replyTo?: string; fromName?: string; headers?
  * importa: o e-mail de acesso de quem comprou, a recuperação do Pix e o código de login.
  */
 const MARKETING_EVENTS = ['imported_email', 'funnel_upsell', 'funnel_downsell', 'funnel_last', 'club_offer'];
+const isMarketing = (event: string) => MARKETING_EVENTS.includes(event);
 let coolUntil = 0;
+/** Intervalo mínimo entre dois e-mails de marketing: sem rajadas (era o que estourava o limite da Hostinger). */
+export const marketingPacing = { gapMs: env.NODE_ENV === 'test' ? 0 : 6_000 };
+let marketingTurn: Promise<void> = Promise.resolve();
+let lastMarketingAt = 0;
+/** Espera a vez do próximo e-mail de marketing (um de cada vez, com intervalo). */
+function waitMarketingTurn() {
+  const turn = marketingTurn.then(async () => {
+    const wait = lastMarketingAt + marketingPacing.gapMs - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastMarketingAt = Date.now();
+  });
+  marketingTurn = turn.catch(() => {});
+  return turn;
+}
+/**
+ * A pausa também vale entre servidores e depois de reiniciar: olha no banco o último "limite excedido"
+ * dos últimos 60 min (antes ficava só na memória e o marketing voltava logo).
+ */
+async function refreshCooldown(now = Date.now()) {
+  const { data } = await supabase
+    .from('integration_logs')
+    .select('created_at, message')
+    .eq('integration', 'email')
+    .eq('ok', false)
+    .gte('created_at', new Date(now - 60 * 60_000).toISOString())
+    .order('created_at', { ascending: false })
+    .limit(20);
+  const hit = ((data ?? []) as any[]).find((l) => isRateLimitError(String(l.message ?? '')));
+  if (hit) coolUntil = Math.max(coolUntil, new Date(hit.created_at).getTime() + 60 * 60_000);
+}
 export const isRateLimitError = (msg: string) => /ratelimit|rate limit|4\.7\.1|too many (messages|recipients|connections)|sending limit|quota/i.test(msg);
 /** Marketing em pausa por causa do limite do servidor? (até quando, ou null) */
 export function marketingCooldown(now = Date.now()) {
@@ -69,6 +102,7 @@ export function marketingCooldown(now = Date.now()) {
  * bater no limite do servidor e não atrasar o e-mail de acesso dos compradores. 0 em pausa.
  */
 export async function marketingRoom(now = Date.now()) {
+  await refreshCooldown(now).catch(() => {});
   if (marketingCooldown(now)) return 0;
   const { data } = await supabase.from('settings').select('value').eq('key', 'email_limits').maybeSingle();
   const perHour = Math.max(10, Math.min(2000, Number((data as any)?.value?.marketingPerHour) || 150));
@@ -80,14 +114,20 @@ async function send(toRaw: string, subject: string, html: string, orderId: strin
   // domínio digitado errado pelo cliente (gmail.con, g.mail.com, hormail.com…): envia para o endereço certo
   const { fixEmailDomain } = await import('./emailContacts.js');
   const to = fixEmailDomain(toRaw);
-  const t = getTransporter();
+  const marketing = isMarketing(event);
+  const t = getTransporter(marketing ? 'marketing' : 'priority');
   if (!t) {
     await supabase.from('integration_logs').insert({ integration: 'email', order_id: orderId, event, ok: false, message: 'SMTP não configurado' });
     return false;
   }
+  if (marketing) {
+    // limite estourou enquanto este lote esperava: não envia (fica para depois)
+    if (marketingCooldown()) return false;
+    await waitMarketingTurn();
+  }
   try {
     const fromAddr = mailConfig().from;
-    await t.sendMail({
+    const mail = {
       from: { name: extras.fromName || mailConfig().fromName, address: fromAddr },
       to,
       subject,
@@ -98,7 +138,16 @@ async function send(toRaw: string, subject: string, html: string, orderId: strin
       text: extras.text ?? htmlToText(html),
       ...(extras.replyTo ? { replyTo: extras.replyTo } : {}),
       ...(extras.headers ? { headers: extras.headers } : {}),
-    });
+    };
+    try {
+      await t.sendMail(mail);
+    } catch (e: any) {
+      // e-mail importante bateu no limite: o marketing para na hora e ele tenta de novo uma vez, 20 s depois
+      if (marketing || !isRateLimitError(String(e?.message ?? ''))) throw e;
+      coolUntil = Date.now() + 60 * 60_000;
+      await new Promise((r) => setTimeout(r, env.NODE_ENV === 'test' ? 0 : 20_000));
+      await t.sendMail({ ...mail, messageId: `<${crypto.randomUUID()}@${fromAddr.split('@')[1] ?? 'localhost'}>` });
+    }
     await supabase.from('integration_logs').insert({ integration: 'email', order_id: orderId, event, ok: true, message: 'enviado' });
     return true;
   } catch (e: any) {
