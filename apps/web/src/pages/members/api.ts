@@ -73,10 +73,23 @@ export interface Extra {
   code: string | null;
   badge?: string | null;
   price_cents?: number | null;
+  /** preço "de" riscado (oferta adicional) */
+  compare_cents?: number | null;
+  /** oferta adicional (order bump não levado): compra a 1 clique com Pix, sem passar pelo checkout */
+  bump_id?: string | null;
+}
+/** Produto comprado entregue por link/arquivo ("Meus produtos") */
+export interface Purchase {
+  id: string;
+  name: string;
+  description: string | null;
+  image_url: string | null;
+  url: string;
 }
 export interface Home {
   customer: { name: string; email: string } | null;
   courses: Course[];
+  purchases?: Purchase[];
   extras: Extra[];
   /** título e subtítulo da vitrine de produtos adicionais (definidos no painel) */
   offers?: { title: string; subtitle: string };

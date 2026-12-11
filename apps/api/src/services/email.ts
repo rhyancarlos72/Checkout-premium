@@ -314,7 +314,7 @@ export async function sendDeliveryEmail(p: DeliveryEmailInput) {
         <tr><td style="color:#6b7280;padding-right:12px">E-mail</td><td><b>${escapeHtml(p.members.email)}</b></td></tr>
         <tr><td style="color:#6b7280;padding-right:12px">Senha</td><td>${p.members.password ? `<b style="font-family:Menlo,Consolas,monospace;font-size:16px;letter-spacing:.04em">${escapeHtml(p.members.password)}</b>` : 'a mesma que você já usa'}</td></tr>
       </table>
-      <p style="margin:12px 0 0;font-size:13px;line-height:1.5;color:#6b7280">Guarde estes dados. Você pode trocar a senha dentro da área de membros. Esqueceu? Na tela de login, toque em “Esqueci minha senha”.</p>
+      <p style="margin:12px 0 0;font-size:13px;line-height:1.5;color:#6b7280">Lá ficam todos os seus produtos em um só lugar. Guarde estes dados. Você pode trocar a senha dentro da área de membros. Esqueceu? Na tela de login, toque em “Esqueci minha senha”.</p>
     </td></tr></table>
   </td></tr>`
       : ''

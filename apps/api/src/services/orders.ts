@@ -212,13 +212,19 @@ async function chargeWithFallback(provider: PixProvider, input: CreateChargeInpu
   }
 }
 
-export async function quote(slug: string, bumpIds: string[], couponCode?: string | null) {
+/** Opções internas (só o servidor define, nunca vêm do navegador). */
+export interface QuoteOptions {
+  /** preço do produto principal no lugar do preço do checkout (ex.: oferta adicional da área de membros) */
+  mainPriceCents?: number;
+}
+
+export async function quote(slug: string, bumpIds: string[], couponCode?: string | null, opts: QuoteOptions = {}) {
   const checkout = await loadCheckout(slug);
   const lines: PriceLine[] = [
     {
       kind: 'main',
       name: checkout.product.name,
-      price_cents: checkout.price_cents,
+      price_cents: opts.mainPriceCents ?? checkout.price_cents,
       product_id: checkout.product.id,
       // Clube: o produto principal é a mensalidade (o acesso vale enquanto a assinatura estiver em dia)
       ...(checkout.product.club ? { recurring: true, monthly_cents: checkout.price_cents } : {}),
@@ -275,12 +281,12 @@ async function upsertCustomer(c: CreateOrderInput['customer']) {
 }
 
 /** Gera o pedido + Pix com as configurações do produtor dono do checkout (PayTracking, loja, taxas). */
-export async function createOrder(input: CreateOrderInput, meta: { ip: string | null; userAgent: string | null; geo?: Record<string, string> }) {
+export async function createOrder(input: CreateOrderInput, meta: { ip: string | null; userAgent: string | null; geo?: Record<string, string> }, opts: QuoteOptions = {}) {
   const ck = await loadCheckout(input.checkout_slug);
-  return runAsOrg(ck.org_id ?? null, () => createOrderImpl(input, meta));
+  return runAsOrg(ck.org_id ?? null, () => createOrderImpl(input, meta, opts));
 }
-async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | null; userAgent: string | null; geo?: Record<string, string> }) {
-  const q = await quote(input.checkout_slug, input.bump_ids, input.coupon_code);
+async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | null; userAgent: string | null; geo?: Record<string, string> }, opts: QuoteOptions) {
+  const q = await quote(input.checkout_slug, input.bump_ids, input.coupon_code, opts);
   if (q.couponError) throw new HttpError(400, q.couponError);
   const { checkout } = q;
 

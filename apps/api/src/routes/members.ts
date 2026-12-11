@@ -1,11 +1,12 @@
 import { Router, type Request } from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { z } from 'zod';
-import { clientIp, HttpError, supabase } from '../lib/core.js';
+import { clientIp, geoFromHeaders, HttpError, supabase } from '../lib/core.js';
+import { geoTrackingFromIp } from '../services/geoip.js';
 import { sendMemberCode } from '../services/email.js';
 import { getSettings } from '../services/settings.js';
 import { cancelByMember, memberSubscriptions } from '../services/club.js';
-import { createMemberSession, fullAccessEmails, hashCode, loginWithPassword, memberHome, memberModule, newCode, ownedProductIds, readMemberSession, setLessonDone, setMemberPassword } from '../services/members.js';
+import { buyMemberOffer, createMemberSession, fullAccessEmails, hashCode, loginWithPassword, memberHome, memberModule, newCode, ownedProductIds, readMemberSession, setLessonDone, setMemberPassword } from '../services/members.js';
 
 /** Área de membros do aluno: login por código no e-mail ou pelo link do pedido. */
 export const membersRouter = Router();
@@ -110,6 +111,18 @@ membersRouter.post('/subscriptions/:id/cancel', async (req, res) => {
   const reason = z.object({ reason: z.string().trim().max(300).optional().nullable() }).parse(req.body ?? {}).reason ?? null;
   await cancelByMember(customerOf(req), id, reason);
   res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------- oferta adicional (order bump não levado)
+// no máximo 6 Pix por aluno a cada 10 min (evita cliques repetidos gerando várias cobranças)
+const buyLimiter = rl(10 * 60_000, 6, (req) => `${ipOf(req)}|${String(req.get('authorization') ?? '').slice(-24)}`);
+/** Compra a 1 clique: gera o Pix com o preço do order bump e devolve o token da página de pagamento. */
+membersRouter.post('/offers/:bumpId/buy', buyLimiter, async (req, res) => {
+  const customerId = customerOf(req);
+  const bumpId = z.string().uuid().parse(req.params.bumpId);
+  const ip = clientIp(req as any);
+  const r = await buyMemberOffer(customerId, bumpId, { ip, userAgent: req.get('user-agent') ?? null, geo: { ...geoTrackingFromIp(ip), ...geoFromHeaders(req.headers as any) } });
+  res.status(201).json({ token: r.token });
 });
 
 membersRouter.get('/modules/:id', async (req, res) => {

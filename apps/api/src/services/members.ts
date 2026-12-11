@@ -207,8 +207,144 @@ export async function memberHome(customerId: string) {
   // oferta do Clube: em primeiro na vitrine, com selo e o link do canal (desconto da área de membros, se houver)
   const club = await clubMemberOffer(customerId, owned, renewIds).catch(() => null);
   const rest = extras.filter((x) => !renewIds.has(x.id) && x.id !== club?.id);
-  if (club && !extras.length && !renew.length) offers = { title: 'Leve também', subtitle: 'Todos os materiais da nossa biblioteca: atividades, concursos, mapas mentais e mais' };
-  return { customer, courses, extras: [...renew, ...(club ? [club] : []), ...rest], offers };
+  // ofertas adicionais: order bumps dos checkouts comprados que a pessoa não levou (preço do bump, Pix a 1 clique)
+  const shown = new Set([...renewIds, ...(club ? [club.id] : []), ...rest.map((x) => x.id)]);
+  const bumpOffers = (await memberBumpOffers(customerId, owned).catch(() => [])).filter((b) => !shown.has(b.id));
+  if (!extras.length && bumpOffers.length) offers = { title: 'Ofertas exclusivas para você', subtitle: 'Adicione à sua compra com preço especial de cliente' };
+  if (club && !extras.length && !renew.length && !bumpOffers.length) offers = { title: 'Leve também', subtitle: 'Todos os materiais da nossa biblioteca: atividades, concursos, mapas mentais e mais' };
+  const purchases = await memberPurchases(owned).catch(() => []);
+  return { customer, courses, purchases, extras: [...renew, ...(club ? [club] : []), ...rest, ...bumpOffers], offers };
+}
+
+// ------------------------------------------------------------------ meus produtos (entregues por link/arquivo)
+/**
+ * Produtos comprados que não têm área de membros (entrega por link ou arquivo): aparecem em "Meus produtos"
+ * com o botão "Acessar". Arquivo privado vira link temporário (6 h). Itens sem entrega (ex.: "Atualizações") ficam de fora.
+ */
+export async function memberPurchases(owned: Set<string>) {
+  const ids = [...owned];
+  if (!ids.length) return [];
+  const { data } = await supabase.from('products').select('id, name, description, image_url, delivery_type, delivery_url, members_enabled').in('id', ids);
+  const list = ((data ?? []) as any[]).filter((p) => !p.members_enabled && p.delivery_url && (p.delivery_type === 'link' || p.delivery_type === 'file'));
+  const out = await Promise.all(
+    list.map(async (p) => {
+      let url: string | null = p.delivery_url;
+      if (p.delivery_type === 'file') {
+        const { data: s } = await supabase.storage.from('deliverables').createSignedUrl(p.delivery_url, 6 * 3600).catch(() => ({ data: null }) as any);
+        url = s?.signedUrl ?? null;
+      }
+      return { id: p.id as string, name: p.name as string, description: (p.description ?? null) as string | null, image_url: (p.image_url ?? null) as string | null, url };
+    }),
+  );
+  return out.filter((p) => p.url).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+}
+
+// ------------------------------------------------------------------ ofertas adicionais (order bumps não levados)
+export interface MemberBumpOffer {
+  id: string; // produto oferecido
+  name: string;
+  description: string | null;
+  cover_url: string | null;
+  modules: number;
+  checkout_url: string;
+  code: string | null;
+  badge: string | null;
+  price_cents: number;
+  compare_cents: number | null;
+  bump_id: string; // qual order bump define o preço (a compra confere de novo no servidor)
+  slug: string; // checkout do produto oferecido (o pedido nasce nele, com o preço do bump)
+}
+
+/**
+ * Para cada checkout em que a pessoa comprou: os order bumps ativos que ela ainda não tem.
+ * Fica de fora: assinatura mensal (o Clube tem oferta própria), produto sem entrega (ex.: "Atualizações")
+ * e produto sem checkout ativo (o pedido precisa de um checkout do próprio produto). No máximo 8, sem repetir produto.
+ */
+export async function memberBumpOffers(customerId: string, owned?: Set<string>): Promise<MemberBumpOffer[]> {
+  const mine = owned ?? (await ownedProductIds(customerId));
+  const { data: orders } = await supabase.from('orders').select('checkout_id').eq('customer_id', customerId).eq('status', 'paid');
+  const checkoutIds = [...new Set(((orders ?? []) as any[]).map((o) => o.checkout_id).filter(Boolean))];
+  if (!checkoutIds.length) return [];
+  const { data: cks } = await supabase
+    .from('checkouts')
+    .select('id, product_id, checkout_bumps(sort, bump:order_bumps(*, product:products(*)))')
+    .in('id', checkoutIds);
+  const candidates: any[] = [];
+  for (const ck of (cks ?? []) as any[]) {
+    const rows = ((ck.checkout_bumps ?? []) as any[]).filter((r) => r?.bump?.active).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0));
+    for (const r of rows) {
+      const b = r.bump;
+      const p = b.product;
+      if (!p?.active || !b.product_id || b.product_id === ck.product_id || mine.has(b.product_id)) continue;
+      if (b.recurring || p.recurring || p.club) continue; // assinatura: fica para a oferta do Clube
+      if (!p.members_enabled && (p.delivery_type === 'none' || !p.delivery_url)) continue; // nada para entregar sozinho
+      if (!(b.price_cents > 0)) continue;
+      candidates.push(b);
+    }
+  }
+  const productIds = [...new Set(candidates.map((b) => b.product_id))];
+  if (!productIds.length) return [];
+  const { data: own } = await supabase
+    .from('checkouts')
+    .select('slug, product_id, price_cents, created_at')
+    .in('product_id', productIds)
+    .eq('active', true)
+    .order('created_at', { ascending: true });
+  const checkoutOf = new Map<string, any>();
+  for (const c of (own ?? []) as any[]) if (!checkoutOf.has(c.product_id)) checkoutOf.set(c.product_id, c);
+  const out: MemberBumpOffer[] = [];
+  const seen = new Set<string>();
+  for (const b of candidates) {
+    const ck = checkoutOf.get(b.product_id);
+    if (!ck || seen.has(b.product_id)) continue;
+    seen.add(b.product_id);
+    const full = (ck.price_cents ?? b.product.price_cents ?? null) as number | null;
+    const compare = (b.compare_at_cents as number | null) ?? full;
+    out.push({
+      id: b.product_id,
+      name: (b.title || b.product.name) as string,
+      description: (b.description ?? b.product.description ?? null) as string | null,
+      cover_url: (b.image_url || b.product.image_url || null) as string | null,
+      modules: 0,
+      checkout_url: `/checkout?produto_id=${ck.slug}`,
+      code: productCode(b.product.number),
+      badge: 'Oferta de cliente',
+      price_cents: b.price_cents as number,
+      compare_cents: compare && compare > b.price_cents ? compare : null,
+      bump_id: b.id as string,
+      slug: ck.slug as string,
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+/**
+ * Compra a 1 clique na área de membros: confere de novo que a oferta vale para este aluno, usa os dados do
+ * cadastro e gera o Pix com o preço do order bump (definido aqui no servidor, nunca vindo do navegador).
+ */
+export async function buyMemberOffer(customerId: string, bumpId: string, meta: { ip: string | null; userAgent: string | null; geo?: Record<string, string> }) {
+  const offer = (await memberBumpOffers(customerId)).find((o) => o.bump_id === bumpId);
+  if (!offer) throw new HttpError(404, 'Esta oferta não está mais disponível');
+  const { data } = await supabase.from('customers').select('name, email, phone, document').eq('id', customerId).maybeSingle();
+  const c: any = data;
+  if (!c?.email) throw new HttpError(400, 'Cadastro não encontrado');
+  const name = String(c.name ?? '').trim().length >= 3 ? String(c.name).trim() : c.email.split('@')[0].padEnd(3, '.');
+  const { createOrder } = await import('./orders.js');
+  return createOrder(
+    {
+      checkout_slug: offer.slug,
+      customer: { name, email: c.email, phone: c.phone ?? null, document: c.document ?? null },
+      bump_ids: [],
+      coupon_code: null,
+      // relatório: vendas da vitrine da área de membros
+      tracking: { utm_source: 'membros', utm_medium: 'area_membros', utm_campaign: 'oferta_adicional' },
+      payment_method: 'pix',
+      card: null,
+    },
+    meta,
+    { mainPriceCents: offer.price_cents },
+  );
 }
 
 // ------------------------------------------------------------------ vitrine de produtos adicionais
@@ -376,19 +512,14 @@ export interface MemberAccess {
 }
 
 /**
- * Pedido com produto entregue pela área de membros → garante a conta do aluno (e-mail + senha aleatória)
- * e devolve os dados de acesso para o e-mail e o WhatsApp de entrega. Idempotente: compras seguintes
- * reaproveitam a mesma conta e a mesma senha (enquanto o aluno não trocar).
+ * Todo pedido → garante a conta do aluno (e-mail + senha aleatória) e devolve os dados de acesso para o
+ * e-mail e o WhatsApp de entrega. Na área ficam os produtos comprados ("Meus produtos") e as ofertas adicionais.
+ * Idempotente: compras seguintes reaproveitam a mesma conta e a mesma senha (enquanto o aluno não trocar).
  */
 export async function ensureMemberAccess(orderId: string): Promise<MemberAccess | null> {
-  const { data } = await supabase
-    .from('orders')
-    .select('customer_id, customer:customers(email), items:order_items(product:products(members_enabled))')
-    .eq('id', orderId)
-    .maybeSingle();
+  const { data } = await supabase.from('orders').select('customer_id, customer:customers(email)').eq('id', orderId).maybeSingle();
   const o: any = data;
   if (!o?.customer_id || !o.customer?.email) return null;
-  if (!(o.items ?? []).some((i: any) => i.product?.members_enabled)) return null;
   const read = async () => (await supabase.from('member_accounts').select('password_hash, password_enc').eq('customer_id', o.customer_id).maybeSingle()).data as any;
   let acc = await read();
   if (!acc) {

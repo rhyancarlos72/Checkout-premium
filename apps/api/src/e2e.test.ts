@@ -685,6 +685,50 @@ describe('área de membros', () => {
     return { status: r.status, body: text ? JSON.parse(text) : null };
   };
 
+  it('produto entregue por link: login da área de membros no WhatsApp/e-mail, "Meus produtos" e oferta adicional (bump não levado) a 1 clique', async () => {
+    const savedCk = [...db.checkouts];
+    const C2 = '00000000-0000-4000-8000-0000000000c2';
+    try {
+      // checkout próprio do produto do bump (o pedido da oferta nasce nele, com o preço do bump)
+      db.checkouts.push({ id: C2, product_id: P2, slug: '6666666', name: 'Capas', price_cents: 1990, active: true, provider: 'woovi', pix_expires_minutes: 30, theme: {}, fields: { phone: true }, tracking: {}, created_at: new Date().toISOString() });
+      const r = await api('POST', '/api/public/orders', { checkout_slug: '8931442', customer: { name: 'Rui Sousa', email: 'rui@x.com', phone: '11933334444' }, bump_ids: [], tracking: {} });
+      const o = db.orders.find((x) => x.public_token === r.body.token)!;
+      charges.get(o.id)!.status = 'COMPLETED';
+      await api('POST', '/api/webhooks/woovi', { charge: { correlationID: o.id } });
+      await settle();
+      // produto sem área de membros também ganha a conta do aluno (login + senha na entrega)
+      const wa = waSent.map((w) => String(w.body?.text ?? '')).find((t) => t.includes('rui@x.com'))!;
+      expect(wa).toContain('https://checkout.loja.com/membros/login');
+      const senha = wa.match(/Senha: \*([^*]+)\*/)![1];
+      const s = (await mem('POST', '/login', undefined, { email: 'rui@x.com', password: senha })).body.token;
+      const home = await mem('GET', '/me', s);
+      // "Meus produtos": o que comprou, com o link de entrega
+      expect(home.body.purchases).toEqual([{ id: P1, name: 'Pack Etiquetas', description: null, image_url: null, url: 'https://drive.google.com/main' }]);
+      // oferta adicional: o order bump do checkout que ele não levou, pelo preço do bump
+      expect(home.body.offers.title).toBe('Ofertas exclusivas para você');
+      expect(home.body.extras).toHaveLength(1);
+      expect(home.body.extras[0]).toMatchObject({ id: P2, name: 'Leve também: Bônus Capas', price_cents: 990, compare_cents: 1990, bump_id: '00000000-0000-4000-8000-0000000000b1' });
+      // bump que não é oferta deste aluno: recusado
+      expect((await mem('POST', '/offers/00000000-0000-4000-8000-0000000000ff/buy', s)).status).toBe(404);
+      expect((await mem('POST', '/offers/00000000-0000-4000-8000-0000000000b1/buy')).status).toBe(401);
+      // compra a 1 clique: Pix no checkout do produto, preço do bump (servidor), origem "membros"
+      const buy = await mem('POST', '/offers/00000000-0000-4000-8000-0000000000b1/buy', s);
+      expect(buy.status).toBe(201);
+      const o2 = db.orders.find((x) => x.public_token === buy.body.token)!;
+      expect(o2).toMatchObject({ checkout_id: C2, customer_id: o.customer_id, total_cents: 990 });
+      expect(o2.tracking).toMatchObject({ utm_source: 'membros', utm_campaign: 'oferta_adicional' });
+      charges.get(o2.id)!.status = 'COMPLETED';
+      await api('POST', '/api/webhooks/woovi', { charge: { correlationID: o2.id } });
+      await settle();
+      // pago: aparece em "Meus produtos" e sai da vitrine
+      const after = await mem('GET', '/me', s);
+      expect(after.body.purchases.map((p: any) => p.name)).toEqual(['Bônus Capas', 'Pack Etiquetas']);
+      expect(after.body.extras).toHaveLength(0);
+    } finally {
+      db.checkouts = savedCk;
+    }
+  });
+
   it('comprou o produto + order bump: entra pelo link do pedido, vê os 2 cursos e o terceiro bloqueado em "Cursos adicionais"', async () => {
     const saved = db.products.map((p) => ({ ...p }));
     const savedCk = [...db.checkouts];

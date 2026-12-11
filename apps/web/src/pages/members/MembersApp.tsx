@@ -5,7 +5,7 @@ import { Link, Navigate, Route, Routes, useNavigate, useParams, useSearchParams 
 import { cn } from '@/components/ui';
 import { ApiError } from '@/lib/api';
 import { videoSource } from '@/lib/video';
-import { memberSession, membersApi, type Course, type Extra, type Home, type ModuleCard, type ModuleDetail } from './api';
+import { memberSession, membersApi, type Course, type Extra, type Home, type ModuleCard, type ModuleDetail, type Purchase } from './api';
 
 /** Área de membros do aluno (estilo Netflix): /membros */
 export default function MembersApp() {
@@ -314,6 +314,7 @@ function HomePage() {
   };
   const inTab = (c: Course, s: Course['sections'][number]) => !current || (s.tab_id ? tabKey(c.tabs?.find((t) => t.id === s.tab_id)?.title ?? '') === current : false);
   const shown = data.courses.map((c) => ({ ...c, sections: c.sections.filter((s) => inTab(c, s)) })).filter((c) => c.sections.length);
+  const purchases = data.purchases ?? [];
   return (
     <>
       <TopBar store={data.store} overlay />
@@ -323,14 +324,23 @@ function HomePage() {
       ) : (
         <div className="px-4 pb-6 pt-28 sm:px-10">
           <h1 className="text-[28px] font-extrabold tracking-tight">Olá{first ? `, ${cap(first)}` : ''}!</h1>
+          {purchases.length > 0 ? (
+            <p className="mt-2 text-[15px] text-white/60">Seus produtos estão logo abaixo. Toque em “Acessar” para abrir.</p>
+          ) : (
           <div className="mt-6 rounded-2xl border border-white/10 bg-white/[.03] p-8 text-center">
             <p className="font-semibold">{paused ? 'Seu conteúdo está pausado' : 'Nenhum conteúdo liberado ainda'}</p>
             <p className="mt-1 text-sm text-white/55">{paused ? 'Renove a assinatura pelo Pix e tudo volta na hora.' : 'Assim que o pagamento for confirmado, seus cursos aparecem aqui.'}</p>
           </div>
+          )}
         </div>
       )}
       <main id="conteudo" className={cn('relative z-10 mx-auto max-w-[1600px] pb-24', featured && '-mt-16 sm:-mt-28')}>
         {tabs.length > 0 && <TabBar tabs={tabs} current={current} onPick={pick} />}
+        {!current && purchases.length > 0 && (
+          <Row title="Meus produtos" count={`${purchases.length} ${purchases.length === 1 ? 'produto' : 'produtos'}`} accent="bg-emerald-400">
+            {purchases.map((p) => <PurchaseCard key={p.id} item={p} />)}
+          </Row>
+        )}
         {!current && watching.length > 0 && (
           <Row title="Continue assistindo" accent="bg-red-500">
             {watching.map((m) => <PosterCard key={m.id} module={m} />)}
@@ -474,14 +484,67 @@ function PosterCard({ module: m }: { module: ModuleCard }) {
   );
 }
 
+/** Produto comprado (entrega por link/arquivo): abre o material em outra aba. */
+function PurchaseCard({ item }: { item: Purchase }) {
+  return (
+    <a href={item.url} target="_blank" rel="noopener noreferrer" className={cn(cardCls, 'group')}>
+      <div className="relative aspect-square w-full overflow-hidden bg-gradient-to-b from-[#0b2a8a] via-[#050816] to-black">
+        {item.image_url ? (
+          <img src={item.image_url} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
+        ) : (
+          <div className="flex h-full items-center justify-center px-4 text-center text-[17px] font-black uppercase leading-tight">{item.name}</div>
+        )}
+      </div>
+      <div className="px-3 py-3 text-center">
+        <p className="line-clamp-2 text-[13.5px] font-semibold leading-snug">{item.name}</p>
+        <span className="mt-2.5 inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3 py-1.5 text-[12px] font-bold text-black">
+          <Download className="h-3.5 w-3.5" /> Acessar
+        </span>
+      </div>
+    </a>
+  );
+}
+
 const brl = (c: number) => (c / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 function ExtrasRow({ extras, title, subtitle }: { extras: Extra[]; title?: string; subtitle?: string }) {
+  const navigate = useNavigate();
+  // oferta adicional: gera o Pix no servidor (preço do order bump) e abre a página de pagamento
+  const buy = useMutation({
+    mutationFn: (bumpId: string) => membersApi.post<{ token: string }>(`/offers/${bumpId}/buy`),
+    onSuccess: (r) => navigate(`/pedido/${r.token}`),
+  });
   return (
     <div className="mt-14">
       <div className="mx-4 mb-2 h-px bg-gradient-to-r from-transparent via-white/10 to-transparent sm:mx-10" />
+      {buy.error && <p className="mx-4 mb-2 rounded-lg bg-red-500/15 px-3 py-2 text-sm text-red-200 sm:mx-10">{buy.error instanceof ApiError ? buy.error.message : 'Não foi possível gerar o Pix. Tente de novo.'}</p>}
       <Row title={title || 'Cursos adicionais'} count={subtitle ?? 'Libere mais conteúdos'} accent="bg-amber-400">
-        {extras.map((x) => (
+        {extras.map((x) =>
+          x.bump_id ? (
+            <button
+              key={x.id}
+              type="button"
+              disabled={buy.isPending}
+              onClick={() => buy.mutate(x.bump_id!)}
+              className={cn(cardCls, 'group text-left md:hover:ring-amber-300/60', buy.isPending && buy.variables === x.bump_id && 'opacity-70')}
+            >
+              <div className="relative aspect-square w-full overflow-hidden bg-gradient-to-b from-[#0b2a8a] via-[#050816] to-black">
+                {x.cover_url ? <img src={x.cover_url} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center px-4 text-center text-[17px] font-black uppercase leading-tight">{x.name}</div>}
+              </div>
+              <span className="absolute left-2 top-2 rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-black">{x.badge || 'Exclusivo'}</span>
+              <div className="px-3 py-3 text-center">
+                <p className="line-clamp-2 text-[13.5px] font-semibold leading-snug">{x.name}</p>
+                {x.description && <p className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-white/50">{x.description}</p>}
+                <p className="mt-1.5 text-[13px] font-bold text-amber-300">
+                  {x.compare_cents ? <span className="mr-1.5 font-normal text-white/40 line-through">{brl(x.compare_cents)}</span> : null}
+                  {brl(x.price_cents ?? 0)}
+                </p>
+                <span className="mt-2.5 inline-flex items-center gap-1.5 rounded-md bg-gradient-to-r from-amber-300 to-amber-500 px-3 py-1.5 text-[12px] font-bold text-black shadow-md shadow-amber-500/20">
+                  <Sparkles className="h-3.5 w-3.5" /> {buy.isPending && buy.variables === x.bump_id ? 'Gerando Pix…' : 'Adicionar com Pix'}
+                </span>
+              </div>
+            </button>
+          ) : (
           <a key={x.id} href={x.checkout_url} className={cn(cardCls, 'group md:hover:ring-amber-300/60')}>
             <Cover src={x.cover_url} title={x.name} locked />
             <span className="absolute left-2 top-2 rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-black">{x.badge || 'Exclusivo'}</span>
@@ -494,7 +557,8 @@ function ExtrasRow({ extras, title, subtitle }: { extras: Extra[]; title?: strin
               </span>
             </div>
           </a>
-        ))}
+          ),
+        )}
       </Row>
     </div>
   );
