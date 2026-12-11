@@ -550,3 +550,71 @@ export async function setMemberPassword(customerId: string, password: string) {
     .from('member_accounts')
     .upsert({ customer_id: customerId, password_hash: hashPassword(password), password_enc: null, updated_at: new Date().toISOString() }, { onConflict: 'customer_id' });
 }
+
+// ------------------------------------------------------------------ aviso da área de membros (compradores antigos)
+/** Produtos cujos compradores recebem o aviso (busca pelo nome: as duas versões do Pack Etiquetas). */
+export const MEMBERS_WELCOME_PRODUCTS = /^Pack Etiquetas Escolares/i;
+
+/**
+ * Envio gradual (rodado pelos jobs de marketing): quem comprou o produto e ainda não recebeu o aviso.
+ * Uma vez por cliente (registro em events ANTES de enviar: nunca duplica, nem com dois servidores);
+ * quem já tem conta na área fica de fora; no máximo `max` por rodada e dentro da cota de marketing por hora.
+ */
+export async function sendMembersWelcomeBatch(max = 30, now = Date.now()) {
+  const { marketingCooldown, marketingRoom, sendMembersWelcomeEmail, isUnsubscribed } = await import('./email.js');
+  const room = Math.min(max, await marketingRoom(now));
+  if (room <= 0) return 0;
+  const { data: prods } = await supabase.from('products').select('id, name');
+  const ids = ((prods ?? []) as any[]).filter((p) => MEMBERS_WELCOME_PRODUCTS.test(p.name ?? '')).map((p) => p.id);
+  if (!ids.length) return 0;
+  const { data: items } = await supabase.from('order_items').select('order_id').in('product_id', ids).limit(20000);
+  const orderIds = [...new Set(((items ?? []) as any[]).map((i) => i.order_id).filter(Boolean))];
+  const orders: any[] = [];
+  for (let i = 0; i < orderIds.length; i += 200) {
+    const { data } = await supabase.from('orders').select('id, status, customer_id, public_token, paid_at, customer:customers(name, email)').in('id', orderIds.slice(i, i + 200)).eq('status', 'paid');
+    orders.push(...((data ?? []) as any[]));
+  }
+  // pedido pago mais recente de cada cliente (é o link de "entrar direto")
+  const byCustomer = new Map<string, any>();
+  for (const o of orders) {
+    if (!o?.customer_id || !o.customer?.email || !o.public_token) continue;
+    const cur = byCustomer.get(o.customer_id);
+    if (!cur || String(o.paid_at ?? '') > String(cur.paid_at ?? '')) byCustomer.set(o.customer_id, o);
+  }
+  if (!byCustomer.size) return 0;
+  const all = [...byCustomer.keys()];
+  // já recebeu o aviso, ou já tinha conta antes da área existir para ele: pula
+  const done = new Set<string>();
+  for (let i = 0; i < all.length; i += 200) {
+    const chunk = all.slice(i, i + 200);
+    const [{ data: ev }, { data: acc }] = await Promise.all([
+      supabase.from('events').select('session_id').eq('type', 'members_welcome').in('session_id', chunk),
+      supabase.from('member_accounts').select('customer_id').in('customer_id', chunk),
+    ]);
+    for (const e of (ev ?? []) as any[]) done.add(e.session_id);
+    for (const a of (acc ?? []) as any[]) done.add(a.customer_id);
+  }
+  let sent = 0;
+  for (const [cid, o] of byCustomer) {
+    if (sent >= room) break;
+    if (done.has(cid)) continue;
+    // registra antes de enviar (uma vez por cliente); descadastrado: registra e não envia
+    const { error } = await supabase.from('events').insert({ type: 'members_welcome', session_id: cid, order_id: o.id, data: {} });
+    if (error) continue;
+    if (await isUnsubscribed(o.customer.email)) continue;
+    const acc = await ensureMemberAccess(o.id);
+    if (!acc) continue;
+    const ok = await sendMembersWelcomeEmail({ to: o.customer.email, name: o.customer.name ?? '', customerId: cid, orderId: o.id, enterUrl: membersLink(o.public_token), loginUrl: acc.loginUrl, password: acc.password });
+    if (!ok) {
+      // limite do servidor de e-mail: libera este cliente para a próxima rodada e para por aqui
+      // (outro erro, ex.: endereço inválido, fica registrado para não travar a fila)
+      if (marketingCooldown()) {
+        await supabase.from('events').delete().eq('type', 'members_welcome').eq('session_id', cid);
+        break;
+      }
+      continue;
+    }
+    sent++;
+  }
+  return sent;
+}

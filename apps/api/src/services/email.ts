@@ -59,7 +59,7 @@ type SendExtras = { text?: string; replyTo?: string; fromName?: string; headers?
  * e-mails de MARKETING (lista, sequência, funil, oferta do Clube) param por 1 hora, para sobrar espaço para o que
  * importa: o e-mail de acesso de quem comprou, a recuperação do Pix e o código de login.
  */
-const MARKETING_EVENTS = ['imported_email', 'funnel_upsell', 'funnel_downsell', 'funnel_last', 'club_offer'];
+const MARKETING_EVENTS = ['imported_email', 'funnel_upsell', 'funnel_downsell', 'funnel_last', 'club_offer', 'members_welcome'];
 const isMarketing = (event: string) => MARKETING_EVENTS.includes(event);
 let coolUntil = 0;
 /** Intervalo mínimo entre dois e-mails de marketing: sem rajadas (era o que estourava o limite da Hostinger). */
@@ -551,6 +551,58 @@ export async function sendSubscriptionEmail(p: { to: string; name: string; order
   const inner = `${p.paragraphs.map((t) => `<p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#374151">${escapeHtml(t)}</p>`).join('')}${p.cta ? `<p style="margin:20px 0 6px">${button(p.cta.url, p.cta.label)}</p>` : ''}`;
   const html = layout(first ? `${first}, ${p.title.charAt(0).toLowerCase()}${p.title.slice(1)}` : p.title, inner);
   return send(p.to, p.subject, html, p.orderId as any, p.event, { fromName: storeName, replyTo: store.supportEmail || undefined });
+}
+
+/**
+ * Aviso da área de membros para quem comprou ANTES dela existir: dados de acesso + botão que entra direto
+ * (link do pedido pago). Vai pela fila de marketing (cadência e limite por hora) e respeita o descadastro.
+ */
+export interface MembersWelcomeEmail { to: string; name: string; customerId: string; orderId: string; enterUrl: string; loginUrl: string; password: string | null }
+export function buildMembersWelcomeEmail(p: MembersWelcomeEmail, storeName: string, accent = '#16a34a') {
+  const first = (p.name.trim().split(/\s+/)[0] ?? '').toLowerCase().replace(/^./, (c) => c.toUpperCase());
+  const unsub = unsubscribeUrl(p.to);
+  const pass = p.password ? `<b style="font-family:Menlo,Consolas,monospace;font-size:16px;letter-spacing:.04em">${escapeHtml(p.password)}</b>` : 'a mesma que você já usa';
+  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>Área de membros</title></head>
+<body style="margin:0;padding:0;background:#f4f5f7;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1f2937">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">Agora todos os seus materiais ficam em um só lugar. Seus dados de acesso estão aqui.${'&nbsp;&zwnj;'.repeat(40)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7"><tr><td align="center" style="padding:28px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:540px;background:#ffffff;border-radius:16px;border:1px solid #e5e7eb">
+  <tr><td style="padding:28px 28px 8px">
+    <p style="margin:0 0 6px;font-size:13px;color:#6b7280">${escapeHtml(storeName)}</p>
+    <h1 style="margin:0 0 14px;font-size:22px;line-height:1.3;color:#111827">${first ? `Olá, ${escapeHtml(first)}! ` : ''}Sua área de membros chegou 🎉</h1>
+    <p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#374151">Agora todos os materiais que você comprou ficam em um só lugar. É só entrar e tocar em <b>“Acessar”</b>. Se um dia perder o e-mail da compra, seus produtos continuam lá.</p>
+  </td></tr>
+  <tr><td style="padding:0 28px 8px">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:2px solid ${accent};border-radius:14px"><tr><td style="padding:18px">
+      <p style="margin:0 0 10px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:${accent}">Seus dados de acesso</p>
+      <table role="presentation" cellpadding="0" cellspacing="0" style="font-size:15px;line-height:1.8;color:#111827">
+        <tr><td style="color:#6b7280;padding-right:12px">Site</td><td><a href="${escapeHtml(p.loginUrl)}" style="color:${accent};word-break:break-all">${escapeHtml(p.loginUrl)}</a></td></tr>
+        <tr><td style="color:#6b7280;padding-right:12px">E-mail</td><td><b>${escapeHtml(p.to)}</b></td></tr>
+        <tr><td style="color:#6b7280;padding-right:12px">Senha</td><td>${pass}</td></tr>
+      </table>
+    </td></tr></table>
+  </td></tr>
+  <tr><td style="padding:18px 28px 6px"><a href="${escapeHtml(p.enterUrl)}" style="display:inline-block;background:${accent};color:#fff;text-decoration:none;font-weight:700;padding:14px 26px;border-radius:12px;font-size:16px">Entrar na área de membros</a></td></tr>
+  <tr><td style="padding:6px 28px 24px"><p style="margin:0;font-size:13px;line-height:1.6;color:#6b7280">O botão já entra direto, sem senha. Lá dentro também tem <b>ofertas exclusivas para clientes</b>, com preço especial. Você pode trocar a senha na própria área.</p></td></tr>
+  <tr><td style="padding:16px 28px;background:#f9fafb;border-radius:0 0 16px 16px;color:#6b7280;font-size:12px;line-height:1.5">Você recebeu este e-mail porque comprou em ${escapeHtml(new URL(env.PUBLIC_URL).host)}. <a href="${escapeHtml(unsub)}" style="color:#6b7280">Não quero mais receber</a>.</td></tr>
+</table></td></tr></table></body></html>`;
+  const text = [`${first ? `Olá, ${first}! ` : ''}Sua área de membros chegou.`, 'Agora todos os materiais que você comprou ficam em um só lugar.', '', `Entrar direto: ${p.enterUrl}`, '', 'Seus dados de acesso', `Site: ${p.loginUrl}`, `E-mail: ${p.to}`, `Senha: ${p.password ?? 'a mesma que você já usa'}`, '', `Não quero mais receber: ${unsub}`].join('\n');
+  return { subject: `${first ? `${first}, sua` : 'Sua'} área de membros chegou 🎉`, html, text };
+}
+export async function sendMembersWelcomeEmail(p: MembersWelcomeEmail) {
+  if (await isUnsubscribed(p.to)) return false;
+  const { store } = await getSettings();
+  const storeName = store.name && store.name !== 'Minha Loja' ? store.name : mailConfig().fromName;
+  const ref = `mw-${p.customerId}`;
+  const built = buildMembersWelcomeEmail(p, storeName);
+  const unsub = unsubscribeUrl(p.to);
+  const from = mailConfig().from;
+  return send(p.to, built.subject, withTracking(built.html, ref), p.orderId, 'members_welcome', {
+    text: built.text,
+    fromName: storeName,
+    replyTo: store.supportEmail || undefined,
+    headers: { 'List-Unsubscribe': `<${unsub}>${from ? `, <mailto:${from}?subject=descadastrar>` : ''}`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click', 'X-Entity-Ref-ID': ref },
+  });
 }
 
 /**

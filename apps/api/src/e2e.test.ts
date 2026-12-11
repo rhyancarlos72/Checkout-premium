@@ -685,6 +685,57 @@ describe('área de membros', () => {
     return { status: r.status, body: text ? JSON.parse(text) : null };
   };
 
+  it('aviso da área de membros para quem já comprou: uma vez por cliente, cria a conta, pula descadastrado e quem já tem conta', async () => {
+    const p1 = db.products.find((x) => x.id === P1)!;
+    const savedName = p1.name;
+    p1.name = 'Pack Etiquetas Escolares (PRO)'; // o envio é para os compradores das Etiquetas
+    const snap = { customers: [...db.customers], orders: [...db.orders], items: [...db.order_items], events: [...db.events], accounts: [...(db.member_accounts ?? [])], logs: [...db.integration_logs] };
+    try {
+      // compradores antigos (antes da área de membros: sem conta), pedidos pagos direto no banco
+      const buyer = (n: number, email: string) => {
+        const cid = `00000000-0000-4000-8000-00000000c0${n}1`;
+        const oid = `00000000-0000-4000-8000-00000000c0${n}2`;
+        db.customers.push({ id: cid, name: 'Cliente Antigo', email, created_at: new Date().toISOString() });
+        db.orders.push({ id: oid, number: 9000 + n, checkout_id: '00000000-0000-4000-8000-0000000000c1', customer_id: cid, status: 'paid', public_token: String(n).repeat(48), total_cents: 1999, paid_at: new Date().toISOString(), tracking: {}, created_at: new Date().toISOString() });
+        db.order_items.push({ id: crypto.randomUUID(), order_id: oid, product_id: P1, kind: 'main', name: 'Pack Etiquetas', price_cents: 1999 });
+        return cid;
+      };
+      const normal = buyer(1, 'antiga1@x.com');
+      const unsub = buyer(2, 'antiga2@x.com');
+      const withAcc = buyer(3, 'antiga3@x.com');
+      db.member_accounts = [...(db.member_accounts ?? []), { customer_id: withAcc, password_hash: 'x', password_enc: null }];
+      db.events.push({ id: crypto.randomUUID(), type: 'email_unsubscribe', session_id: 'antiga2@x.com', data: {}, created_at: new Date().toISOString() });
+      const welcomeLogs = () => db.integration_logs.filter((l) => l.event === 'members_welcome');
+      const marks = () => db.events.filter((e) => e.type === 'members_welcome').map((e) => e.session_id);
+
+      const { sendMembersWelcomeBatch } = await import('./services/members.js');
+      await sendMembersWelcomeBatch(1000);
+      // quem já tinha conta fica de fora; cada um registrado uma única vez
+      expect(marks()).toContain(normal);
+      expect(marks()).toContain(unsub);
+      expect(marks()).not.toContain(withAcc);
+      expect(new Set(marks()).size).toBe(marks().length);
+      // o normal recebe (o e-mail sai pela fila de marketing) e ganha a conta; o descadastrado não recebe nem ganha conta
+      expect(welcomeLogs().map((l) => l.order_id)).toEqual(['00000000-0000-4000-8000-00000000c012']);
+      expect(db.member_accounts.some((a) => a.customer_id === normal)).toBe(true);
+      expect(db.member_accounts.some((a) => a.customer_id === unsub)).toBe(false);
+      // segunda rodada: ninguém recebe de novo
+      await sendMembersWelcomeBatch(1000);
+      expect(welcomeLogs()).toHaveLength(1);
+
+      // conteúdo: dados de acesso, botão que entra direto pelo pedido e descadastro
+      const { buildMembersWelcomeEmail } = await import('./services/email.js');
+      const e = buildMembersWelcomeEmail({ to: 'ana@x.com', name: 'ANA paula', customerId: 'c1', orderId: 'o1', enterUrl: 'https://checkout.loja.com/membros/entrar?o=abc', loginUrl: 'https://checkout.loja.com/membros/login', password: 'Ab3d-Ef5h' }, 'Loja');
+      expect(e.subject).toBe('Ana, sua área de membros chegou 🎉');
+      expect(e.html).toContain('Ab3d-Ef5h');
+      expect(e.html).toContain('https://checkout.loja.com/membros/entrar?o=abc');
+      expect(e.html).toContain('/api/public/unsubscribe');
+    } finally {
+      p1.name = savedName;
+      Object.assign(db, { customers: snap.customers, orders: snap.orders, order_items: snap.items, events: snap.events, member_accounts: snap.accounts, integration_logs: snap.logs });
+    }
+  });
+
   it('produto entregue por link: login da área de membros no WhatsApp/e-mail, "Meus produtos" e oferta adicional (bump não levado) a 1 clique', async () => {
     const savedCk = [...db.checkouts];
     const C2 = '00000000-0000-4000-8000-0000000000c2';

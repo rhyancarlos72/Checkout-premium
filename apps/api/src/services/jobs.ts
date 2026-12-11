@@ -173,6 +173,8 @@ export async function runMarketingJobs() {
   try {
     await scheduleUpsell2().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Última chamada do upsell falhou'));
     await runUpsellBackfill().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Upsell para compradores antigos falhou'));
+    // aviso da área de membros para quem já comprou (antes dos importados: clientes primeiro)
+    await import('./members.js').then((m) => m.sendMembersWelcomeBatch()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'Aviso da área de membros falhou'));
     // e-mail para os contatos importados (envio gradual)
     await import('./clubOffer.js').then((m) => m.sendImportedEmails()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'E-mail para importados falhou'));
     // sequência da lista: 2º (condição melhor) e 3º (última chance) para quem não comprou
