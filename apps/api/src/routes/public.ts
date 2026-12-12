@@ -1,3 +1,4 @@
+import { stripeConfig } from '../services/gateways.js';
 import crypto from 'node:crypto';
 import express, { Router } from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
@@ -93,6 +94,8 @@ export async function publicCheckoutData(slug: string) {
     fields: c.fields,
     tracking: { metaPixelId: c.tracking?.metaPixelId ?? null },
     product: { name: c.product.name, number: c.product.number ?? null, description: c.product.description, image_url: c.product.image_url },
+    // internacional: o checkout abre no idioma do comprador (pt/en/es)
+    international: Boolean(c.product.international),
     bumps: c.bumps.map((b: any) => ({
       id: b.id,
       title: b.title,
@@ -106,7 +109,7 @@ export async function publicCheckoutData(slug: string) {
     store: { name: s.store.name, supportEmail: s.store.supportEmail, document: s.store.document },
     // formas de pagamento além do Pix (cartão só quando liberado pelo Super Admin para este produtor)
     // Clube: mensalidade só no Pix. stripe = opção "Internacional" (cartão em dólar/euro na página da Stripe)
-    payment: { card: c.product.club ? null : await cardOptionFor(c.org_id ?? null), stripe: c.product.club ? null : await stripeOptionFor(c.org_id ?? null) },
+    payment: { card: c.product.club ? null : await cardOptionFor(c.org_id ?? null), stripe: c.product.club ? null : await stripeOptionFor(c.org_id ?? null, c.product) },
     // Clube (área de membros recorrente): mensalidade, plano à venda e se o débito é automático (Pix Automático)
     club: c.product.club ? { monthly_cents: c.price_cents, plan: c.club_plan?.name ?? null, auto: subscriptionsAvailable(await isOwnerOrg(c.org_id ?? null)) } : null,
     // cupom de saída (popup quando a pessoa tenta sair): só os textos e a %; o código é gerado na hora pelo popup
@@ -231,7 +234,7 @@ export async function publicOrder(token: string) {
   const o: any = must(
     await supabase
       .from('orders')
-      .select('*, customer:customers(name, email, phone), checkout:checkouts(slug, name, theme, tracking), items:order_items(kind, name, price_cents, product_id, product:products(number, image_url))')
+      .select('*, customer:customers(name, email, phone), checkout:checkouts(slug, name, theme, tracking, product:products(international)), items:order_items(kind, name, price_cents, product_id, product:products(number, image_url))')
       .eq('public_token', token)
       .maybeSingle(),
     'Pedido não encontrado',
@@ -254,7 +257,9 @@ export async function publicOrder(token: string) {
     external_id: o.tracking?.external_id || o.tracking?.pt_xid || o.customer_id || null,
     content_ids: o.items.map((i: any) => productCode(i.product?.number)).filter(Boolean),
     customer: o.customer,
-    checkout: o.checkout ? { slug: o.checkout.slug, name: o.checkout.name, theme: o.checkout.theme, metaPixelId: o.checkout.tracking?.metaPixelId ?? null } : null,
+    checkout: o.checkout ? { slug: o.checkout.slug, name: o.checkout.name, theme: o.checkout.theme, metaPixelId: o.checkout.tracking?.metaPixelId ?? null, international: Boolean(o.checkout.product?.international) } : null,
+    // pedido pela Stripe em US$/€: a página do pedido mostra o valor na moeda cobrada (mesma conta do servidor)
+    intl: o.provider === 'stripe' ? (() => { const st = stripeConfig(); return { currency: st.currency, rate: st.currency === 'brl' ? null : st.rate }; })() : null,
     purchase_event_id: o.tracking?.purchase_event_id ?? null,
     // venda vinda do áudio no WhatsApp (vai junto no Purchase do Pixel)
     content_category: o.tracking?.content_category ?? null,
@@ -262,7 +267,8 @@ export async function publicOrder(token: string) {
     delivery: o.status === 'paid' ? await deliveryItems(o.id) : [],
     // quem recebe o pagamento (dá segurança a quem vai pagar)
     store: await runAsOrg(o.org_id ?? null, () => getSettings()).then((st) => ({ name: st.store.pixReceiver || (st.store.name && st.store.name !== 'Minha Loja' ? st.store.name : null), document: st.store.document || null, supportEmail: st.store.supportEmail || null, supportWhatsapp: st.store.supportWhatsapp || null })).catch(() => null),
-    upsell: o.status === 'paid' ? await upsellOfferFor(o).catch(() => null) : null,
+    // upsell é pago no Pix (e escrito em português): não aparece para quem pagou pela Stripe
+    upsell: o.status === 'paid' && o.provider !== 'stripe' ? await upsellOfferFor(o).catch(() => null) : null,
     is_upsell: Boolean(o.tracking?.upsell_of),
     // assinatura mensal: a página explica a autorização do Pix Automático no app do banco
     subscription: o.subscription_id ? await subscriptionSummary(o.subscription_id, o.rec_id) : null,

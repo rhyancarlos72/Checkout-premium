@@ -225,6 +225,8 @@ const productSchema = z.object({
   recurring_price_cents: z.number().int().min(100, 'Mensalidade mínima de R$ 1,00').nullable().optional(),
   // Clube: área de membros RECORRENTE (o produto principal é a mensalidade; sem pagamento o acesso pausa)
   club: z.boolean().optional(),
+  // internacional: checkout no idioma do comprador e opção de pagamento pela Stripe (só vendas da Prime)
+  international: z.boolean().optional(),
 });
 // Assinatura (Pix Automático): só o Super Admin liga (vendas da Prime); banco sem o SQL → os campos novos são ignorados
 const subsColumns: Record<string, boolean> = {};

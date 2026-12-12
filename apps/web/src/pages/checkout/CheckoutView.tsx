@@ -13,16 +13,17 @@ import { thumbProps } from '@/lib/img';
 import { collectTracking, ensureMetaCookies, initMetaPixel, pixel, setPixelUser, track, visitorExternalId } from '@/lib/tracking';
 import { themeDefaults, themeStyle, usePrefersDark, type PublicCheckout } from './theme';
 import { ExitOffer } from './ExitOffer';
+import { detectLang, dict, locales, moneyFormatter, type Lang } from './i18n';
 import { emptyCard, EfiCardFields, submitThreeDS, tokenizeEfiCard, validateCard, type EfiCardData } from './EfiCard';
 
-function makeSchema(fields: PublicCheckout['fields'], card = false, intl = false) {
+function makeSchema(fields: PublicCheckout['fields'], card = false, intl = false, tr = dict.pt) {
   return z.object({
     name: z
       .string()
       .trim()
-      .min(3, 'Informe seu nome completo')
-      .refine((v) => v.split(/\s+/).length >= 2, 'Informe nome e sobrenome'),
-    email: z.string().trim().toLowerCase().email('Digite um e-mail válido'),
+      .min(3, tr.errName)
+      .refine((v) => v.split(/\s+/).length >= 2, tr.errSurname),
+    email: z.string().trim().toLowerCase().email(tr.errEmail),
     // internacional (Stripe): telefone de fora não segue o formato brasileiro → opcional
     phone: fields.phone && !intl ? z.string().refine((v) => digits(v).length >= 10, 'Informe o celular com DDD') : z.string().optional(),
     // CPF só é pedido no cartão e na assinatura mensal (exigência do gateway/Banco Central); no Pix comum o checkout continua igual
@@ -76,7 +77,7 @@ function afterLoadIdle(fn: () => void, delay: number) {
 
 const validHex = (v?: string | null) => !!v && /^#[0-9a-f]{6}$/i.test(v);
 
-function Countdown({ minutes, text, preview }: { minutes: number; text?: string; preview?: boolean }) {
+function Countdown({ minutes, text, preview, last = 'Últimas unidades com este preço' }: { minutes: number; text?: string; preview?: boolean; last?: string }) {
   const [left, setLeft] = useState(() => {
     if (preview) return minutes * 60;
     const key = `ck_timer_${location.pathname}`;
@@ -99,7 +100,7 @@ function Countdown({ minutes, text, preview }: { minutes: number; text?: string;
   return (
     <span className="inline-flex items-center gap-2">
       <Clock className="h-4 w-4" />
-      {left > 0 ? text || 'Oferta reservada por' : 'Últimas unidades com este preço'}
+      {left > 0 ? text || 'Oferta reservada por' : last}
       {left > 0 && (
         <span className="inline-flex gap-1 font-mono font-bold tabular-nums">
           <span className="rounded bg-black/20 px-1.5 py-0.5">{mm}</span>:<span className="rounded bg-black/20 px-1.5 py-0.5">{ss}</span>
@@ -212,8 +213,14 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
 
   const cardOption = checkout.payment?.card ?? null;
   const stripeOption = checkout.payment?.stripe ?? null;
+  // produto internacional (com a Stripe ligada): checkout no idioma do comprador; estrangeiro paga só pela Stripe
+  const lang: Lang = useMemo(() => (checkout.international && stripeOption ? detectLang() : 'pt'), [checkout.international, stripeOption]);
+  const foreign = lang !== 'pt';
+  const tr = dict[lang];
+  const money = useMemo(() => (foreign ? moneyFormatter(lang, stripeOption) : brl), [foreign, lang, stripeOption]);
+  const visibleBumps = foreign ? checkout.bumps.filter((b) => !b.recurring) : checkout.bumps; // assinatura mensal é só no Pix
   // 'stripe' = cartão internacional (dólar, euro…) na página segura da Stripe
-  const [method, setMethod] = useState<'pix' | 'card' | 'stripe'>('pix');
+  const [method, setMethod] = useState<'pix' | 'card' | 'stripe'>(foreign ? 'stripe' : 'pix');
   const byCard = method !== 'pix'; // cartão (nacional ou internacional): assinatura mensal só no Pix
   // cartão Efí (checkout transparente): os dados ficam só no navegador e viram um token na Efí
   const efiCard = method === 'card' && cardOption?.provider === 'efi' && cardOption.efi ? cardOption.efi : null;
@@ -225,7 +232,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   // Clube: o produto principal é a mensalidade; com Pix Automático pede CPF (autorização no banco)
   const club = checkout.club ?? null;
   const subOn = Boolean(club?.auto) || checkout.bumps.some((b) => b.recurring && bumps.includes(b.id));
-  const schema = useMemo(() => makeSchema(checkout.fields, method === 'card' || subOn, method === 'stripe'), [checkout.fields, method, subOn]);
+  const schema = useMemo(() => makeSchema(checkout.fields, method === 'card' || subOn, method === 'stripe', tr), [checkout.fields, method, subOn, tr]);
   const { register, handleSubmit, setValue, formState, watch, reset, getFieldState } = useForm<FormValues>({
     resolver: zodResolver(schema),
     mode: 'onTouched',
@@ -234,7 +241,8 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
 
   useEffect(() => {
     if (preview) return;
-    document.title = `${checkout.product.name} · Pagamento seguro`;
+    document.title = `${checkout.product.name} · ${tr.securePayment}`;
+    if (foreign) document.documentElement.lang = locales[lang];
     ensureMetaCookies(); // registra fbclid/fbp já na chegada (horário do clique)
     initMetaPixel(checkout.tracking.metaPixelId, { externalId: visitorExternalId() });
     afterLoadIdle(() => track(checkout.slug, 'page_view'), 0); // estatística fora do caminho crítico
@@ -305,9 +313,9 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
         return true;
       }
       setCoupon(null);
-      setCouponMsg(r.coupon_error ?? 'Cupom inválido');
+      setCouponMsg(foreign ? tr.couponInvalid : (r.coupon_error ?? 'Cupom inválido'));
     } catch (e) {
-      setCouponMsg(e instanceof ApiError ? e.message : 'Não foi possível validar o cupom');
+      setCouponMsg(foreign ? tr.couponInvalid : e instanceof ApiError ? e.message : 'Não foi possível validar o cupom');
     }
     return false;
   }
@@ -351,13 +359,13 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
       const challenge = (r.order as { tds_challenge?: { action_url: string; creq: string; threeDSSessionData: string } | null } | undefined)?.tds_challenge;
       if (challenge) submitThreeDS(challenge);
     },
-    onError: (e) => setServerError(e instanceof ApiError ? e.message : 'Não foi possível gerar o Pix. Tente novamente.'),
+    onError: (e) => setServerError(foreign ? tr.errPay : e instanceof ApiError ? e.message : 'Não foi possível gerar o Pix. Tente novamente.'),
   });
 
   const onSubmit = handleSubmit(
     async (v) => {
       setServerError(null);
-      if (preview) return setServerError('Pré-visualização: o pagamento funciona no link publicado.');
+      if (preview) return setServerError(tr.previewOnly);
       if (efiCard) {
         const ce = validateCard(cardData);
         setCardErrors(ce);
@@ -400,9 +408,9 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
         )}
         <div className="min-w-0 flex-1">
           <p className="font-medium leading-snug">{checkout.product.name}</p>
-          <p className="mt-0.5 text-xs text-ck-muted">{checkout.product.number ? `ID: ${productCode(checkout.product.number)} · ` : ''}Acesso digital imediato</p>
+          <p className="mt-0.5 text-xs text-ck-muted">{checkout.product.number ? `ID: ${productCode(checkout.product.number)} · ` : ''}{tr.digitalAccess}</p>
         </div>
-        <p className="shrink-0 font-semibold tabular-nums">{brl(checkout.price_cents)}{club && <span className="text-xs font-medium text-ck-muted">/mês</span>}</p>
+        <p className="shrink-0 font-semibold tabular-nums">{money(checkout.price_cents)}{club && <span className="text-xs font-medium text-ck-muted">{tr.perMonth}</span>}</p>
       </div>
       {selectedBumps.map((b) => (
         <div key={b.id} className="animate-fade-in flex items-center justify-between gap-3 text-sm">
@@ -410,7 +418,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
             <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand/15 text-brand"><Zap className="h-3 w-3" /></span>
             <span className="truncate text-ck-text">{b.title}</span>
           </span>
-          <span className="shrink-0 tabular-nums">{brl(b.price_cents)}</span>
+          <span className="shrink-0 tabular-nums">{money(b.price_cents)}</span>
         </div>
       ))}
     </div>
@@ -420,12 +428,12 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
     <div className="border-t border-dashed border-ck-border pt-4">
       {coupon ? (
         <div className="flex items-center justify-between rounded-[calc(var(--ck-r)*.6)] bg-emerald-500/10 px-3 py-2.5 text-sm">
-          <span className="flex items-center gap-2 font-medium text-emerald-600"><Tag className="h-4 w-4" /> {/^SAIDA-/.test(coupon.code) ? `Desconto de ${checkout.exit_offer?.percent ?? ''}% aplicado` : `${coupon.code} aplicado`}</span>
-          <button type="button" className="rounded p-1 text-emerald-700 hover:bg-emerald-500/10" aria-label="Remover cupom" onClick={() => (setCoupon(null), setCouponInput(''))}><X className="h-4 w-4" /></button>
+          <span className="flex items-center gap-2 font-medium text-emerald-600"><Tag className="h-4 w-4" /> {/^SAIDA-/.test(coupon.code) ? `Desconto de ${checkout.exit_offer?.percent ?? ''}% aplicado` : tr.couponApplied(coupon.code)}</span>
+          <button type="button" className="rounded p-1 text-emerald-700 hover:bg-emerald-500/10" aria-label={tr.removeCoupon} onClick={() => (setCoupon(null), setCouponInput(''))}><X className="h-4 w-4" /></button>
         </div>
       ) : !couponOpen ? (
         <button type="button" onClick={() => setCouponOpen(true)} className="flex items-center gap-2 text-sm font-medium text-brand hover:underline">
-          <Tag className="h-4 w-4" /> Adicionar cupom de desconto
+          <Tag className="h-4 w-4" /> {tr.addCoupon}
         </button>
       ) : (
         <div>
@@ -434,13 +442,13 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
               value={couponInput}
               onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
               onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), applyCoupon())}
-              placeholder="CÓDIGO"
+              placeholder={tr.couponPh}
               autoCapitalize="characters"
               className="ck-input h-11 font-medium uppercase tracking-wider"
               style={{ paddingLeft: 14, paddingRight: 14, height: 44 }}
             />
             <button type="button" onClick={() => applyCoupon()} disabled={quote.isPending} className="h-11 shrink-0 rounded-[calc(var(--ck-r)*.75)] border-[1.5px] border-ck-border px-4 text-sm font-semibold transition hover:bg-ck-surface-2 disabled:opacity-60">
-              {quote.isPending ? '...' : 'Aplicar'}
+              {quote.isPending ? '...' : tr.apply}
             </button>
           </div>
           {couponMsg && <p className="mt-1.5 text-xs font-medium text-red-500">{couponMsg}</p>}
@@ -451,18 +459,18 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
 
   const totals = (
     <div className="space-y-2 border-t border-ck-border pt-4 text-sm">
-      <div className="flex justify-between text-ck-muted"><span>Subtotal</span><span className="tabular-nums">{brl(subtotal)}</span></div>
-      {discount > 0 && <div className="flex justify-between font-medium text-emerald-600"><span>Desconto</span><span className="tabular-nums">−{brl(discount)}</span></div>}
+      <div className="flex justify-between text-ck-muted"><span>{tr.subtotal}</span><span className="tabular-nums">{money(subtotal)}</span></div>
+      {discount > 0 && <div className="flex justify-between font-medium text-emerald-600"><span>{tr.discount}</span><span className="tabular-nums">−{money(discount)}</span></div>}
       <div className="flex items-end justify-between pt-1">
-        <span className="font-semibold">Total</span>
+        <span className="font-semibold">{tr.total}</span>
         <span className="text-right">
-          <span className="block font-display text-[28px] font-bold leading-none tracking-tight tabular-nums">{brl(total)}</span>
-          <span className="mt-1 flex items-center justify-end gap-1 text-xs text-ck-muted">à vista no <PixIcon className="h-3 w-3" /> Pix</span>
+          <span className="block font-display text-[28px] font-bold leading-none tracking-tight tabular-nums">{money(total)}</span>
+          <span className="mt-1 flex items-center justify-end gap-1 text-xs text-ck-muted">{foreign ? tr.payByCard : <>à vista no <PixIcon className="h-3 w-3" /> Pix</>}</span>
         </span>
       </div>
       {monthlyTotal > 0 && (
         <p className="flex items-center justify-end gap-1.5 text-right text-xs font-medium text-ck-muted">
-          <Repeat className="h-3.5 w-3.5 text-brand" /> depois {brl(monthlyTotal)}/mês no Pix Automático
+          <Repeat className="h-3.5 w-3.5 text-brand" /> depois {money(monthlyTotal)}/mês no Pix Automático
         </p>
       )}
     </div>
@@ -486,16 +494,16 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
 
   const seals = t.showSeals && (
     <div className="grid grid-cols-3 gap-2 text-center text-[11px] font-medium leading-tight text-ck-muted">
-      <div className="flex flex-col items-center gap-1.5 rounded-[calc(var(--ck-r)*.6)] border border-ck-border px-2 py-3"><Lock className="h-4 w-4 text-emerald-500" /> Site seguro<br />SSL 256 bits</div>
-      <div className="flex flex-col items-center gap-1.5 rounded-[calc(var(--ck-r)*.6)] border border-ck-border px-2 py-3"><PixIcon className="h-4 w-4" /> Pix aprovado<br />na hora</div>
-      <div className="flex flex-col items-center gap-1.5 rounded-[calc(var(--ck-r)*.6)] border border-ck-border px-2 py-3"><ShieldCheck className="h-4 w-4 text-sky-500" /> Dados<br />protegidos</div>
+      <div className="flex flex-col items-center gap-1.5 rounded-[calc(var(--ck-r)*.6)] border border-ck-border px-2 py-3"><Lock className="h-4 w-4 text-emerald-500" /> {tr.sealSsl[0]}<br />{tr.sealSsl[1]}</div>
+      <div className="flex flex-col items-center gap-1.5 rounded-[calc(var(--ck-r)*.6)] border border-ck-border px-2 py-3">{foreign ? <><CreditCard className="h-4 w-4 text-brand" /> {tr.sealCard[0]}<br />{tr.sealCard[1]}</> : <><PixIcon className="h-4 w-4" /> Pix aprovado<br />na hora</>}</div>
+      <div className="flex flex-col items-center gap-1.5 rounded-[calc(var(--ck-r)*.6)] border border-ck-border px-2 py-3"><ShieldCheck className="h-4 w-4 text-sky-500" /> {tr.sealData[0]}<br />{tr.sealData[1]}</div>
     </div>
   );
 
   return (
     <div style={themeStyle(t, prefersDark)} className={cn('@container relative bg-ck-bg font-checkout text-ck-text antialiased [overflow:clip]', preview ? 'min-h-full' : 'min-h-screen')}>
       {/* cupom de saída: só no checkout publicado, quando a pessoa tenta sair */}
-      {!preview && checkout.exit_offer && (
+      {!preview && !foreign && checkout.exit_offer && (
         <ExitOffer offer={checkout.exit_offer} slug={checkout.slug} disabled={Boolean(coupon) || submit.isPending || submit.isSuccess} onApply={(code) => applyCoupon(code)} />
       )}
       {/* Barra de anúncio / cronômetro */}
@@ -503,7 +511,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
         <div className={cn(!validHex(t.timerBgColor) && 'bg-brand text-brand-fg')} style={validHex(t.timerBgColor) ? { background: t.timerBgColor!, color: validHex(t.timerTextColor) ? t.timerTextColor! : contrastText(t.timerBgColor!) } : validHex(t.timerTextColor) ? { color: t.timerTextColor! } : undefined}>
           <div className="mx-auto flex min-h-10 max-w-[1120px] flex-wrap items-center justify-center gap-x-6 gap-y-1 px-4 py-2 text-center text-[13px] font-medium">
             {t.announcement && <span className="inline-flex items-center gap-2"><Megaphone className="h-4 w-4" /> {t.announcement}</span>}
-            {t.showTimer && <Countdown minutes={t.timerMinutes} text={t.timerText} preview={preview} />}
+            {t.showTimer && <Countdown minutes={t.timerMinutes} text={foreign ? tr.offerReserved : t.timerText} last={tr.lastUnits} preview={preview} />}
           </div>
         </div>
       )}
@@ -514,11 +522,17 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
           {t.logoUrl ? (
             <img src={t.logoUrl} alt="" className="h-8 w-auto max-w-[150px] object-contain" />
           ) : (
-            <span className="flex items-center gap-2 text-sm font-semibold"><span className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600"><Lock className="h-4 w-4" /></span> Checkout seguro</span>
+            <span className="flex items-center gap-2 text-sm font-semibold"><span className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600"><Lock className="h-4 w-4" /></span> {tr.secureCheckout}</span>
           )}
           <span className="flex shrink-0 items-center gap-2 text-xs font-medium text-ck-muted">
-            <span className="hidden @sm:inline">Pagamento via</span> <PixLogo className="text-sm" />
-            {cardOption && <><span className="hidden @sm:inline">ou</span><span className="flex items-center gap-1 font-semibold text-ck-text"><CreditCard className="h-4 w-4" /> Cartão</span></>}
+            {foreign ? (
+              <span className="flex items-center gap-1 font-semibold text-ck-text"><CreditCard className="h-4 w-4" /> {tr.intlCard}</span>
+            ) : (
+              <>
+                <span className="hidden @sm:inline">Pagamento via</span> <PixLogo className="text-sm" />
+                {cardOption && <><span className="hidden @sm:inline">ou</span><span className="flex items-center gap-1 font-semibold text-ck-text"><CreditCard className="h-4 w-4" /> Cartão</span></>}
+              </>
+            )}
           </span>
         </div>
       </header>
@@ -527,10 +541,10 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
       <div className="border-b border-ck-border bg-ck-surface @4xl:hidden">
         <button type="button" onClick={() => setSummaryOpen(!summaryOpen)} className="mx-auto flex w-full max-w-[1120px] items-center justify-between px-4 py-3.5 text-sm" aria-expanded={summaryOpen}>
           <span className="flex items-center gap-2 font-medium text-brand">
-            <CreditCard className="h-4 w-4" /> {summaryOpen ? 'Ocultar' : 'Ver'} resumo do pedido
+            <CreditCard className="h-4 w-4" /> {summaryOpen ? tr.hideSummary : tr.showSummary}
             <ChevronDown className={cn('h-4 w-4 transition', summaryOpen && 'rotate-180')} />
           </span>
-          <span className="text-base font-bold tabular-nums">{brl(total)}</span>
+          <span className="text-base font-bold tabular-nums">{money(total)}</span>
         </button>
         {summaryOpen && (
           <div className="animate-fade-in mx-auto max-w-[1120px] space-y-4 px-4 pb-5">
@@ -559,17 +573,17 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
               <div className="min-w-0 flex-1">
                 <h1 className="font-display text-[19px] font-bold leading-snug tracking-tight @lg:text-[24px]">{t.headline || checkout.product.name}</h1>
                 {t.producerName && (
-                  <p className="mt-0.5 flex items-center gap-1 text-[12px] text-ck-muted">por <span className="font-semibold text-ck-text">{t.producerName}</span> <BadgeCheck className="h-3.5 w-3.5 text-sky-500" /></p>
+                  <p className="mt-0.5 flex items-center gap-1 text-[12px] text-ck-muted">{tr.by} <span className="font-semibold text-ck-text">{t.producerName}</span> <BadgeCheck className="h-3.5 w-3.5 text-sky-500" /></p>
                 )}
                 {compareAt > checkout.price_cents && (
                   <p className="mt-1.5 flex items-center gap-2 text-[12px] text-ck-muted">
-                    De <span className="line-through">{brl(compareAt)}</span>
+                    {tr.from} <span className="line-through">{money(compareAt)}</span>
                     <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-bold text-emerald-600">-{Math.round((1 - checkout.price_cents / compareAt) * 100)}%</span>
                   </p>
                 )}
                 <p className={cn('flex flex-wrap items-baseline gap-x-2', compareAt > checkout.price_cents ? 'mt-0.5' : 'mt-1.5')}>
-                  <span className="font-display text-[24px] font-extrabold leading-tight tracking-tight text-brand tabular-nums @lg:text-[28px]">{brl(checkout.price_cents)}</span>
-                  <span className="text-[13px] text-ck-muted">{club ? <><b className="text-brand">/mês</b> no Pix{club.auto ? ' Automático' : ''}</> : 'à vista no Pix'}</span>
+                  <span className="font-display text-[24px] font-extrabold leading-tight tracking-tight text-brand tabular-nums @lg:text-[28px]">{money(checkout.price_cents)}</span>
+                  <span className="text-[13px] text-ck-muted">{club ? <><b className="text-brand">/mês</b> no Pix{club.auto ? ' Automático' : ''}</> : foreign ? tr.payByCard : 'à vista no Pix'}</span>
                 </p>
                 {club && (
                   <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[12px] font-semibold text-ck-muted">
@@ -598,11 +612,12 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
             )}
           </section>
 
-          <Section step={1} title="Dados pessoais">
+          <Section step={1} title={tr.personalData}>
             <div className="grid gap-4">
-              <CkField label="Nome completo" icon={<User strokeWidth={1.9} />} reg={register('name')} error={err.name?.message} valid={isValid('name')} autoComplete="name" placeholder="Seu nome completo" enterKeyHint="next" />
-              <CkField label="E-mail" icon={<Mail strokeWidth={1.9} />} reg={register('email')} error={err.email?.message} valid={isValid('email')} type="email" inputMode="email" autoComplete="email" autoCapitalize="none" spellCheck={false} placeholder="Seu melhor e-mail" hint="Você receberá o acesso neste e-mail" enterKeyHint="next" />
-              {checkout.fields.phone && (
+              <CkField label={tr.fullName} icon={<User strokeWidth={1.9} />} reg={register('name')} error={err.name?.message} valid={isValid('name')} autoComplete="name" placeholder={tr.fullNamePh} enterKeyHint="next" />
+              <CkField label={tr.email} icon={<Mail strokeWidth={1.9} />} reg={register('email')} error={err.email?.message} valid={isValid('email')} type="email" inputMode="email" autoComplete="email" autoCapitalize="none" spellCheck={false} placeholder={tr.emailPh} hint={tr.emailHint} enterKeyHint="next" />
+              {/* estrangeiro: sem telefone (o formato brasileiro com DDD não serve) */}
+              {checkout.fields.phone && !foreign && (
                 <CkField
                   label="Celular (WhatsApp)"
                   icon={<Phone strokeWidth={1.9} />}
@@ -618,13 +633,14 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
             </div>
           </Section>
 
-          <Section step={2} title="Pagamento" aside={<span className="hidden items-center gap-1 text-xs text-ck-muted @sm:flex"><Lock className="h-3.5 w-3.5" /> Ambiente seguro</span>}>
+          <Section step={2} title={tr.payment} aside={<span className="hidden items-center gap-1 text-xs text-ck-muted @sm:flex"><Lock className="h-3.5 w-3.5" /> {tr.secureEnv}</span>}>
             <div className="flex flex-wrap gap-3">
-              <button type="button" aria-pressed={method === 'pix'} onClick={() => setMethod('pix')} className={cn('flex h-[84px] w-[112px] flex-col items-center justify-center gap-2 rounded-[calc(var(--ck-r)*.8)] border-2', method === 'pix' ? 'border-brand bg-brand/[.07] shadow-[0_0_0_4px_color-mix(in_srgb,var(--brand)_10%,transparent)]' : 'border-ck-border bg-ck-surface')}>
+              {/* estrangeiro: Pix e cartão nacional (CPF) não servem; só a Stripe */}
+              {!foreign && <button type="button" aria-pressed={method === 'pix'} onClick={() => setMethod('pix')} className={cn('flex h-[84px] w-[112px] flex-col items-center justify-center gap-2 rounded-[calc(var(--ck-r)*.8)] border-2', method === 'pix' ? 'border-brand bg-brand/[.07] shadow-[0_0_0_4px_color-mix(in_srgb,var(--brand)_10%,transparent)]' : 'border-ck-border bg-ck-surface')}>
                 <PixIcon className="h-7 w-7" />
                 <span className="text-[13px] font-bold text-ck-text">Pix</span>
-              </button>
-              {cardOption && (
+              </button>}
+              {cardOption && !foreign && (
                 <button type="button" aria-pressed={method === 'card'} onClick={() => (setMethod('card'), setBumps((bs) => bs.filter((id) => !checkout.bumps.find((b) => b.id === id)?.recurring)))} className={cn('flex h-[84px] w-[112px] flex-col items-center justify-center gap-2 rounded-[calc(var(--ck-r)*.8)] border-2', method === 'card' ? 'border-brand bg-brand/[.07] shadow-[0_0_0_4px_color-mix(in_srgb,var(--brand)_10%,transparent)]' : 'border-ck-border bg-ck-surface')}>
                   <CreditCard className="h-7 w-7 text-ck-text" strokeWidth={1.7} />
                   <span className="text-[13px] font-bold text-ck-text">Cartão</span>
@@ -633,17 +649,14 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
               {stripeOption && (
                 <button type="button" aria-pressed={method === 'stripe'} onClick={() => (setMethod('stripe'), setBumps((bs) => bs.filter((id) => !checkout.bumps.find((b) => b.id === id)?.recurring)))} className={cn('flex h-[84px] w-[112px] flex-col items-center justify-center gap-2 rounded-[calc(var(--ck-r)*.8)] border-2', method === 'stripe' ? 'border-brand bg-brand/[.07] shadow-[0_0_0_4px_color-mix(in_srgb,var(--brand)_10%,transparent)]' : 'border-ck-border bg-ck-surface')}>
                   <Globe className="h-7 w-7 text-ck-text" strokeWidth={1.7} />
-                  <span className="text-[13px] font-bold leading-tight text-ck-text">Internacional</span>
+                  <span className="text-[13px] font-bold leading-tight text-ck-text">{foreign ? tr.intlCard : 'Internacional'}</span>
                 </button>
               )}
             </div>
             {method === 'stripe' && stripeOption && (
               <p className="mt-4 flex items-start gap-2 text-[13px] font-medium text-ck-muted">
                 <Lock className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
-                {stripeOption.currency === 'brl'
-                  ? 'Cartão de qualquer país, numa página segura da Stripe. O valor é convertido para a moeda do seu cartão.'
-                  : `Cartão de qualquer país, cobrado em ${stripeOption.currency === 'usd' ? 'dólar (US$)' : 'euro (€)'} numa página segura da Stripe.`}{' '}
-                Card from any country · secure Stripe page.
+                {tr.intlNote}{stripeOption.currency === 'brl' ? ` ${tr.intlNoteConvert}` : ''}
               </p>
             )}
             {method === 'card' && cardOption && (
@@ -691,7 +704,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                 />
                 <p className="flex items-start gap-2 rounded-[calc(var(--ck-r)*.6)] bg-brand/[.06] px-3 py-2.5 text-[13px] font-medium leading-snug text-ck-text">
                   <Repeat className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
-                  <span>Ao pagar, o app do seu banco também pede para autorizar o Pix Automático de <b>{brl(monthlyTotal)}/mês</b>. É só confirmar; você cancela quando quiser no próprio app.</span>
+                  <span>Ao pagar, o app do seu banco também pede para autorizar o Pix Automático de <b>{money(monthlyTotal)}/mês</b>. É só confirmar; você cancela quando quiser no próprio app.</span>
                 </p>
               </div>
             )}
@@ -719,16 +732,16 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
           </Section>
 
           {/* Order bumps: 1 aviso de urgência para a seção, o 1º em destaque e os demais compactos */}
-          {checkout.bumps.length > 0 && (
+          {visibleBumps.length > 0 && (
             <div className="space-y-3">
               <div className="flex items-center gap-3 pt-1">
                 <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand/10 text-brand"><Gift className="h-5 w-5" /></span>
                 <div className="min-w-0 flex-1">
-                  <p className="font-display text-[16px] font-extrabold leading-tight tracking-tight @lg:text-[18px]">Aproveite e leve junto com desconto</p>
-                  <p className="mt-0.5 flex items-center gap-1 text-[12px] font-bold text-[#8a5a00]"><Zap className="h-3.5 w-3.5 fill-current" /> Oferta relâmpago: só nesta página</p>
+                  <p className="font-display text-[16px] font-extrabold leading-tight tracking-tight @lg:text-[18px]">{tr.bumpsTitle}</p>
+                  <p className="mt-0.5 flex items-center gap-1 text-[12px] font-bold text-[#8a5a00]"><Zap className="h-3.5 w-3.5 fill-current" /> {tr.bumpsFlash}</p>
                 </div>
               </div>
-              {checkout.bumps.map((b, i) => {
+              {visibleBumps.map((b, i) => {
                 const on = bumps.includes(b.id);
                 const off = b.compare_at_cents && b.compare_at_cents > b.price_cents ? Math.round((1 - b.price_cents / b.compare_at_cents) * 100) : 0;
                 const thumb = (px: number, cls: string) =>
@@ -758,11 +771,11 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                           <p className="text-[14.5px] font-bold leading-snug">{b.title}</p>
                           {b.description && <p className="mt-0.5 text-[12.5px] leading-snug text-ck-muted">{b.description}</p>}
                           <div className="mt-1.5 flex flex-wrap items-baseline gap-x-2">
-                            {b.compare_at_cents ? <span className="text-[12px] text-ck-muted line-through">{brl(b.compare_at_cents)}</span> : null}
-                            <span className="text-[19px] font-extrabold leading-none tracking-tight text-brand">{brl(b.price_cents)}</span>
+                            {b.compare_at_cents ? <span className="text-[12px] text-ck-muted line-through">{money(b.compare_at_cents)}</span> : null}
+                            <span className="text-[19px] font-extrabold leading-none tracking-tight text-brand">{money(b.price_cents)}</span>
                             {b.recurring && (b.monthly_cents ?? b.price_cents) === b.price_cents && <span className="text-[13px] font-bold text-brand">/mês</span>}
                           </div>
-                          {b.recurring && (b.monthly_cents ?? b.price_cents) !== b.price_cents && <p className="mt-0.5 text-[12px] font-semibold text-brand">1º mês hoje, depois {brl(b.monthly_cents!)}/mês</p>}
+                          {b.recurring && (b.monthly_cents ?? b.price_cents) !== b.price_cents && <p className="mt-0.5 text-[12px] font-semibold text-brand">1º mês hoje, depois {money(b.monthly_cents!)}/mês</p>}
                           {b.recurring && <SubNote card={byCard} />}
                         </div>
                       </div>
@@ -771,7 +784,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                         <span className={cn('flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 transition', on ? 'border-brand-fg bg-brand-fg text-brand' : 'border-[#c9a227] bg-[#fff]')}>
                           {on && <Check className="h-3.5 w-3.5" strokeWidth={3.5} />}
                         </span>
-                        <span className="flex-1 leading-snug">{on ? (b.recurring ? 'Assinatura adicionada! Você garantiu esta oferta' : 'Adicionado! Você garantiu esta oferta') : b.recurring ? `Sim! Quero assinar por ${brl(b.monthly_cents ?? b.price_cents)}/mês` : `Sim! Quero levar junto por só ${brl(b.price_cents)}`}</span>
+                        <span className="flex-1 leading-snug">{on ? (b.recurring ? 'Assinatura adicionada! Você garantiu esta oferta' : tr.bumpAdded) : b.recurring ? `Sim! Quero assinar por ${money(b.monthly_cents ?? b.price_cents)}/mês` : tr.bumpYes(money(b.price_cents))}</span>
                       </div>
                     </button>
                   );
@@ -787,7 +800,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                     <span className={cn('flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 transition', on ? 'border-brand-fg bg-brand-fg text-brand' : b.recurring && byCard ? 'border-ck-border bg-ck-surface' : 'border-brand bg-ck-surface')}>
                       {on && <Check className="h-3.5 w-3.5" strokeWidth={3.5} />}
                     </span>
-                    <span className="flex-1 text-left">{b.recurring && byCard ? 'Disponível só no Pix' : on ? (b.recurring ? 'Assinatura adicionada' : 'Oferta adicionada') : b.recurring ? 'Sim, quero assinar também' : 'Sim, quero adicionar também'}</span>
+                    <span className="flex-1 text-left">{b.recurring && byCard ? 'Disponível só no Pix' : on ? (b.recurring ? 'Assinatura adicionada' : tr.bumpAddedShort) : b.recurring ? 'Sim, quero assinar também' : tr.bumpYesShort}</span>
                     {!on && !(b.recurring && byCard) && <Plus className="h-4 w-4 shrink-0" strokeWidth={3} />}
                   </span>
                 );
@@ -806,13 +819,13 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                       {b.description && <span className="mt-0.5 block text-[12px] leading-snug text-ck-muted">{b.description}</span>}
                       <span className="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
                         <span className="flex flex-wrap items-baseline gap-x-1.5">
-                          {b.compare_at_cents ? <span className="text-[11.5px] text-ck-muted line-through">{brl(b.compare_at_cents)}</span> : null}
-                          <span className="text-[15px] font-extrabold leading-none text-brand">+ {brl(b.price_cents)}{b.recurring && (b.monthly_cents ?? b.price_cents) === b.price_cents && <span className="text-[12px] font-bold">/mês</span>}</span>
+                          {b.compare_at_cents ? <span className="text-[11.5px] text-ck-muted line-through">{money(b.compare_at_cents)}</span> : null}
+                          <span className="text-[15px] font-extrabold leading-none text-brand">+ {money(b.price_cents)}{b.recurring && (b.monthly_cents ?? b.price_cents) === b.price_cents && <span className="text-[12px] font-bold">/mês</span>}</span>
                           {off > 0 && <span className="rounded-full bg-[#ffe27a] px-1.5 py-0.5 text-[10.5px] font-extrabold leading-none text-[#6b4700]">-{off}%</span>}
                         </span>
                         {cta('hidden @lg:flex @lg:w-auto @lg:min-w-[250px]')}
                       </span>
-                      {b.recurring && (b.monthly_cents ?? b.price_cents) !== b.price_cents && <span className="mt-0.5 block text-[11.5px] font-semibold text-brand">1º mês hoje, depois {brl(b.monthly_cents!)}/mês</span>}
+                      {b.recurring && (b.monthly_cents ?? b.price_cents) !== b.price_cents && <span className="mt-0.5 block text-[11.5px] font-semibold text-brand">1º mês hoje, depois {money(b.monthly_cents!)}/mês</span>}
                       {b.recurring && <SubNote card={byCard} />}
                     </span>
                     </span>
@@ -825,7 +838,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
 
           {/* Total + cupom junto ao botão (celular): os itens já estão no "Ver resumo do pedido" do topo */}
           <section className="ck-card space-y-4 p-5 @4xl:hidden">
-            {selectedBumps.length > 0 && <p className="text-[13px] text-ck-muted">{checkout.product.name} + {selectedBumps.length} {selectedBumps.length === 1 ? 'adicional' : 'adicionais'}</p>}
+            {selectedBumps.length > 0 && <p className="text-[13px] text-ck-muted">{checkout.product.name} + {tr.extras(selectedBumps.length)}</p>}
             <div className="[&>div:first-child]:border-t-0 [&>div:first-child]:pt-0">{couponBlock}</div>
             {totals}
           </section>
@@ -835,12 +848,12 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
           <div className="space-y-4">
             <button ref={ctaRef} type="submit" disabled={busy} className="ck-cta flex h-[60px] w-full items-center justify-center gap-2.5 text-[17px] font-bold disabled:opacity-70">
               {busy ? (
-                <><span className="h-5 w-5 animate-spin rounded-full border-2 border-current border-t-transparent" /> {byCard ? 'Processando pagamento…' : 'Gerando seu Pix…'}</>
+                <><span className="h-5 w-5 animate-spin rounded-full border-2 border-current border-t-transparent" /> {byCard ? tr.processing : 'Gerando seu Pix…'}</>
               ) : (
-                <><Lock className="h-[18px] w-[18px]" /> {t.buttonText || 'Finalizar compra'}</>
+                <><Lock className="h-[18px] w-[18px]" /> {(!foreign && t.buttonText) || tr.buy}</>
               )}
             </button>
-            <p className="flex items-center justify-center gap-1.5 text-center text-xs text-ck-muted"><ShieldCheck className="h-3.5 w-3.5" /> Ambiente seguro. Seus dados não são compartilhados.</p>
+            <p className="flex items-center justify-center gap-1.5 text-center text-xs text-ck-muted"><ShieldCheck className="h-3.5 w-3.5" /> {tr.secureNote}</p>
             {seals}
           </div>
 
@@ -854,7 +867,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
           <div className="sticky top-6 space-y-5">
             {banner && <img src={banner} {...imageDims(banner)} alt={checkout.product.name} className="h-auto w-full rounded-ck object-cover shadow-sm" fetchPriority="high" decoding="async" />}
             <section className="ck-card space-y-4 p-6">
-              <h2 className="font-display text-[18px] font-semibold tracking-tight">Resumo do pedido</h2>
+              <h2 className="font-display text-[18px] font-semibold tracking-tight">{tr.orderSummary}</h2>
               {summaryLines}
               {couponBlock}
               {totals}
@@ -867,13 +880,13 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
       <footer ref={footerRef} className="border-t border-ck-border">
         <div className="mx-auto max-w-[1120px] space-y-2 px-4 py-8 text-center text-xs leading-relaxed text-ck-muted">
           <p className="mx-auto max-w-md text-center font-medium leading-relaxed">
-            <ShieldCheck className="mr-1 inline h-3.5 w-3.5 align-[-2px] text-emerald-500" />Compra protegida · dados criptografados · pagamento via <PixIcon className="mx-0.5 inline h-3 w-3 align-[-1px]" />Pix{cardOption ? ' ou cartão' : ''}
+            <ShieldCheck className="mr-1 inline h-3.5 w-3.5 align-[-2px] text-emerald-500" />{foreign ? tr.footerProtected : <>Compra protegida · dados criptografados · pagamento via <PixIcon className="mx-0.5 inline h-3 w-3 align-[-1px]" />Pix{cardOption ? ' ou cartão' : ''}</>}
           </p>
           {t.footerText && <p className="whitespace-pre-line">{t.footerText}</p>}
           {(t.producerName || checkout.store.document || checkout.store.supportEmail) && (
             <p>
               {[t.producerName && `© ${new Date().getFullYear()} ${t.producerName}`, checkout.store.document].filter(Boolean).join(' · ')}
-              {checkout.store.supportEmail && <>{(t.producerName || checkout.store.document) && ' · '}Suporte: <a className="underline underline-offset-2" href={`mailto:${checkout.store.supportEmail}`}>{checkout.store.supportEmail}</a></>}
+              {checkout.store.supportEmail && <>{(t.producerName || checkout.store.document) && ' · '}{tr.support}: <a className="underline underline-offset-2" href={`mailto:${checkout.store.supportEmail}`}>{checkout.store.supportEmail}</a></>}
             </p>
           )}
         </div>
@@ -885,11 +898,11 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
         <div className="pointer-events-none sticky bottom-0 z-30 h-0 @4xl:hidden">
           <div className={cn('absolute inset-x-0 bottom-0 flex items-center gap-3 border-t border-ck-border bg-ck-surface/95 px-4 py-3 pb-[max(.75rem,env(safe-area-inset-bottom))] backdrop-blur-md transition-all duration-300', showSticky ? 'pointer-events-auto visible translate-y-0 opacity-100' : 'invisible translate-y-3 opacity-0')}>
             <div className="min-w-0">
-              <p className="text-[11px] text-ck-muted">Total</p>
-              <p className="text-lg font-bold leading-tight tabular-nums">{brl(total)}</p>
+              <p className="text-[11px] text-ck-muted">{tr.total}</p>
+              <p className="text-lg font-bold leading-tight tabular-nums">{money(total)}</p>
             </div>
             <button type="submit" form="ck-form" disabled={busy} className="ck-cta flex h-12 flex-1 items-center justify-center gap-2 text-[15px] font-bold disabled:opacity-70">
-              <Lock className="h-4 w-4" /> {t.buttonText || 'Finalizar compra'}
+              <Lock className="h-4 w-4" /> {(!foreign && t.buttonText) || tr.buy}
             </button>
           </div>
         </div>

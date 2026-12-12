@@ -51,7 +51,9 @@ export interface PublicCheckout {
   club?: { monthly_cents: number; plan: string | null; auto: boolean } | null;
   /** cupom de saída (popup quando a pessoa tenta sair) */
   exit_offer?: { percent: number; title: string; text: string; minutes: number } | null;
-  payment?: { card: { maxInstallments: number; provider?: 'woovi' | 'efi'; efi?: { payeeCode: string; sandbox: boolean } | null } | null; stripe?: { currency: 'brl' | 'usd' | 'eur' } | null };
+  payment?: { card: { maxInstallments: number; provider?: 'woovi' | 'efi'; efi?: { payeeCode: string; sandbox: boolean } | null } | null; stripe?: { currency: 'brl' | 'usd' | 'eur'; rate?: number | null } | null };
+  /** produto internacional: checkout no idioma do comprador */
+  international?: boolean;
 }
 
 export const themeDefaults: Required<Pick<Theme, 'mode' | 'primaryColor' | 'backgroundColor' | 'radius' | 'buttonText' | 'guaranteeDays' | 'showTimer' | 'timerMinutes' | 'showSeals' | 'stickyMobileCta'>> = {

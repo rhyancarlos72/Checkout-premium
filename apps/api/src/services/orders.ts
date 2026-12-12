@@ -302,7 +302,7 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
   const method = input.payment_method ?? 'pix';
   const card = method === 'card' ? await cardAllowed(checkout.org_id) : null;
   // Stripe: só produtos da Prime (a conta Stripe é da Prime; não recebe em nome de produtores)
-  const intl = method === 'stripe' ? await stripeAllowed(checkout.org_id) : null;
+  const intl = method === 'stripe' ? await stripeAllowed(checkout.org_id, checkout.product) : null;
   if (card && onlyDigits(input.customer.document).length !== 11 && onlyDigits(input.customer.document).length !== 14) throw new HttpError(400, 'Informe um CPF válido para pagar com cartão');
   if (card?.provider === 'efi') {
     if (!input.card) throw new HttpError(400, 'Dados do cartão incompletos. Preencha o cartão novamente.');
@@ -1096,18 +1096,20 @@ async function producerCardReady(orgId: string | null | undefined, provider: str
 }
 
 /** Stripe (cartão internacional): ligada em Integrações e só para os produtos da Prime. */
-async function stripeAllowed(orgId: string | null | undefined) {
+async function stripeAllowed(orgId: string | null | undefined, product: { international?: boolean | null } | null | undefined) {
   const st = stripeConfig();
+  if (!product?.international) throw new HttpError(400, 'Pagamento internacional indisponível para este produto. Use o Pix.');
   if (!st.enabled) throw new HttpError(400, 'Pagamento internacional indisponível no momento. Use o Pix.');
   if (!(await isOwnerOrg(orgId))) throw new HttpError(400, 'Pagamento internacional indisponível para este produto. Use o Pix.');
   return st;
 }
 
-/** Opção "Internacional" aparece no checkout? (mesma regra do servidor, sem lançar erro) */
-export async function stripeOptionFor(orgId: string | null | undefined) {
+/** Opção "Internacional" aparece no checkout? Só em produto marcado como internacional (mesma regra do servidor). */
+export async function stripeOptionFor(orgId: string | null | undefined, product: { international?: boolean | null } | null | undefined) {
   const st = stripeConfig();
-  if (!st.enabled || !(await isOwnerOrg(orgId))) return null;
-  return { currency: st.currency };
+  if (!product?.international || !st.enabled || !(await isOwnerOrg(orgId))) return null;
+  // moeda e cotação são públicas: o checkout mostra o preço em US$/€ para o comprador de fora
+  return { currency: st.currency, rate: st.currency === 'brl' ? null : st.rate };
 }
 
 /** Cartão aparece no checkout? (mesma regra do servidor, sem lançar erro) */

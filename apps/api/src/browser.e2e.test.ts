@@ -737,6 +737,55 @@ describe.skipIf(!RUN)('cartão pela Efí no checkout', () => {
   }
 });
 
+describe.skipIf(!RUN)('produto internacional: idioma do comprador', () => {
+  // liga a Stripe (em dólar) e marca o produto como internacional só durante este bloco
+  beforeAll(async () => {
+    const g = db.settings.find((x) => x.key === 'gateways')!;
+    g.value = { ...g.value, stripe: { secretKey: 'sk_test_fake', enabled: true, currency: 'usd', rate: 5.4 } };
+    db.products.find((x) => x.number === 1001)!.international = true;
+    await (await import('./services/gateways.js')).refreshGateways(true);
+    (await import('./services/orders.js')).clearCheckoutCache();
+  });
+  afterAll(async () => {
+    const g = db.settings.find((x) => x.key === 'gateways')!;
+    delete g.value.stripe;
+    delete db.products.find((x) => x.number === 1001)!.international;
+    await (await import('./services/gateways.js')).refreshGateways(true);
+    (await import('./services/orders.js')).clearCheckoutCache();
+  });
+  for (const [locale, namePh, buy] of [['en-US', 'Your full name', 'Complete purchase'], ['es-ES', 'Tu nombre completo', 'Finalizar compra']] as const) {
+    it(`comprador ${locale}: textos no idioma, só cartão internacional, sem telefone, preço em US$`, async () => {
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale });
+      const p = await ctx.newPage();
+      const errors: string[] = [];
+      p.on('pageerror', (e: Error) => errors.push(e.message));
+      await p.goto(`${base}/checkout?produto_id=8931442`);
+      await p.getByPlaceholder(namePh).waitFor();
+      expect(await p.locator('html').getAttribute('lang')).toMatch(new RegExp(`^${locale.slice(0, 2)}`));
+      expect(await p.getByRole('button', { name: 'Pix' }).count()).toBe(0);
+      expect(await p.getByPlaceholder('(00) 00000-0000').count()).toBe(0);
+      const body = await p.locator('body').innerText();
+      expect(body).toMatch(/3[.,]71/); // R$ 19,99 ÷ 5,4 = US$ 3.71 (espanhol usa vírgula)
+      expect(body).not.toContain('R$');
+      expect(await p.getByRole('button', { name: buy }).count()).toBeGreaterThan(0);
+      if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/internacional-${locale}.png`, fullPage: true });
+      expect(errors).toEqual([]);
+      await ctx.close();
+      ok(`[${locale}] checkout internacional no idioma do comprador, sem Pix e sem telefone, preço US$ 3.71`);
+    });
+  }
+  it('comprador brasileiro do produto internacional continua com o checkout em português e Pix', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'pt-BR' });
+    const p = await ctx.newPage();
+    await p.goto(`${base}/checkout?produto_id=8931442`);
+    await p.getByPlaceholder('Seu nome completo').waitFor();
+    expect(await p.getByRole('button', { name: 'Pix' }).count()).toBeGreaterThan(0);
+    expect(await p.locator('body').innerText()).toContain('R$');
+    await ctx.close();
+    ok('[pt-BR] produto internacional: brasileiro vê português, Pix e R$');
+  });
+});
+
 describe.skipIf(!RUN)('Pixel com cidade/estado do visitante', () => {
   it('PageView e InitiateCheckout vão com cidade e UF calculadas pelo IP no servidor', async () => {
     const { clearCheckoutCache } = await import('./services/orders.js');

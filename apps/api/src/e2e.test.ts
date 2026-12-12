@@ -1585,8 +1585,19 @@ describe('marketplace multiusuário', () => {
     const secret2 = stripeHooks[0].secret;
     expect((await as('owner', 'POST', '/api/admin/gateways/stripe/test')).body).toMatchObject({ ok: true });
 
-    // checkout: opção "Internacional" só nos produtos da Prime
-    expect((await api('GET', '/api/public/checkouts/8931442')).body.payment.stripe).toEqual({ currency: 'usd' });
+    // produto NÃO marcado como internacional: Stripe ligada, mas não aparece nem é aceita
+    const P1 = '00000000-0000-4000-8000-000000000001';
+    expect((await api('GET', '/api/public/checkouts/8931442')).body).toMatchObject({ international: false, payment: { stripe: null } });
+    expect((await intl('8931442')).status).toBe(400);
+    // marca como internacional no painel (editar produto)
+    expect((await as('owner', 'PUT', `/api/admin/products/${P1}`, { international: true })).status).toBe(200);
+    expect(db.products.find((x) => x.id === P1)!.international).toBe(true);
+    // produtor com produto internacional continua sem Stripe (a conta Stripe é da Prime)
+    const bProd = db.products.find((x) => x.id === db.checkouts.find((c) => c.slug === bSlug)!.product_id)!;
+    bProd.international = true;
+
+    // checkout: opção "Internacional" (com moeda e cotação para mostrar o preço em US$) só nos produtos da Prime
+    expect((await api('GET', '/api/public/checkouts/8931442')).body).toMatchObject({ international: true, payment: { stripe: { currency: 'usd', rate: 5.4 } } });
     expect((await api('GET', `/api/public/checkouts/${bSlug}`)).body.payment.stripe).toBeNull();
     expect((await intl(bSlug, 'john-b@usa.com')).status).toBe(400);
 
@@ -1617,6 +1628,9 @@ describe('marketplace multiusuário', () => {
     await settle();
     expect(o.status).toBe('paid');
     expect(db.ledger_entries.some((l) => l.order_id === o.id && l.type === 'sale')).toBe(true);
+    // página do pedido: idioma do comprador (produto internacional), valores em US$ e sem upsell no Pix
+    const page = (await api('GET', `/api/public/orders/${o.public_token}`)).body;
+    expect(page).toMatchObject({ status: 'paid', checkout: { international: true }, intl: { currency: 'usd', rate: 5.4 }, upsell: null });
     // estorno feito na Stripe → pedido estornado
     sess.refunded = true;
     expect(await send({ type: 'charge.refunded', data: { object: { id: 'ch_1', payment_intent: `pi_${o.provider_charge_id}` } } }, secret2)).toBe(200);
@@ -1634,6 +1648,8 @@ describe('marketplace multiusuário', () => {
 
     await as('owner', 'PUT', '/api/admin/gateways/stripe', { enabled: false });
     expect((await api('GET', '/api/public/checkouts/8931442')).body.payment.stripe).toBeNull();
+    db.products.find((x) => x.id === P1)!.international = false;
+    bProd.international = false;
   });
 
   it('cartão pela Efí: token do navegador, aprovado na hora, recusado com motivo, verificação do banco + notificação, repasse ao produtor', async () => {

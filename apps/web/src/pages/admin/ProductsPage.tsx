@@ -36,6 +36,8 @@ export interface Product {
   recurring_price_cents?: number | null;
   /** Clube: área de membros recorrente (o produto principal é a mensalidade) */
   club?: boolean;
+  /** internacional: checkout no idioma do comprador e pagamento pela Stripe */
+  international?: boolean;
   checkouts?: { id: string; slug: string; name: string; active: boolean; created_at?: string; checkout_bumps?: { sort: number; bump: { id: string; product_id: string; title: string; price_cents: number } | null }[] }[];
 }
 
@@ -116,6 +118,7 @@ const schema = z.object({
   recurring: z.boolean(),
   monthly: z.string().optional(),
   club: z.boolean(),
+  international: z.boolean(),
 });
 type Form = z.infer<typeof schema>;
 
@@ -165,6 +168,7 @@ export default function ProductsPage() {
                       {p.number && <button type="button" title="Copiar ID" onClick={() => navigator.clipboard.writeText(productCode(p.number)).then(() => toast.ok(`ID ${productCode(p.number)} copiado`))} className="mb-1 inline-block rounded-md bg-zinc-100 px-2 py-0.5 text-[13px] font-medium text-zinc-500 transition hover:text-zinc-800">ID: {productCode(p.number)}</button>}
                       <p className="pv font-semibold leading-snug">{p.name}</p>
                     </div>
+                    {p.international && <Badge tone="info">🌎 Internacional</Badge>}
                     {p.club && <Badge tone="on">Clube · mensal</Badge>}
                     {p.recurring && <Badge tone="info">Assinatura{p.recurring_price_cents ? ` ${brl(p.recurring_price_cents)}/mês` : ''}</Badge>}
                     <Badge tone={p.active ? 'on' : 'off'}>{p.active ? 'Ativo' : 'Inativo'}</Badge>
@@ -241,11 +245,13 @@ function ProductForm({ product, onClose, onSave }: { product: Product | null; on
       recurring: product?.recurring ?? false,
       monthly: centsToInput(product?.recurring_price_cents),
       club: product?.club ?? false,
+      international: product?.international ?? false,
     },
   });
   const type = watch('delivery_type');
   const recurring = watch('recurring');
   const club = watch('club');
+  const international = watch('international');
   const superAdmin = Boolean(useMe().data?.superAdmin);
   const e = formState.errors;
 
@@ -253,7 +259,7 @@ function ProductForm({ product, onClose, onSave }: { product: Product | null; on
     <Modal open onClose={onClose} title={product ? `Editar produto${product.number ? ` · ID: ${productCode(product.number)}` : ''}` : 'Novo produto'}>
       <form
         className="space-y-4"
-        onSubmit={handleSubmit(async ({ price, recurring, monthly, club, ...v }) => {
+        onSubmit={handleSubmit(async ({ price, recurring, monthly, club, international, ...v }) => {
           setError(null);
           if (recurring && monthly && parseMoney(monthly) < 100) return setError('Mensalidade mínima de R$ 1,00');
           try {
@@ -267,6 +273,8 @@ function ProductForm({ product, onClose, onSave }: { product: Product | null; on
               // só o Super Admin vê a opção (assinatura vale nas vendas da Prime)
               ...(superAdmin ? { recurring: club ? false : recurring, recurring_price_cents: !club && recurring && monthly ? parseMoney(monthly) : null } : {}),
               ...(superAdmin && (club || product?.club) ? { club } : {}),
+              // só manda o campo quando mudou ou está ligado (banco sem a coluna não quebra o salvar)
+              ...(superAdmin && (international || product?.international) ? { international } : {}),
             });
           } catch (err) {
             setError(err instanceof ApiError ? err.message : 'Erro ao salvar');
@@ -326,6 +334,16 @@ function ProductForm({ product, onClose, onSave }: { product: Product | null; on
             ) : (
               <p className="mt-1.5 text-xs text-indigo-900/70">Desligado: compra única, com acesso para sempre.</p>
             )}
+          </div>
+        )}
+        {superAdmin && !club && (
+          <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-3.5">
+            <Controller control={control} name="international" render={({ field }) => <Switch checked={field.value} onChange={field.onChange} label="🌎 Produto internacional (Stripe + idioma do comprador)" />} />
+            <p className="mt-1.5 text-xs leading-relaxed text-sky-900/80">
+              {international
+                ? 'Ligado: o checkout abre em inglês ou espanhol conforme o idioma do navegador de quem compra (português para quem é do Brasil/Portugal). Comprador de fora paga só com cartão pela Stripe, sem CPF nem telefone; brasileiro continua vendo Pix e cartão. Nome e descrição do produto aparecem como você escreveu. Ligue a Stripe em Integrações.'
+                : 'Desligado: checkout em português, com Pix e cartão nacional.'}
+            </p>
           </div>
         )}
         <Controller control={control} name="active" render={({ field }) => <Switch checked={field.value} onChange={field.onChange} label="Produto ativo" />} />

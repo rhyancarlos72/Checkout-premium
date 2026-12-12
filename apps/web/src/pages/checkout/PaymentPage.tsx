@@ -10,6 +10,7 @@ import { initMetaPixel, pixel, track } from '@/lib/tracking';
 import { thumbProps } from '@/lib/img';
 import { PixIcon, PixLogo } from './CheckoutView';
 import { themeDefaults, themeStyle, usePrefersDark, type Theme } from './theme';
+import { detectLang, dict, locales, moneyFormatter, type IntlMoney, type Lang } from './i18n';
 
 interface PublicOrder {
   number: number;
@@ -31,7 +32,9 @@ interface PublicOrder {
   is_upsell?: boolean;
   subscription?: { names: string[]; monthly_cents: number; auto: boolean; authorized: boolean; paid_until: string | null } | null;
   external_id?: string | null;
-  checkout: { slug: string; name: string; theme: Theme; metaPixelId: string | null } | null;
+  checkout: { slug: string; name: string; theme: Theme; metaPixelId: string | null; international?: boolean } | null;
+  /** pago pela Stripe: moeda cobrada (US$/€ pela cotação) */
+  intl?: IntlMoney;
   purchase_event_id: string | null;
   content_category?: string | null;
   audio_id?: string | null;
@@ -48,8 +51,8 @@ function useNow() {
   return now;
 }
 
-function Steps({ current }: { current: 1 | 2 | 3 }) {
-  const steps = ['Dados', 'Pagamento', 'Acesso'];
+function Steps({ current, labels = ['Dados', 'Pagamento', 'Acesso'] }: { current: 1 | 2 | 3; labels?: string[] }) {
+  const steps = labels;
   return (
     <ol className="mx-auto mb-6 flex max-w-sm items-center">
       {steps.map((s, i) => {
@@ -158,15 +161,15 @@ function UpsellPopup({ offer, busy, error, onAccept, onDecline }: { offer: Upsel
   );
 }
 
-function Shell({ theme, children }: { theme: Theme; children: ReactNode }) {
+function Shell({ theme, children, lang = 'pt' }: { theme: Theme; children: ReactNode; lang?: Lang }) {
   const t = { ...themeDefaults, ...theme };
   const prefersDark = usePrefersDark();
   return (
     <div style={themeStyle(t, prefersDark)} className="min-h-screen bg-ck-bg font-checkout text-ck-text antialiased">
       <header className="border-b border-ck-border bg-ck-surface/80 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-2xl items-center justify-between px-4">
-          {t.logoUrl ? <img src={t.logoUrl} alt="" className="h-8 w-auto max-w-[150px] object-contain" /> : <PixLogo className="text-base" />}
-          <span className="flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-600"><Lock className="h-3.5 w-3.5" /> Ambiente seguro</span>
+          {t.logoUrl ? <img src={t.logoUrl} alt="" className="h-8 w-auto max-w-[150px] object-contain" /> : lang === 'pt' ? <PixLogo className="text-base" /> : <span className="text-sm font-semibold">{dict[lang].secureCheckout}</span>}
+          <span className="flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-600"><Lock className="h-3.5 w-3.5" /> {lang === 'pt' ? 'Ambiente seguro' : dict[lang].secureEnv}</span>
         </div>
       </header>
       <main className="mx-auto max-w-2xl px-4 py-6 sm:py-10">{children}</main>
@@ -361,31 +364,37 @@ export default function PaymentPage() {
   const totalWindow = expiresAt ? Math.max(1, (expiresAt - createdAt) / 1000) : 1;
   const expired = order.status === 'expired' || (order.status === 'pending' && left === 0);
   const firstName = order.customer?.name.split(' ')[0];
+  // produto internacional: página no idioma do comprador; pago pela Stripe: valores na moeda cobrada
+  const lang: Lang = order.checkout?.international ? detectLang() : 'pt';
+  const foreign = lang !== 'pt';
+  const tr = dict[lang];
+  const money = order.intl ? moneyFormatter(lang, order.intl) : brl;
+  if (foreign) document.documentElement.lang = locales[lang];
 
   const summary = (
     <section className="ck-card mt-5 p-5 text-sm">
       <div className="mb-3 flex items-center justify-between">
-        <p className="font-semibold">Pedido ID: {productCode(order.number)}</p>
-        <p className="text-xs text-ck-muted">{new Date(order.created_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</p>
+        <p className="font-semibold">{tr.orderId}: {productCode(order.number)}</p>
+        <p className="text-xs text-ck-muted">{new Date(order.created_at).toLocaleString(locales[lang], { dateStyle: 'short', timeStyle: 'short' })}</p>
       </div>
       <div className="space-y-2">
         {order.items.map((it, i) => (
           <div key={i} className="flex justify-between gap-3">
             <span className="text-ck-muted">{it.name}</span>
-            <span className="shrink-0 tabular-nums">{brl(it.price_cents)}</span>
+            <span className="shrink-0 tabular-nums">{money(it.price_cents)}</span>
           </div>
         ))}
         {order.discount_cents > 0 && (
-          <div className="flex justify-between font-medium text-emerald-600"><span>Desconto</span><span className="tabular-nums">−{brl(order.discount_cents)}</span></div>
+          <div className="flex justify-between font-medium text-emerald-600"><span>{tr.discount}</span><span className="tabular-nums">−{money(order.discount_cents)}</span></div>
         )}
-        <div className="flex justify-between border-t border-ck-border pt-2.5 text-base font-bold"><span>Total</span><span className="tabular-nums">{brl(order.total_cents)}</span></div>
+        <div className="flex justify-between border-t border-ck-border pt-2.5 text-base font-bold"><span>{tr.total}</span><span className="tabular-nums">{money(order.total_cents)}</span></div>
       </div>
     </section>
   );
 
   if (order.status === 'paid')
     return (
-      <Shell theme={theme}>
+      <Shell theme={theme} lang={lang}>
         <Confetti />
         {offerSlug && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm">
@@ -400,15 +409,15 @@ export default function PaymentPage() {
         {order.upsell && !upsellClosed && !order.upsell.page_slug && (
           <UpsellPopup offer={order.upsell} busy={upsell.isPending} error={upsell.isError ? (upsell.error as Error).message : null} onAccept={() => upsell.mutate()} onDecline={declineUpsell} />
         )}
-        <Steps current={3} />
+        <Steps current={3} labels={tr.steps} />
         <section className="ck-card overflow-hidden text-center">
           <div className="relative bg-gradient-to-b from-emerald-500/10 to-transparent px-6 pb-6 pt-10">
             <div className="animate-pop mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-emerald-500 shadow-xl shadow-emerald-500/30">
               <Check className="h-10 w-10 text-white" strokeWidth={3} />
             </div>
-            <h1 className="mt-5 text-[26px] font-bold tracking-tight">Pagamento aprovado!</h1>
+            <h1 className="mt-5 text-[26px] font-bold tracking-tight">{tr.approved}</h1>
             <p className="mx-auto mt-2 max-w-md text-ck-muted">
-              Obrigado{firstName ? `, ${firstName}` : ''}! Enviamos os dados de acesso para <b className="text-ck-text [overflow-wrap:anywhere]">{order.customer?.email}</b>.
+              {tr.thanks(firstName ?? '')} <b className="text-ck-text [overflow-wrap:anywhere]">{order.customer?.email}</b>.
             </p>
             {order.subscription?.paid_until && (
               <p className="mx-auto mt-3 flex max-w-md items-center justify-center gap-1.5 text-[13px] font-medium text-ck-muted">
@@ -424,16 +433,16 @@ export default function PaymentPage() {
                 <div className="min-w-0 flex-1">
                   <p className="font-semibold">{d.name}</p>
                   {d.note && <p className="mt-1 text-sm text-ck-muted">{d.note}</p>}
-                  {!d.url && <p className="mt-1 text-sm text-ck-muted">O acesso será enviado por e-mail.</p>}
+                  {!d.url && <p className="mt-1 text-sm text-ck-muted">{tr.accessByEmail}</p>}
                 </div>
                 {d.url && (
                   <a href={d.url} target="_blank" rel="noopener noreferrer" className="ck-cta inline-flex h-11 shrink-0 items-center justify-center gap-2 px-5 text-sm font-bold">
-                    {d.url.includes('/membros/entrar') ? 'Entrar na área de membros' : 'Acessar agora'} <ExternalLink className="h-4 w-4" />
+                    {d.url.includes('/membros/entrar') ? tr.enterMembers : tr.accessNow} <ExternalLink className="h-4 w-4" />
                   </a>
                 )}
               </div>
             ))}
-            <p className="flex items-center justify-center gap-1.5 pt-2 text-xs text-ck-muted"><Mail className="h-3.5 w-3.5" /> Não recebeu? Confira o spam ou a aba promoções.</p>
+            <p className="flex items-center justify-center gap-1.5 pt-2 text-xs text-ck-muted"><Mail className="h-3.5 w-3.5" /> {tr.checkSpam}</p>
           </div>
         </section>
         {summary}
@@ -475,16 +484,16 @@ export default function PaymentPage() {
 
   if (order.status !== 'pending')
     return (
-      <Shell theme={theme}>
+      <Shell theme={theme} lang={lang}>
         <section className="ck-card p-8 text-center">
-          <h1 className="text-xl font-bold">{order.status === 'canceled' ? 'Seu Pix foi atualizado' : order.payment_method === 'card' && order.status === 'failed' ? 'Pagamento não aprovado' : 'Pedido indisponível'}</h1>
-          <p className="mt-2 text-ck-muted">{order.status === 'canceled' ? 'Este código foi substituído por um mais novo. Toque abaixo para abrir o Pix atual.' : order.payment_method === 'card' && order.status === 'failed' ? 'O banco não aprovou o cartão. Tente outro cartão ou pague com Pix.' : 'Não foi possível concluir este pedido.'}</p>
+          <h1 className="text-xl font-bold">{order.status === 'canceled' ? 'Seu Pix foi atualizado' : order.payment_method === 'card' && order.status === 'failed' ? tr.notApproved : tr.unavailable}</h1>
+          <p className="mt-2 text-ck-muted">{order.status === 'canceled' ? 'Este código foi substituído por um mais novo. Toque abaixo para abrir o Pix atual.' : order.payment_method === 'card' && order.status === 'failed' ? (foreign ? tr.notApprovedText : 'O banco não aprovou o cartão. Tente outro cartão ou pague com Pix.') : tr.unavailableText}</p>
           {order.status === 'canceled' && (
             <button type="button" disabled={renew.isPending} onClick={() => renew.mutate()} className="ck-cta mt-6 inline-flex h-12 items-center justify-center gap-2 px-8 font-bold disabled:opacity-70">
               {renew.isPending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <QrCode className="h-4 w-4" />} Abrir meu Pix
             </button>
           )}
-          {order.checkout && order.status !== 'canceled' && <Link to={checkoutPath(order.checkout.slug)} className="ck-cta mt-6 inline-flex h-12 items-center justify-center px-8 font-bold">Voltar ao checkout</Link>}
+          {order.checkout && order.status !== 'canceled' && <Link to={checkoutPath(order.checkout.slug)} className="ck-cta mt-6 inline-flex h-12 items-center justify-center px-8 font-bold">{tr.backToCheckout}</Link>}
         </section>
       </Shell>
     );
@@ -507,27 +516,33 @@ export default function PaymentPage() {
   // cartão pendente: o cliente paga na página segura do gateway; aqui a tela atualiza sozinha quando aprovar
   if (order.payment_method === 'card' && order.status === 'pending')
     return (
-      <Shell theme={theme}>
-        <Steps current={2} />
+      <Shell theme={theme} lang={lang}>
+        <Steps current={2} labels={tr.steps} />
         <section className="ck-card overflow-hidden text-center">
           <div className="p-6 sm:p-8">
             <span className="inline-flex items-center gap-2 rounded-full bg-amber-500/10 px-3 py-1 text-xs font-semibold text-amber-600">
               <span className="relative flex h-2 w-2"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-500 opacity-75" /><span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500" /></span>
-              Aguardando pagamento no cartão
+              {tr.waitingCard}
             </span>
-            <p className="mt-3 text-sm text-ck-muted">Valor a pagar</p>
-            <p className="text-[34px] font-bold leading-tight tracking-tight tabular-nums">{brl(order.total_cents)}</p>
-            {storeName && <p className="mt-1 text-xs text-ck-muted">Pagamento para <b className="text-ck-text">{storeName}</b>{order.store?.document ? ` · ${order.store.document}` : ''}</p>}
+            <p className="mt-3 text-sm text-ck-muted">{tr.amountDue}</p>
+            <p className="text-[34px] font-bold leading-tight tracking-tight tabular-nums">{money(order.total_cents)}</p>
+            {storeName && <p className="mt-1 text-xs text-ck-muted">{tr.paymentTo} <b className="text-ck-text">{storeName}</b>{order.store?.document ? ` · ${order.store.document}` : ''}</p>}
             {order.card_url ? (
               <a href={order.card_url} className="ck-cta mx-auto mt-6 flex h-[56px] max-w-sm items-center justify-center gap-2 text-[16px] font-bold">
-                <Lock className="h-[18px] w-[18px]" /> Pagar com cartão
+                <Lock className="h-[18px] w-[18px]" /> {tr.payCard}
               </a>
             ) : (
-              <p className="mt-6 flex items-center justify-center gap-2 text-sm font-medium text-ck-muted"><span className="h-4 w-4 animate-spin rounded-full border-2 border-brand border-t-transparent" /> Confirmando o pagamento com o seu banco…</p>
+              <p className="mt-6 flex items-center justify-center gap-2 text-sm font-medium text-ck-muted"><span className="h-4 w-4 animate-spin rounded-full border-2 border-brand border-t-transparent" /> {tr.confirming}</p>
             )}
             <p className="mx-auto mt-4 flex max-w-sm items-start justify-center gap-2 text-[13px] text-ck-muted">
-              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" /> Página segura do pagamento, com verificação do seu banco. Esta tela atualiza sozinha quando o pagamento for aprovado.
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" /> {tr.cardSecure}
             </p>
+            {/* Stripe: o link de pagamento vence; voltar ao checkout gera um novo */}
+            {order.intl && order.checkout && (
+              <p className="mx-auto mt-3 max-w-sm text-[12px] text-ck-muted">
+                {tr.tryAgain} <Link to={checkoutPath(order.checkout.slug)} className="font-semibold text-brand underline underline-offset-2">{tr.backToCheckout}</Link>
+              </p>
+            )}
           </div>
         </section>
         {summary}
