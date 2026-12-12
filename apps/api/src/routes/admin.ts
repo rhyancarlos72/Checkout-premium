@@ -458,7 +458,8 @@ adminRouter.post('/products/:id/duplicate', async (req, res) => {
   const id = uuid.parse(req.params.id);
   const src = must(await supabase.from('products').select('*').eq('id', id).maybeSingle(), 'Produto não encontrado') as any;
   const { id: _id, number: _n, created_at: _c, updated_at: _u, ...data } = src;
-  const copy = must(await supabase.from('products').insert({ ...data, name: `${src.name} (cópia)`.slice(0, 120) }).select().single()) as any;
+  // o endereço da loja (store_slug) é único: a cópia nasce fora da vitrine, sem endereço próprio
+  const copy = must(await supabase.from('products').insert({ ...data, name: `${src.name} (cópia)`.slice(0, 120), store_slug: null, store_visible: false, store_featured: false }).select().single()) as any;
   const { data: ck } = await supabase
     .from('checkouts')
     .select('theme, fields, tracking, provider, price_cents, pix_expires_minutes, checkout_bumps(bump_id, sort)')

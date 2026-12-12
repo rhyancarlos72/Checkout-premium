@@ -1091,6 +1091,24 @@ describe('marketplace multiusuário', () => {
     }
   });
 
+  it('duplicar produto que está na loja: cópia sai sem endereço da loja e fora da vitrine', async () => {
+    const P1 = '00000000-0000-4000-8000-000000000001';
+    const p1 = db.products.find((x: any) => x.id === P1)!;
+    Object.assign(p1, { store_slug: 'pack-original', store_visible: true, store_featured: true });
+    const before = db.products.length;
+    try {
+      const r = await as('owner', 'POST', `/api/admin/products/${P1}/duplicate`);
+      expect(r.status).toBe(201);
+      expect(r.body).toMatchObject({ name: `${p1.name} (cópia)`, store_slug: null, store_visible: false, store_featured: false });
+      expect(r.body.checkout?.slug).toBeTruthy();
+    } finally {
+      for (const k of ['store_slug', 'store_visible', 'store_featured']) delete p1[k];
+      const extra = db.products.slice(before).map((x: any) => x.id);
+      db.products = db.products.filter((x: any) => !extra.includes(x.id));
+      db.checkouts = db.checkouts.filter((c: any) => !extra.includes(c.product_id));
+    }
+  });
+
   it('loja (/loja): nichos, só produtos marcados, página do produto e compra pelo popup gerando o Pix', async () => {
     const P1 = '00000000-0000-4000-8000-000000000001';
     const P2 = '00000000-0000-4000-8000-000000000002';
