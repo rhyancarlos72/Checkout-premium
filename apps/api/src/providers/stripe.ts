@@ -103,7 +103,8 @@ export class StripeProvider implements PixProvider {
         customer_email: input.customer.email,
         client_reference_id: input.orderId,
         line_items: [{ quantity: 1, price_data: { currency: cfg.currency, unit_amount: amount, product_data: { name: input.description.slice(0, 250) } } }],
-        payment_method_types: ['card'],
+        // formas de pagamento: as ligadas no painel da Stripe (Configurações → Formas de pagamento).
+        // As versões novas da API não aceitam mais escolher aqui (payment_method_types).
         expires_at: Math.floor(Date.now() / 1000) + expiresSec,
         success_url: input.returnUrl,
         cancel_url: input.returnUrl,

@@ -1602,6 +1602,7 @@ describe('marketplace multiusuário', () => {
     expect(sess.form.get('success_url')).toBe(`https://checkout.loja.com/pedido/${o.public_token}`);
     expect(sess.form.get('metadata[order_id]')).toBe(o.id);
     expect(sess.form.get('customer_email')).toBe('john@usa.com');
+    expect(sess.form.has('payment_method_types[0]')).toBe(false); // recusado pelas versões novas da API da Stripe
 
     // aviso sem assinatura certa: recusado e nada muda
     sess.status = 'complete';
