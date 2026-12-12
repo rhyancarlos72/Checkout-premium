@@ -13,6 +13,7 @@ import { thumbProps } from '@/lib/img';
 import { collectTracking, ensureMetaCookies, initMetaPixel, pixel, setPixelUser, track, visitorExternalId } from '@/lib/tracking';
 import { themeDefaults, themeStyle, usePrefersDark, type PublicCheckout } from './theme';
 import { ExitOffer } from './ExitOffer';
+import { useStripeCard } from './stripeElements';
 import { availableCurrencies, curOptions, detectCurrency, detectLang, dict, langOptions, locales, moneyFormatter, saveCur, saveLang, toForeign, type Cur, type Lang } from './i18n';
 import { emptyCard, EfiCardFields, submitThreeDS, tokenizeEfiCard, validateCard, type EfiCardData } from './EfiCard';
 
@@ -340,6 +341,18 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const subtotalShown = mainShown + selectedBumps.reduce((s, b) => s + bumpShown(b), 0);
   const discountShown = foreign ? (discount > 0 ? Math.min(subtotalShown - 1, Math.round((subtotalShown * discount) / subtotal)) : 0) : discount;
   const totalShown = subtotalShown - discountShown;
+  // Stripe transparente: campos do cartão da Stripe dentro do checkout (com a chave publicável salva)
+  const stripeCard = useStripeCard({
+    pk: stripeOption?.pk,
+    active: method === 'stripe',
+    lang,
+    amount: totalShown,
+    currency: cur,
+    color: t.primaryColor,
+    dark: t.mode === 'dark' || (t.mode === 'auto' && prefersDark),
+  });
+  // pedido já criado para este cartão (cartão recusado → tenta outro sem gerar pedido novo, se nada mudou)
+  const stripeOrderRef = useRef<{ key: string; token: string; clientSecret: string; order: unknown } | null>(null);
   const monthlyTotal = (club ? club.monthly_cents : 0) + selectedBumps.filter((b) => b.recurring).reduce((n, b) => n + (b.monthly_cents ?? b.price_cents), 0);
 
   const quote = useMutation({
@@ -376,19 +389,19 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
     if (coupon) applyCoupon(coupon.code, next);
   }
 
+  const orderBody = (v: FormValues) => ({
+    checkout_slug: checkout.slug,
+    customer: { name: v.name, email: v.email, phone: v.phone ? nationalPhone(v.phone) : null, document: method === 'card' || subOn ? digits(v.document ?? '') : null },
+    payment_method: method,
+    // Stripe: moeda e idioma escolhidos (o servidor recalcula o valor); embedded = cartão digitado aqui mesmo
+    ...(method === 'stripe' ? { currency: cur, lang, ...(stripeCard.enabled ? { embedded: true } : {}) } : {}),
+    ...(efiCard && cardTokenRef.current ? { card: cardTokenRef.current } : {}),
+    bump_ids: bumps,
+    coupon_code: coupon?.code ?? null,
+    tracking: { ...collectTracking(), initiate_checkout_event_id: eventIds.ic, add_payment_info_event_id: eventIds.api, purchase_event_id: eventIds.purchase },
+  });
   const submit = useMutation({
-    mutationFn: (v: FormValues) =>
-      publicApi.post<{ token: string; order?: unknown }>('/orders', {
-        checkout_slug: checkout.slug,
-        customer: { name: v.name, email: v.email, phone: v.phone ? nationalPhone(v.phone) : null, document: method === 'card' || subOn ? digits(v.document ?? '') : null },
-        payment_method: method,
-        // Stripe: moeda e idioma escolhidos (o servidor recalcula o valor)
-        ...(method === 'stripe' ? { currency: cur, lang } : {}),
-        ...(efiCard && cardTokenRef.current ? { card: cardTokenRef.current } : {}),
-        bump_ids: bumps,
-        coupon_code: coupon?.code ?? null,
-        tracking: { ...collectTracking(), initiate_checkout_event_id: eventIds.ic, add_payment_info_event_id: eventIds.api, purchase_event_id: eventIds.purchase },
-      }),
+    mutationFn: (v: FormValues) => publicApi.post<{ token: string; order?: unknown }>('/orders', orderBody(v)),
     onSuccess: (r) => {
       // a resposta já traz o Pix (QR + copia e cola): a próxima tela abre sem nova consulta
       if (r.order) {
@@ -430,10 +443,41 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
         setTokenizing(false);
       }
       fireInitiate();
+      if (method === 'stripe' && stripeCard.enabled) return payWithStripe(v);
       submit.mutate(v);
     },
     () => document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(),
   );
+
+  /** Stripe transparente: confere o cartão, cria o pedido e confirma na mesma tela; aprovado → página do pedido. */
+  async function payWithStripe(v: FormValues) {
+    setTokenizing(true);
+    try {
+      const key = JSON.stringify([v.name, v.email, bumps, coupon?.code ?? null, cur, lang, totalShown]);
+      const r = await stripeCard.pay(async () => {
+        if (stripeOrderRef.current?.key !== key) {
+          const res = await publicApi.post<{ token: string; order?: { stripe_client_secret?: string | null } & Record<string, unknown> }>('/orders', orderBody(v));
+          const secret = res.order?.stripe_client_secret;
+          if (!secret) throw new Error(tr.errPay);
+          stripeOrderRef.current = { key, token: res.token, clientSecret: secret, order: res.order };
+        }
+        const cur0 = stripeOrderRef.current!;
+        return { clientSecret: cur0.clientSecret, returnUrl: `${location.origin}/pedido/${cur0.token}` };
+      }, { name: v.name, email: v.email });
+      if ('error' in r) return setServerError(r.error || tr.errPay); // mensagem da Stripe no idioma do comprador
+      const done = stripeOrderRef.current!;
+      const order = { ...(done.order as Record<string, unknown>), stripe_client_secret: null };
+      qc.setQueryData(['order', done.token], order);
+      const o = order as { customer?: { name: string; email: string; phone: string | null }; external_id?: string | null; total_cents?: number };
+      setPixelUser(checkout.tracking.metaPixelId, { email: o.customer?.email, phone: o.customer?.phone, name: o.customer?.name, externalId: o.external_id });
+      pixel('AddPaymentInfo', { value: (o.total_cents ?? total) / 100, currency: 'BRL', content_type: 'product', content_ids: contentIds, payment_type: 'credit_card' }, eventIds.api);
+      navigate(`/pedido/${done.token}`);
+    } catch (e) {
+      setServerError(foreign ? tr.errPay : e instanceof ApiError ? e.message : (e as Error).message || tr.errPay);
+    } finally {
+      setTokenizing(false);
+    }
+  }
 
   const err = formState.errors;
   const isValid = (name: keyof FormValues) => {
@@ -714,7 +758,22 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                 </button>
               )}
             </div>
-            {method === 'stripe' && stripeOption && (
+            {method === 'stripe' && stripeOption && stripeCard.enabled && (
+              // cartão digitado aqui mesmo, nos campos da Stripe (iframes seguros)
+              <div className="mt-4">
+                {stripeCard.state !== 'ready' && (
+                  <p className="flex items-center gap-2 py-3 text-[13px] font-medium text-ck-muted">
+                    {stripeCard.state === 'error' ? tr.cardLoadError : <><span className="h-4 w-4 animate-spin rounded-full border-2 border-brand border-t-transparent" /> {tr.cardLoading}</>}
+                  </p>
+                )}
+                <div ref={stripeCard.mountRef} data-testid="stripe-card" />
+                <p className="mt-3 flex items-start gap-2 text-[12.5px] font-medium text-ck-muted">
+                  <Lock className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
+                  {tr.intlNoteEmbedded}{cur === 'brl' ? ` ${tr.intlNoteConvert}` : ''}
+                </p>
+              </div>
+            )}
+            {method === 'stripe' && stripeOption && !stripeCard.enabled && (
               <p className="mt-4 flex items-start gap-2 text-[13px] font-medium text-ck-muted">
                 <Lock className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
                 {tr.intlNote}{cur === 'brl' ? ` ${tr.intlNoteConvert}` : ''}

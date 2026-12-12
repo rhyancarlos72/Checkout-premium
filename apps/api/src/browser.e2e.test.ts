@@ -20,12 +20,29 @@ const charges = new Map<string, { status: string; value: number }>();
 const pt: string[] = [];
 const efiCharges = new Map<string, { status: string; body: any; total: number }>();
 let efiSeq = 7000;
+// Stripe simulada (checkout transparente): cobranças diretas
+const intents = new Map<string, { form: URLSearchParams; status: string; amount_received: number }>();
+let piSeq = 0;
 const fake = http.createServer((req, res) => {
   let b = '';
   req.on('data', (c) => (b += c));
   req.on('end', () => {
-    const body = b ? JSON.parse(b) : null;
     const json = (s: number, v: unknown) => res.writeHead(s, { 'Content-Type': 'application/json' }).end(JSON.stringify(v));
+    if (req.url!.startsWith('/stripe/v1/')) {
+      const path = req.url!.slice('/stripe/v1'.length).split('?')[0];
+      if (req.method === 'POST' && path === '/payment_intents') {
+        const id = `pi_b_${++piSeq}`;
+        intents.set(id, { form: new URLSearchParams(b), status: 'requires_payment_method', amount_received: 0 });
+        return json(200, { id, client_secret: `${id}_secret_x`, status: 'requires_payment_method' });
+      }
+      const p = intents.get(path.split('/').pop()!);
+      if (req.method === 'GET' && p) {
+        const meta = Object.fromEntries([...p.form.entries()].filter(([k]) => k.startsWith('metadata[')).map(([k, v]) => [k.slice(9, -1), v]));
+        return json(200, { status: p.status, amount_received: p.amount_received, currency: p.form.get('currency'), metadata: meta, latest_charge: {} });
+      }
+      return json(404, { error: { message: 'not found' } });
+    }
+    const body = b ? JSON.parse(b) : null;
     if (req.url === '/cob/v1/authorize') return json(200, { access_token: 'efi-tok', expires_in: 600 });
     if (req.url === '/cob/v1/charge/card' && req.method === 'POST') {
       const id = String(++efiSeq);
@@ -71,7 +88,7 @@ beforeAll(async () => {
   if (!RUN) return;
   await new Promise<void>((r) => fake.listen(0, '127.0.0.1', r));
   ext = `http://127.0.0.1:${(fake.address() as AddressInfo).port}`;
-  Object.assign(process.env, { NODE_ENV: 'test', PUBLIC_URL: 'http://127.0.0.1', SUPABASE_URL: 'https://fake.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'test-key-test-key-test-key', SUPABASE_ANON_KEY: 'anon-key-anon-key-anon-key', WOOVI_API_URL: `${ext}/woovi`, JOBS_ENABLED: 'false' });
+  Object.assign(process.env, { NODE_ENV: 'test', PUBLIC_URL: 'http://127.0.0.1', SUPABASE_URL: 'https://fake.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'test-key-test-key-test-key', SUPABASE_ANON_KEY: 'anon-key-anon-key-anon-key', WOOVI_API_URL: `${ext}/woovi`, STRIPE_API_URL: `${ext}/stripe/v1`, JOBS_ENABLED: 'false' });
   const now = new Date().toISOString();
   db.settings = [
     { key: 'gateways', value: { woovi: { appId: 'APP' }, pixExpiresMinutes: 120 } },
@@ -804,6 +821,73 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
     await ctx.close();
     ok('[pt-BR] seletor no topo: troca para English/US$ e depois euro; recarregar mantém a escolha');
   });
+
+  it('checkout transparente: cartão digitado no próprio checkout (campos da Stripe em inglês, US$), recusado → outro cartão → aprovado', async () => {
+    const g = db.settings.find((x) => x.key === 'gateways')!;
+    g.value = { ...g.value, stripe: { ...g.value.stripe, publishableKey: 'pk_test_Publica1234567890' } };
+    await (await import('./services/gateways.js')).refreshGateways(true);
+    (await import('./services/orders.js')).clearCheckoutCache();
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'en-US' });
+    const p = await ctx.newPage();
+    const errors: string[] = [];
+    p.on('pageerror', (e: Error) => errors.push(e.message));
+    // aprovação "no banco": a Stripe simulada marca a cobrança como paga
+    await p.exposeFunction('__approve', (id: string) => Object.assign(intents.get(id)!, { status: 'succeeded', amount_received: Number(intents.get(id)!.form.get('amount')) }));
+    // Stripe.js simulado: um campo de cartão; 4000…0002 é recusado
+    await p.route('https://js.stripe.com/**', (r: any) => r.fulfill({ contentType: 'application/javascript', body: `
+      window.__stripe = [];
+      window.Stripe = function (pk, o) {
+        window.__stripe.push(['init', pk, o.locale]);
+        var input;
+        var el = { on: function (ev, fn) { if (ev === 'ready') setTimeout(fn, 10); }, mount: function (n) { input = document.createElement('input'); input.placeholder = 'Card number (Stripe)'; n.appendChild(input); }, destroy: function () { input && input.remove(); } };
+        return {
+          elements: function (e) { window.__stripe.push(['elements', e.amount, e.currency, e.locale]); return { create: function () { return el; }, getElement: function () { return el; }, update: function (u) { window.__stripe.push(['update', u.amount, u.currency]); }, submit: async function () { return input.value ? {} : { error: { message: 'Your card number is incomplete.' } }; } }; },
+          confirmPayment: async function (c) {
+            window.__stripe.push(['confirm', c.clientSecret, c.confirmParams.payment_method_data.billing_details.email]);
+            if (input.value === '4000000000000002') return { error: { message: 'Your card was declined.' } };
+            await window.__approve(c.clientSecret.split('_secret')[0]);
+            return { paymentIntent: { status: 'succeeded' } };
+          }
+        };
+      };` }));
+    await p.goto(`${base}/checkout?produto_id=8931442&lang=en&moeda=usd`);
+    await p.getByPlaceholder('Your full name').fill('John Card');
+    await p.getByPlaceholder('Your best email').fill('john.card@usa.com');
+    const card = p.getByPlaceholder('Card number (Stripe)');
+    await card.waitFor();
+    const calls = async () => p.evaluate(() => (window as any).__stripe);
+    expect((await calls()).find((c: any[]) => c[0] === 'elements')).toEqual(['elements', 371, 'usd', 'en']);
+    expect(await p.getByText('Loading secure payment').count()).toBe(0);
+    db.orders ??= [];
+    const before = db.orders.length;
+    const buy = () => p.locator('button[type="submit"]:visible').first().click();
+    // campo vazio: a Stripe avisa e nenhum pedido é criado
+    await buy();
+    await p.getByText('Your card number is incomplete.').waitFor();
+    expect(db.orders.length).toBe(before);
+    // cartão recusado: mensagem da Stripe, pedido fica aberto
+    await card.fill('4000000000000002');
+    await buy();
+    await p.getByText('Your card was declined.').waitFor();
+    expect(db.orders.length).toBe(before + 1);
+    const order = db.orders.at(-1)!;
+    expect(order).toMatchObject({ provider: 'stripe', status: 'pending', fx: { currency: 'usd', total: 371, lang: 'en' } });
+    if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/transparente-recusado.png`, fullPage: true });
+    // outro cartão: MESMO pedido, aprovado sem sair da página → página do pedido "aprovado" em inglês
+    await card.fill('4242424242424242');
+    await buy();
+    await p.waitForURL(/\/pedido\//);
+    await p.getByText('Payment approved!').waitFor({ timeout: 15_000 });
+    expect(db.orders.length).toBe(before + 1);
+    expect(order.status).toBe('paid');
+    expect((await calls()).filter((c: any[]) => c[0] === 'confirm').map((c: any[]) => c[2])).toEqual(['john.card@usa.com', 'john.card@usa.com']);
+    expect(errors).toEqual([]);
+    await ctx.close();
+    delete g.value.stripe.publishableKey;
+    await (await import('./services/gateways.js')).refreshGateways(true);
+    (await import('./services/orders.js')).clearCheckoutCache();
+    ok('[en-US] checkout transparente da Stripe: cartão no próprio checkout, recusado → outro cartão no mesmo pedido → aprovado');
+  }, 60_000);
 });
 
 describe.skipIf(!RUN)('Pixel com cidade/estado do visitante', () => {

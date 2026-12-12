@@ -30,6 +30,8 @@ const ptB: { event: string; body: any }[] = []; // PayTracking do produtor B (ma
 const stripeSessions = new Map<string, { form: URLSearchParams; status: string; payment_status: string; amount_total: number; currency: string; refunded?: boolean; disputed?: boolean }>();
 const stripeHooks: { id: string; url: string; secret: string }[] = [];
 const stripeIdem = new Map<string, string>();
+// checkout transparente: cobranças diretas (PaymentIntent)
+const stripeIntents = new Map<string, { form: URLSearchParams; status: string; amount_received: number; refunded?: boolean; disputed?: boolean; error?: string }>();
 let stripeSeq = 0;
 const fake = http.createServer((req, res) => {
   let b = '';
@@ -72,6 +74,19 @@ const fake = http.createServer((req, res) => {
         if (!s) return json(404, { error: { message: 'No such checkout.session' } });
         const meta = Object.fromEntries([...s.form.entries()].filter(([k]) => k.startsWith('metadata[')).map(([k, v]) => [k.slice(9, -1), v]));
         return json(200, { id: sm[1], status: s.status, payment_status: s.payment_status, amount_total: s.amount_total, currency: s.currency, metadata: meta, payment_intent: { id: `pi_${sm[1]}`, latest_charge: { refunded: Boolean(s.refunded), disputed: Boolean(s.disputed) } } });
+      }
+      if (req.method === 'POST' && path === '/payment_intents') {
+        const idem = String(req.headers['idempotency-key'] ?? '');
+        const id = stripeIdem.get(idem) ?? `pi_direct_${++stripeSeq}`;
+        stripeIdem.set(idem, id);
+        if (!stripeIntents.has(id)) stripeIntents.set(id, { form: form!, status: 'requires_payment_method', amount_received: 0 });
+        return json(200, { id, client_secret: `${id}_secret_abc`, status: 'requires_payment_method' });
+      }
+      const pd = path.match(/^\/payment_intents\/(pi_direct_\d+)$/);
+      if (req.method === 'GET' && pd && stripeIntents.has(pd[1])) {
+        const p = stripeIntents.get(pd[1])!;
+        const meta = Object.fromEntries([...p.form.entries()].filter(([k]) => k.startsWith('metadata[')).map(([k, v]) => [k.slice(9, -1), v]));
+        return json(200, { id: pd[1], status: p.status, amount: Number(p.form.get('amount')), amount_received: p.amount_received, currency: p.form.get('currency'), metadata: meta, last_payment_error: p.error ? { message: p.error } : null, latest_charge: { refunded: Boolean(p.refunded), disputed: Boolean(p.disputed) } });
       }
       const pm = path.match(/^\/payment_intents\/pi_(.+)$/);
       if (req.method === 'GET' && pm) {
@@ -1707,6 +1722,57 @@ describe('marketplace multiusuário', () => {
     // pedido sem moeda (versão antiga do checkout): cobra em reais
     const old = await intl('8931442', 'old@x.com', {});
     expect(stripeSessions.get(db.orders.find((x) => x.public_token === old.body.token)!.provider_charge_id)!.form.get('line_items[0][price_data][currency]')).toBe('brl');
+
+    // ---------- checkout transparente: chave publicável no painel → cartão confirmado no próprio checkout
+    expect((await as('owner', 'PUT', '/api/admin/gateways/stripe', { publishableKey: 'pk_live_Publica1234567890' })).body.error).toMatch(/mesmo modo/);
+    expect((await as('owner', 'PUT', '/api/admin/gateways/stripe', { publishableKey: 'sk_test_Errada1234567890' })).status).toBe(400);
+    const pkOn = await as('owner', 'PUT', '/api/admin/gateways/stripe', { publishableKey: 'pk_test_Publica1234567890' });
+    expect(pkOn.status).toBe(200);
+    expect(pkOn.body.message).toMatch(/Webhook criado.*Checkout transparente ligado/);
+    const secret3 = stripeHooks[0].secret; // webhook recriado com os avisos da cobrança direta
+    expect(secret3).not.toBe(secret2);
+    expect((await as('owner', 'GET', '/api/admin/gateways')).body.stripe.publishableKey).toBe('pk_test_Publica1234567890');
+    expect((await api('GET', '/api/public/checkouts/8931442')).body.payment.stripe.pk).toBe('pk_test_Publica1234567890');
+    const em = await intl('8931442', 'direct@usa.com', { currency: 'usd', lang: 'en', embedded: true });
+    expect(em.status).toBe(201);
+    const oEm = db.orders.find((x) => x.public_token === em.body.token)!;
+    expect(oEm.provider_charge_id).toMatch(/^pi_direct_/);
+    expect(em.body.order).toMatchObject({ card_url: null, stripe_client_secret: `${oEm.provider_charge_id}_secret_abc`, intl: { currency: 'usd', total: 389 } });
+    const pi = stripeIntents.get(oEm.provider_charge_id)!;
+    expect(pi.form.get('amount')).toBe('389');
+    expect(pi.form.get('currency')).toBe('usd');
+    expect(pi.form.get('metadata[order_id]')).toBe(oEm.id);
+    expect(pi.form.get('automatic_payment_methods[enabled]')).toBe('true');
+    // a página pública do pedido nunca devolve o segredo da cobrança
+    expect(JSON.stringify((await api('GET', `/api/public/orders/${oEm.public_token}`)).body)).not.toContain('_secret_');
+    // cartão recusado: o pedido continua aberto (o comprador tenta outro cartão na mesma cobrança)
+    Object.assign(pi, { status: 'requires_payment_method', error: 'Your card was declined.' });
+    expect(await send({ type: 'payment_intent.payment_failed', data: { object: { id: oEm.provider_charge_id } } }, secret3)).toBe(200);
+    await settle();
+    expect(oEm.status).toBe('pending');
+    // aprovado: aviso assinado → reconsulta → pago
+    Object.assign(pi, { status: 'succeeded', amount_received: 389, error: undefined });
+    expect(await send({ type: 'payment_intent.succeeded', data: { object: { id: oEm.provider_charge_id } } }, secret3)).toBe(200);
+    await settle();
+    expect(oEm.status).toBe('paid');
+    // estorno da cobrança direta → pedido estornado
+    pi.refunded = true;
+    expect(await send({ type: 'charge.refunded', data: { object: { id: 'ch_9', payment_intent: oEm.provider_charge_id } } }, secret3)).toBe(200);
+    await settle();
+    expect(oEm.status).toBe('refunded');
+    // valor recebido menor que o pedido: não aprova
+    const em2 = await intl('8931442', 'direct2@usa.com', { currency: 'usd', lang: 'en', embedded: true });
+    const oEm2 = db.orders.find((x) => x.public_token === em2.body.token)!;
+    Object.assign(stripeIntents.get(oEm2.provider_charge_id)!, { status: 'succeeded', amount_received: 100 });
+    await send({ type: 'payment_intent.succeeded', data: { object: { id: oEm2.provider_charge_id } } }, secret3);
+    await settle();
+    expect(oEm2.status).toBe('pending');
+    // página da Stripe (sem transparente) abre no idioma do checkout
+    const es = await intl('8931442', 'es@es.com', { currency: 'usd', lang: 'es' });
+    expect(stripeSessions.get(db.orders.find((x) => x.public_token === es.body.token)!.provider_charge_id)!.form.get('locale')).toBe('es');
+    expect((await as('owner', 'PUT', '/api/admin/gateways/stripe', { publishableKey: '' })).body.message).toMatch(/transparente desligado/);
+    expect((await api('GET', '/api/public/checkouts/8931442')).body.payment.stripe.pk).toBeNull();
+
     for (const k of ['intl_currency', 'price_eur_cents']) delete db.products.find((x) => x.id === P1)![k];
     delete db.order_bumps.find((b) => b.id === BUMP)!.price_usd_cents;
 

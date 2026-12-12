@@ -59,6 +59,8 @@ export interface PublicCheckout {
     default: 'auto' | 'brl' | 'usd' | 'eur';
     /** preços fixos do produto em dólar/euro (vazio = convertido) */
     prices: { usd?: number | null; eur?: number | null };
+    /** chave publicável da Stripe: com ela o cartão é digitado no próprio checkout (transparente) */
+    pk?: string | null;
   } | null };
   /** produto internacional: checkout no idioma do comprador */
   international?: boolean;

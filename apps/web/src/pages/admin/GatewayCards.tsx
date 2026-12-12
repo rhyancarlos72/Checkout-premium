@@ -17,6 +17,7 @@ interface Gateways {
     ready: boolean;
     key_hint: string;
     live: boolean;
+    publishableKey: string | null;
     rates: { usd: number | null; eur: number | null };
     margin: number;
     autoRates: boolean;
@@ -112,6 +113,8 @@ function CardGatewayCard({ card, wooviReady, efiReady, payeeCode, toast, onSaved
 function StripeCard({ data, toast, onSaved }: { data: NonNullable<Gateways['stripe']>; toast: Toast; onSaved: () => void }) {
   const [key, setKey] = useState('');
   const [showKey, setShowKey] = useState(false);
+  // chave publicável (pk_): pública, liga o checkout transparente (cartão digitado no próprio checkout)
+  const [pk, setPk] = useState(data.publishableKey ?? '');
   const [enabled, setEnabled] = useState(data.enabled);
   // cotação: quantos reais vale 1 US$ e 1 € (o checkout converte os preços para quem é de fora)
   const toInput = (v: number | null | undefined) => (v ? String(v).replace('.', ',') : '');
@@ -125,6 +128,7 @@ function StripeCard({ data, toast, onSaved }: { data: NonNullable<Gateways['stri
     mutationFn: () => {
       return adminApi.put<{ message: string }>('/gateways/stripe', {
         secretKey: key.trim() || undefined,
+        ...(pk.trim() !== (data.publishableKey ?? '') ? { publishableKey: pk.trim() } : {}),
         enabled,
         rates: { usd: num(usd) > 0 ? num(usd) : null, eur: num(eur) > 0 ? num(eur) : null },
         margin: Math.max(0, Math.min(50, num(margin) || 0)),
@@ -160,6 +164,7 @@ function StripeCard({ data, toast, onSaved }: { data: NonNullable<Gateways['stri
         <div className="mt-3 space-y-1 rounded-xl bg-zinc-50 p-3 text-sm text-zinc-600">
           <p>Chave: <span className="font-mono">{data.key_hint}</span> · {data.live ? 'produção' : <span className="font-medium text-amber-600">modo teste (sk_test_)</span>}</p>
           {a && <p>Conta: <b className="font-medium text-zinc-800">{a.name || a.id}</b>{a.country ? ` · país ${a.country}` : ''}{a.currency ? ` · moeda ${a.currency.toUpperCase()}` : ''}{a.chargesEnabled === false && <span className="font-medium text-amber-600"> · cobranças ainda não liberadas pela Stripe</span>}</p>}
+          <p>Checkout: {data.publishableKey ? <span className="text-emerald-600">transparente (cartão digitado no próprio checkout)</span> : 'página da Stripe (cole a chave publicável para o transparente)'}</p>
           <p>Webhook: {data.hasWebhook ? <span className="text-emerald-600">configurado{data.webhookAt ? ` em ${dateTime(data.webhookAt)}` : ''}</span> : <span className="text-amber-600">não configurado (toque em "Configurar webhook")</span>}</p>
         </div>
       )}
@@ -169,6 +174,9 @@ function StripeCard({ data, toast, onSaved }: { data: NonNullable<Gateways['stri
             <Input type={showKey ? 'text' : 'password'} value={key} onChange={(e) => setKey(e.target.value)} placeholder={data.configured ? `${data.key_hint} (deixe vazio para manter)` : 'sk_live_…'} autoComplete="off" className="pr-10 font-mono" />
             <button type="button" onClick={() => setShowKey((v) => !v)} className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-zinc-400" aria-label={showKey ? 'Ocultar' : 'Mostrar'}>{showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button>
           </div>
+        </Field>
+        <Field label="Chave publicável (checkout transparente)" hint="Stripe → Desenvolvedores → Chaves de API → Chave publicável (pk_live_…). Com ela o cartão é digitado no próprio checkout; vazio = página da Stripe.">
+          <Input value={pk} onChange={(e) => setPk(e.target.value)} placeholder="pk_live_…" autoComplete="off" className="font-mono" />
         </Field>
       </div>
       <div className="mt-4 rounded-xl border border-sky-200 bg-sky-50/50 p-4">

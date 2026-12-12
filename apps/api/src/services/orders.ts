@@ -48,6 +48,8 @@ export const createOrderSchema = z.object({
   /** Stripe: moeda que o comprador escolheu no checkout (o servidor recalcula o valor) e idioma da página */
   currency: z.enum(['brl', 'usd', 'eur']).optional(),
   lang: z.enum(['pt', 'en', 'es']).optional(),
+  /** Stripe: o checkout mostra os campos do cartão na própria página (transparente) */
+  embedded: z.boolean().optional(),
   /** cartão Efí: token gerado NO NAVEGADOR pela biblioteca oficial (o número do cartão nunca chega aqui) */
   card: z
     .object({
@@ -453,7 +455,8 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
           method: intl ? 'card' : (method as 'pix' | 'card'),
           cardInstallments: card?.maxInstallments,
           // Stripe: depois de pagar (ou desistir) o cliente volta para a página do pedido
-          ...(intl ? { returnUrl: `${env.PUBLIC_URL}/pedido/${order.public_token}`, foreign: { currency: cur, amountCents: fx!.total } } : {}),
+          // transparente só com a chave publicável salva (senão, página da Stripe como antes)
+          ...(intl ? { returnUrl: `${env.PUBLIC_URL}/pedido/${order.public_token}`, foreign: { currency: cur, amountCents: fx!.total }, lang: input.lang ?? null, embedded: Boolean(input.embedded && intl.publishableKey) } : {}),
           split: ownerSale ? null : await splitFor(order.id), // venda de produtor: a parte dele vai direto para o recebedor dele
         });
     if (subLines.length) await createSubscriptionForOrder({ orderId: order.id, orgId: checkout.org_id ?? null, customerId: customer.id, lines: q.lines, recId: (charge as any).recId ?? null, plan: checkout.club_plan ?? null });
@@ -498,6 +501,8 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
         pix_qr_image: qrImage,
         payment_method: intl ? 'card' : method,
         intl: fx, // mesmo formato da página do pedido (GET /orders/:token)
+        // Stripe transparente: o navegador confirma o cartão com isto (só quem criou o pedido recebe)
+        stripe_client_secret: charge.clientSecret ?? null,
         card_url: charge.cardUrl ?? null,
         expires_at: expiresAt,
         paid_at: null,
@@ -1127,6 +1132,8 @@ export async function stripeOptionFor(orgId: string | null | undefined, product:
     margin: st.margin,
     default: (['usd', 'eur', 'brl'].includes(p.intl_currency) ? p.intl_currency : 'auto') as Cur | 'auto',
     prices: { usd: p.price_usd_cents ?? null, eur: p.price_eur_cents ?? null },
+    // chave publicável (pública por natureza): com ela o cartão é digitado no próprio checkout
+    pk: st.publishableKey || null,
   };
 }
 

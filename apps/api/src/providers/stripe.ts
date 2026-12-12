@@ -19,7 +19,13 @@ export const STRIPE_EVENTS = [
   'checkout.session.expired',
   'charge.refunded',
   'charge.dispute.created',
+  // checkout transparente (cobrança direta, sem a página da Stripe)
+  'payment_intent.succeeded',
+  'payment_intent.payment_failed',
 ];
+
+/** Idioma das telas da Stripe = idioma escolhido no checkout (nunca o "automático", que podia abrir em português). */
+export const stripeLocale = (lang?: string | null) => (lang === 'en' ? 'en' : lang === 'es' ? 'es' : lang === 'pt' ? 'pt-BR' : 'auto');
 
 /** Converte { a: { b: 1 }, c: [x] } no formato de formulário da Stripe: a[b]=1&c[0]=x */
 export function stripeForm(obj: Record<string, unknown>, prefix = '', out = new URLSearchParams()) {
@@ -91,6 +97,7 @@ export class StripeProvider implements PixProvider {
   async createCharge(input: CreateChargeInput): Promise<CreatedCharge> {
     if (!input.returnUrl) throw new HttpError(500, 'Stripe: endereço de volta do pedido ausente');
     const { currency, amount } = stripeAmount(input.amountCents, input.foreign);
+    if (input.embedded) return this.createPaymentIntent(input, currency, amount);
     // a Stripe aceita validade de 30 min a 24 h
     const expiresSec = Math.min(86_000, Math.max(1_860, input.expiresInSeconds));
     const meta = { order_id: input.orderId, total_brl_cents: input.amountCents, amount_expected: amount, currency_expected: currency };
@@ -99,7 +106,7 @@ export class StripeProvider implements PixProvider {
       idempotencyKey: `order-${input.orderId}`, // reenviar o mesmo pedido não cria duas cobranças
       form: {
         mode: 'payment',
-        locale: 'auto', // página no idioma do cliente
+        locale: stripeLocale(input.lang), // página no mesmo idioma do checkout
         customer_email: input.customer.email,
         client_reference_id: input.orderId,
         line_items: [{ quantity: 1, price_data: { currency, unit_amount: amount, product_data: { name: input.description.slice(0, 250) } } }],
@@ -117,10 +124,35 @@ export class StripeProvider implements PixProvider {
   }
 
   /**
+   * Checkout transparente: cobrança direta (PaymentIntent). O navegador confirma o cartão com o client_secret
+   * nos campos da própria Stripe (o número do cartão nunca passa pelo nosso servidor).
+   */
+  private async createPaymentIntent(input: CreateChargeInput, currency: string, amount: number): Promise<CreatedCharge> {
+    const meta = { order_id: input.orderId, total_brl_cents: input.amountCents, amount_expected: amount, currency_expected: currency };
+    const pi = await this.call<any>('/payment_intents', {
+      method: 'POST',
+      idempotencyKey: `order-${input.orderId}-pi`, // reenviar o mesmo pedido não cria duas cobranças
+      form: {
+        amount,
+        currency,
+        // formas de pagamento ligadas no painel da Stripe (cartão, Apple Pay, Google Pay…); sem boleto/transferência que redireciona
+        automatic_payment_methods: { enabled: true, allow_redirects: 'never' },
+        receipt_email: input.customer.email,
+        description: input.description.slice(0, 250),
+        metadata: meta,
+      },
+    });
+    if (!pi?.id || !pi?.client_secret) throw new HttpError(502, 'A Stripe não criou a cobrança');
+    // a cobrança direta não vence sozinha: o pedido fica aberto por 24 h (o comprador pode tentar outro cartão)
+    return { chargeId: pi.id, pixCode: '', qrImage: null, expiresAt: new Date(Date.now() + 24 * 3600_000), cardUrl: null, clientSecret: pi.client_secret };
+  }
+
+  /**
    * Status completo da cobrança (pago, estornado, contestado…), lido na Stripe.
    * Moeda estrangeira: confere o valor pago contra o esperado e devolve o total em reais do pedido.
    */
   async getStripeCharge(sessionId: string): Promise<{ status: StripeChargeStatus; paidBrlCents?: number; reason?: string }> {
+    if (sessionId.startsWith('pi_')) return this.getPaymentIntentCharge(sessionId);
     const s = await this.call<any>(`/checkout/sessions/${encodeURIComponent(sessionId)}?expand[]=payment_intent.latest_charge`);
     const ch = s?.payment_intent?.latest_charge;
     if (s?.payment_status === 'paid') {
@@ -135,6 +167,22 @@ export class StripeProvider implements PixProvider {
     if (s?.status === 'expired') return { status: 'expired' };
     const lastErr = s?.payment_intent?.last_payment_error?.message;
     return { status: 'pending', reason: lastErr };
+  }
+
+  /** Checkout transparente: status lido direto na cobrança (PaymentIntent). */
+  private async getPaymentIntentCharge(id: string): Promise<{ status: StripeChargeStatus; paidBrlCents?: number; reason?: string }> {
+    const pi = await this.call<any>(`/payment_intents/${encodeURIComponent(id)}?expand[]=latest_charge`);
+    const ch = pi?.latest_charge;
+    if (pi?.status === 'succeeded') {
+      if (ch?.disputed) return { status: 'chargeback' };
+      if (ch?.refunded) return { status: 'refunded' };
+      const expected = Number(pi.metadata?.amount_expected);
+      // valor e moeda têm que bater com o que pedimos; senão não aprova
+      if (String(pi.currency) === String(pi.metadata?.currency_expected) && Number(pi.amount_received) >= expected) return { status: 'paid', paidBrlCents: Number(pi.metadata?.total_brl_cents) };
+      return { status: 'paid', paidBrlCents: String(pi.currency) === 'brl' ? Number(pi.amount_received) : 0 };
+    }
+    if (pi?.status === 'canceled') return { status: 'expired' };
+    return { status: 'pending', reason: pi?.last_payment_error?.message };
   }
 
   async getCharge(chargeId: string): Promise<ChargeInfo> {

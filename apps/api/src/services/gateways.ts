@@ -38,6 +38,8 @@ export interface GatewaySettings {
   /** Stripe: cartão internacional (dólar, euro…) numa página segura da Stripe. Só para os produtos da Prime. */
   stripe?: {
     secretKey?: string;
+    /** chave publicável (pk_…): pública, usada no navegador para mostrar os campos do cartão (checkout transparente) */
+    publishableKey?: string;
     enabled?: boolean;
     /** (antigo) moeda única cobrada; hoje o comprador escolhe a moeda. Lido só para aproveitar a cotação antiga. */
     currency?: 'brl' | 'usd' | 'eur';
@@ -138,6 +140,7 @@ export function stripeConfig() {
   return {
     secretKey,
     configured: Boolean(secretKey),
+    publishableKey: st.publishableKey || '',
     // sem cotação o checkout cobra em reais; US$/€ aparecem quando há cotação ou preço fixo
     enabled: Boolean(st.enabled) && Boolean(secretKey),
     switchedOn: Boolean(st.enabled),

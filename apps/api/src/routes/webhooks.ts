@@ -146,6 +146,10 @@ webhookRouter.post('/stripe', async (req: Request, res) => {
     if (String(ev.type).startsWith('checkout.session.')) {
       ref = typeof obj.id === 'string' ? obj.id : null;
       orderId = ref ? await findOrderByCharge('stripe', ref) : null;
+    } else if (String(ev.type).startsWith('payment_intent.')) {
+      // checkout transparente: a cobrança direta é o próprio pedido
+      ref = typeof obj.id === 'string' ? obj.id : null;
+      orderId = ref ? await findOrderByCharge('stripe', ref) : null;
     } else if (ev.type === 'charge.refunded' || ev.type === 'charge.dispute.created') {
       // estorno/contestação: acha o pedido pelo pagamento (o order_id vai no metadata do pagamento)
       ref = typeof obj.payment_intent === 'string' ? obj.payment_intent : null;

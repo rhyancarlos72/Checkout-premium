@@ -1093,6 +1093,7 @@ adminRouter.get('/gateways', async (_req, res) => {
         ready: st.enabled,
         key_hint: gwMask(st.secretKey),
         live: st.live,
+        publishableKey: st.publishableKey || null,
         rates: st.rates,
         margin: st.margin,
         autoRates: st.autoRates,
@@ -1297,6 +1298,8 @@ adminRouter.put('/gateways/stripe', async (req, res) => {
   const b = z
     .object({
       secretKey: z.string().trim().max(300).optional(),
+      // chave publicável (checkout transparente); '' = remove e volta para a página da Stripe
+      publishableKey: z.string().trim().max(300).optional(),
       enabled: z.boolean().optional(),
       // cotação manual (quantos reais vale 1 US$/€), margem % e atualização automática pelo Banco Central
       rates: z.object({ usd: z.number().positive().max(100).nullable().optional(), eur: z.number().positive().max(100).nullable().optional() }).optional(),
@@ -1309,6 +1312,10 @@ adminRouter.put('/gateways/stripe', async (req, res) => {
   const account = key ? await stripe.readAccount(key) : null; // chave errada para aqui (nada é salvo)
   const cur = stripeConfig();
   const enabled = b.enabled ?? cur.switchedOn;
+  const pk = b.publishableKey;
+  if (pk && !/^pk_(live|test)_[A-Za-z0-9]{10,}$/.test(pk)) throw new HttpError(400, 'A chave publicável da Stripe começa com pk_live_ ou pk_test_');
+  const secretNow = key || cur.secretKey;
+  if (pk && secretNow && pk.includes('_live_') !== secretNow.includes('_live_')) throw new HttpError(400, 'A chave publicável e a chave secreta precisam ser do mesmo modo (as duas de produção ou as duas de teste)');
   if (enabled && !key && !cur.configured) throw new HttpError(400, 'Cole a chave secreta da Stripe antes de ligar');
   // cotação digitada à mão: vale até a próxima atualização automática (se ligada)
   const ratesChanged = b.rates && (b.rates.usd !== undefined || b.rates.eur !== undefined) && (b.rates.usd !== cur.rates.usd || b.rates.eur !== cur.rates.eur);
@@ -1321,6 +1328,7 @@ adminRouter.put('/gateways/stripe', async (req, res) => {
       ...(b.rates ? { rates: { usd: b.rates.usd === undefined ? cur.rates.usd : b.rates.usd, eur: b.rates.eur === undefined ? cur.rates.eur : b.rates.eur } } : {}),
       ...(ratesChanged ? { ratesAt: new Date().toISOString(), ratesSource: 'manual' as const } : {}),
       ...(b.margin !== undefined ? { margin: b.margin } : {}),
+      ...(pk !== undefined ? { publishableKey: pk || undefined } : {}),
       ...(b.autoRates !== undefined ? { autoRates: b.autoRates } : {}),
       currency: undefined,
       rate: undefined,
@@ -1328,7 +1336,8 @@ adminRouter.put('/gateways/stripe', async (req, res) => {
   }));
   clearCheckoutCache();
   let webhook = '';
-  if (key) {
+  // chave nova ou checkout transparente ligado agora: (re)cria o webhook com os avisos da cobrança direta
+  if (key || (pk && pk !== cur.publishableKey && cur.configured)) {
     try {
       await setupStripeWebhook();
       webhook = ' Webhook criado na Stripe.';
@@ -1336,7 +1345,7 @@ adminRouter.put('/gateways/stripe', async (req, res) => {
       webhook = ` Não consegui criar o webhook (${String(e?.message ?? e).slice(0, 160)}). Toque em "Configurar webhook".`;
     }
   }
-  res.json({ ok: true, message: `${key ? `Conta Stripe conectada${account?.name ? `: ${account.name}` : ''} (${account?.country || '?'}, ${key.includes('_live_') ? 'produção' : 'teste'}).` : 'Stripe atualizada.'}${webhook}${enabled ? ' Opção "Internacional" ligada no checkout.' : ''}` });
+  res.json({ ok: true, message: `${key ? `Conta Stripe conectada${account?.name ? `: ${account.name}` : ''} (${account?.country || '?'}, ${key.includes('_live_') ? 'produção' : 'teste'}).` : 'Stripe atualizada.'}${webhook}${enabled ? ' Opção "Internacional" ligada no checkout.' : ''}${pk ? ' Checkout transparente ligado: o cartão é digitado no próprio checkout.' : pk === '' ? ' Checkout transparente desligado (página da Stripe).' : ''}` });
 });
 
 /** Busca agora a cotação oficial do dólar e do euro (PTAX do Banco Central). */

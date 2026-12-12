@@ -49,6 +49,9 @@ export function createApp() {
             // cartão Efí: antifraude da biblioteca oficial (payment-token-efi) e o script 3DS do banco, que a
             // biblioteca injeta inline — liberado SÓ nas páginas de checkout/pedido e só com o cartão Efí ligado
             'https://device.clearsale.com.br',
+            // Stripe (checkout transparente): script oficial; os campos do cartão rodam em iframes da Stripe
+            'https://js.stripe.com',
+            'https://*.js.stripe.com',
             ((req: any) => (efiCardActive() && /^\/(checkout|c\/|pedido\/)/.test(req.path ?? '') ? "'unsafe-inline'" : "'self'")) as any,
           ],
           'img-src': ["'self'", 'data:', 'blob:', 'https:'],
@@ -62,6 +65,8 @@ export function createApp() {
             'https://tokenizer.sejaefi.com.br',
             'https://cobrancas.api.efipay.com.br',
             'https://cobrancas-h.api.efipay.com.br',
+            // Stripe: confirmação do cartão no navegador
+            'https://api.stripe.com',
           ],
           // verificação 3DS: o navegador envia o cliente para a tela do banco (endereço varia por banco)
           'form-action': ["'self'", 'https:'],

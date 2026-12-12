@@ -20,6 +20,10 @@ export interface CreateChargeInput {
   returnUrl?: string;
   /** Stripe: moeda e valor que o comprador viu no checkout (centavos daquela moeda). Sem isto, cobra o total em reais. */
   foreign?: { currency: 'brl' | 'usd' | 'eur'; amountCents: number };
+  /** Stripe: idioma do comprador (a página/os campos da Stripe ficam no mesmo idioma do checkout) */
+  lang?: 'pt' | 'en' | 'es' | null;
+  /** Stripe: checkout transparente (campos do cartão dentro do checkout) em vez da página da Stripe */
+  embedded?: boolean;
   /** venda de produtor: parte dele vai direto para o recebedor; a comissão fica com a Prime */
   split?: SplitSpec | null;
 }
@@ -37,6 +41,8 @@ export interface CreatedCharge {
   expiresAt: Date;
   /** cartão: página segura do gateway para o cliente digitar o cartão */
   cardUrl?: string | null;
+  /** Stripe transparente: segredo da cobrança que o navegador usa para confirmar o cartão (só para quem criou o pedido) */
+  clientSecret?: string | null;
   /** o que foi enviado ao gateway para dividir a venda */
   splitInfo?: Record<string, unknown> | null;
 }
