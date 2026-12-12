@@ -883,7 +883,7 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
       c.querySelectorAll('select').forEach((el) => el.remove());
       return c.textContent ?? '';
     });
-    expect(body).toMatch(/\$\s?68(?![,.]\d)/);
+    expect(body).toMatch(/\$\s?68 MXN/); // "$" sozinho parece dólar: vai com o código da moeda
     expect(body).not.toContain('US$');
     expect(await p.getByLabel('Moneda').inputValue()).toBe('mxn');
     expect(await p.locator('select[aria-label="Moneda"] option[value="mxn"]').innerText()).toBe('MX$ MXN');

@@ -165,7 +165,12 @@ export function detectCurrency(def: Cur | 'auto', available: Cur[], ipCountry?: 
 export function moneyFormatter(lang: Lang, cur: Cur) {
   const d = fractionDigits(cur);
   const nf = new Intl.NumberFormat(cur === 'brl' ? 'pt-BR' : localeFor(cur, lang) ?? locales[lang], { style: 'currency', currency: cur.toUpperCase(), minimumFractionDigits: d, maximumFractionDigits: d });
-  return (cents: number) => nf.format(cents / 100);
+  // "$" sozinho (peso mexicano, chileno, argentino…) parece dólar: acrescenta o código → "$9.440 CLP"
+  const tag = LOCAL_CURRENCIES[cur] ? ` ${cur.toUpperCase()}` : '';
+  return (cents: number) => {
+    const s = nf.format(cents / 100);
+    return tag && /(^|[^A-Za-z])\$/.test(s) ? s + tag : s;
+  };
 }
 
 const pt = {
