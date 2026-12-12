@@ -276,7 +276,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const club = checkout.club ?? null;
   const subOn = Boolean(club?.auto) || checkout.bumps.some((b) => b.recurring && bumps.includes(b.id));
   const schema = useMemo(() => makeSchema(checkout.fields, method === 'card' || subOn, method === 'stripe', tr), [checkout.fields, method, subOn, tr]);
-  const { register, handleSubmit, setValue, formState, watch, reset, getFieldState } = useForm<FormValues>({
+  const { register, handleSubmit, setValue, formState, watch, reset, getFieldState, trigger, getValues } = useForm<FormValues>({
     resolver: zodResolver(schema),
     mode: 'onTouched',
     defaultValues: { name: '', email: '', phone: '' },
@@ -353,6 +353,20 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
     currency: cur,
     color: t.primaryColor,
     dark: t.mode === 'dark' || (t.mode === 'auto' && prefersDark),
+    // Apple Pay / Google Pay: confere nome e e-mail antes de abrir a carteira (o pedido precisa deles)
+    onWalletClick: (ev) => {
+      setServerError(null);
+      if (preview) return setServerError(tr.previewOnly);
+      void trigger().then((ok) => {
+        if (!ok) return document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+        ev.resolve();
+      });
+    },
+    // carteira autorizada: mesmo caminho do cartão digitado (cria o pedido e confirma na Stripe)
+    onWalletConfirm: (ev) => {
+      fireInitiate();
+      void payWithStripe(getValues(), ev);
+    },
   });
   // pedido já criado para este cartão (cartão recusado → tenta outro sem gerar pedido novo, se nada mudou)
   const stripeOrderRef = useRef<{ key: string; token: string; clientSecret: string; order: unknown } | null>(null);
@@ -453,7 +467,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   );
 
   /** Stripe transparente: confere o cartão, cria o pedido e confirma na mesma tela; aprovado → página do pedido. */
-  async function payWithStripe(v: FormValues) {
+  async function payWithStripe(v: FormValues, walletEvent?: unknown) {
     setTokenizing(true);
     try {
       const key = JSON.stringify([v.name, v.email, bumps, coupon?.code ?? null, cur, lang, totalShown]);
@@ -466,7 +480,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
         }
         const cur0 = stripeOrderRef.current!;
         return { clientSecret: cur0.clientSecret, returnUrl: `${location.origin}/pedido/${cur0.token}` };
-      }, { name: v.name, email: v.email });
+      }, { name: v.name, email: v.email }, walletEvent);
       if ('error' in r) return setServerError(r.error || tr.errPay); // mensagem da Stripe no idioma do comprador
       const done = stripeOrderRef.current!;
       const order = { ...(done.order as Record<string, unknown>), stripe_client_secret: null };
@@ -767,6 +781,15 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                 {stripeCard.state !== 'ready' && (
                   <p className="flex items-center gap-2 py-3 text-[13px] font-medium text-ck-muted">
                     {stripeCard.state === 'error' ? tr.cardLoadError : <><span className="h-4 w-4 animate-spin rounded-full border-2 border-brand border-t-transparent" /> {tr.cardLoading}</>}
+                  </p>
+                )}
+                {/* Apple Pay / Google Pay: só aparece no aparelho que tem a carteira com cartão */}
+                <div ref={stripeCard.walletRef} data-testid="stripe-wallet" className={stripeCard.wallets.length ? 'mb-3' : ''} />
+                {stripeCard.wallets.length > 0 && (
+                  <p className="mb-3 flex items-center gap-3 text-[12.5px] font-medium text-ck-muted">
+                    <span className="h-px flex-1 bg-ck-border" />
+                    {tr.orPayCard}
+                    <span className="h-px flex-1 bg-ck-border" />
                   </p>
                 )}
                 <div ref={stripeCard.mountRef} data-testid="stripe-card" />

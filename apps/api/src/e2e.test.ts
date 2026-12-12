@@ -33,6 +33,8 @@ const stripeIdem = new Map<string, string>();
 // checkout transparente: cobranças diretas (PaymentIntent)
 const stripeIntents = new Map<string, { form: URLSearchParams; status: string; amount_received: number; refunded?: boolean; disputed?: boolean; error?: string }>();
 let stripeSeq = 0;
+// domínios cadastrados para Apple Pay / Google Pay (o 1º pedido de conferência ainda volta pendente)
+const stripeDomains: Array<{ id: string; domain_name: string; checks: number }> = [];
 const fake = http.createServer((req, res) => {
   let b = '';
   req.on('data', (c) => (b += c));
@@ -74,6 +76,21 @@ const fake = http.createServer((req, res) => {
         if (!s) return json(404, { error: { message: 'No such checkout.session' } });
         const meta = Object.fromEntries([...s.form.entries()].filter(([k]) => k.startsWith('metadata[')).map(([k, v]) => [k.slice(9, -1), v]));
         return json(200, { id: sm[1], status: s.status, payment_status: s.payment_status, amount_total: s.amount_total, currency: s.currency, metadata: meta, payment_intent: { id: `pi_${sm[1]}`, latest_charge: { refunded: Boolean(s.refunded), disputed: Boolean(s.disputed) } } });
+      }
+      if (req.method === 'GET' && path === '/payment_method_domains') {
+        const name = new URL(req.url!, 'http://x').searchParams.get('domain_name');
+        return json(200, { data: stripeDomains.filter((d) => d.domain_name === name).map((d) => ({ id: d.id, domain_name: d.domain_name })) });
+      }
+      if (req.method === 'POST' && path === '/payment_method_domains') {
+        const d = { id: `pmd_${++stripeSeq}`, domain_name: form!.get('domain_name')!, checks: 0 };
+        stripeDomains.push(d);
+        return json(200, { id: d.id, domain_name: d.domain_name, enabled: true, apple_pay: { status: 'inactive', status_details: { error_message: 'domínio ainda em verificação' } }, google_pay: { status: 'active' } });
+      }
+      const vd = path.match(/^\/payment_method_domains\/(pmd_\d+)\/validate$/);
+      if (req.method === 'POST' && vd) {
+        const d = stripeDomains.find((x) => x.id === vd[1])!;
+        d.checks++;
+        return json(200, { id: d.id, domain_name: d.domain_name, enabled: true, apple_pay: { status: 'active' }, google_pay: { status: 'active' } });
       }
       if (req.method === 'POST' && path === '/payment_intents') {
         const idem = String(req.headers['idempotency-key'] ?? '');
@@ -1732,6 +1749,17 @@ describe('marketplace multiusuário', () => {
     const pkOn = await as('owner', 'PUT', '/api/admin/gateways/stripe', { publishableKey: 'pk_test_Publica1234567890' });
     expect(pkOn.status).toBe(200);
     expect(pkOn.body.message).toMatch(/Webhook criado.*Checkout transparente ligado/);
+    // Apple Pay / Google Pay: domínio do checkout cadastrado sozinho na Stripe ao ligar o transparente
+    expect(pkOn.body.message).toMatch(/Apple Pay ainda não ativo \(domínio ainda em verificação\)/);
+    expect(stripeDomains.map((d) => d.domain_name)).toEqual([new URL(process.env.PUBLIC_URL!).hostname]);
+    expect((await as('owner', 'GET', '/api/admin/gateways')).body.stripe.wallets).toMatchObject({ applePay: 'inactive', googlePay: 'active' });
+    expect((await as('b', 'POST', '/api/admin/gateways/stripe/wallets')).status).toBe(403); // produtor não mexe na Stripe
+    const wal = await as('owner', 'POST', '/api/admin/gateways/stripe/wallets'); // "Ativar Apple Pay": confere de novo, sem duplicar
+    expect(wal.body).toMatchObject({ ok: true, wallets: { applePay: 'active', googlePay: 'active' } });
+    expect(wal.body.message).toBe('Apple Pay e Google Pay ativo no checkout.');
+    expect(stripeDomains).toHaveLength(1);
+    expect(stripeDomains[0].checks).toBe(1);
+    expect((await as('owner', 'GET', '/api/admin/gateways')).body.stripe.wallets.applePay).toBe('active');
     const secret3 = stripeHooks[0].secret; // webhook recriado com os avisos da cobrança direta
     expect(secret3).not.toBe(secret2);
     expect((await as('owner', 'GET', '/api/admin/gateways')).body.stripe.publishableKey).toBe('pk_test_Publica1234567890');

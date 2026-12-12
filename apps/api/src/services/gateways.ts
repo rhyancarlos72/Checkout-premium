@@ -56,6 +56,8 @@ export interface GatewaySettings {
     webhookId?: string;
     webhookSecret?: string;
     webhookAt?: string;
+    /** Apple Pay / Google Pay: domínio do checkout cadastrado na Stripe e o status de cada carteira */
+    wallets?: { domain: string; applePay: string; googlePay: string; at: string; error?: string | null };
     /** resumo da conta (país, moeda) lido no "Testar conexão" — nada secreto */
     account?: { id?: string; country?: string; currency?: string; name?: string; live?: boolean; chargesEnabled?: boolean };
   };
@@ -153,6 +155,7 @@ export function stripeConfig() {
     webhookSecret: st.webhookSecret || '',
     webhookId: st.webhookId || '',
     webhookAt: st.webhookAt || null,
+    wallets: st.wallets ?? null,
     account: st.account ?? null,
   };
 }

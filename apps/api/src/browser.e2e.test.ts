@@ -754,6 +754,43 @@ describe.skipIf(!RUN)('cartão pela Efí no checkout', () => {
   }
 });
 
+/**
+ * Stripe.js simulado: um campo de cartão (4000…0002 é recusado) e o botão Apple Pay
+ * (só aparece com window.__wallet = true, como num iPhone com cartão na Carteira).
+ */
+const FAKE_STRIPE_JS = `
+  window.__stripe = [];
+  window.Stripe = function (pk, o) {
+    window.__stripe.push(['init', pk, o.locale]);
+    var input, via = 'card';
+    var handlers = {};
+    var card = { on: function (ev, fn) { if (ev === 'ready') setTimeout(fn, 10); }, mount: function (n) { input = document.createElement('input'); input.placeholder = 'Card number (Stripe)'; n.appendChild(input); }, destroy: function () { input && input.remove(); } };
+    var btn;
+    var wallet = {
+      on: function (ev, fn) { handlers[ev] = fn; if (ev === 'ready') setTimeout(function () { fn({ availablePaymentMethods: window.__wallet ? { applePay: true } : undefined }); }, 10); },
+      mount: function (n) {
+        if (!window.__wallet) return;
+        btn = document.createElement('button'); btn.type = 'button'; btn.textContent = 'Buy with Apple Pay'; n.appendChild(btn);
+        btn.onclick = function () {
+          var opened = false;
+          handlers.click({ resolve: function () { opened = true; } });
+          // a "janela da Apple Pay" abre só se o checkout chamou resolve(); o comprador autoriza na hora
+          setTimeout(function () { window.__stripe.push(['wallet-open', opened]); if (opened) { via = 'applePay'; handlers.confirm({ paymentFailed: function () { window.__stripe.push(['wallet-failed']); } }); } }, 600);
+        };
+      },
+      destroy: function () { btn && btn.remove(); }
+    };
+    return {
+      elements: function (e) { window.__stripe.push(['elements', e.amount, e.currency, e.locale]); return { create: function (t, opt) { window.__stripe.push(['create', t, t === 'payment' ? opt.wallets.applePay : opt.paymentMethods.applePay]); return t === 'payment' ? card : wallet; }, getElement: function (t) { return t === 'payment' ? card : wallet; }, update: function (u) { window.__stripe.push(['update', u.amount, u.currency]); }, submit: async function () { return via === 'applePay' || input.value ? {} : { error: { message: 'Your card number is incomplete.' } }; } }; },
+      confirmPayment: async function (c) {
+        window.__stripe.push(['confirm', c.clientSecret, c.confirmParams.payment_method_data.billing_details.email, via]);
+        if (via === 'card' && input.value === '4000000000000002') return { error: { message: 'Your card was declined.' } };
+        await window.__approve(c.clientSecret.split('_secret')[0]);
+        return { paymentIntent: { status: 'succeeded' } };
+      }
+    };
+  };`;
+
 describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () => {
   // liga a Stripe (dólar 5,40, euro 6,00, sem margem) e marca o produto como internacional só durante este bloco
   beforeAll(async () => {
@@ -837,23 +874,7 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
     p.on('pageerror', (e: Error) => errors.push(e.message));
     // aprovação "no banco": a Stripe simulada marca a cobrança como paga
     await p.exposeFunction('__approve', (id: string) => Object.assign(intents.get(id)!, { status: 'succeeded', amount_received: Number(intents.get(id)!.form.get('amount')) }));
-    // Stripe.js simulado: um campo de cartão; 4000…0002 é recusado
-    await p.route('https://js.stripe.com/**', (r: any) => r.fulfill({ contentType: 'application/javascript', body: `
-      window.__stripe = [];
-      window.Stripe = function (pk, o) {
-        window.__stripe.push(['init', pk, o.locale]);
-        var input;
-        var el = { on: function (ev, fn) { if (ev === 'ready') setTimeout(fn, 10); }, mount: function (n) { input = document.createElement('input'); input.placeholder = 'Card number (Stripe)'; n.appendChild(input); }, destroy: function () { input && input.remove(); } };
-        return {
-          elements: function (e) { window.__stripe.push(['elements', e.amount, e.currency, e.locale]); return { create: function () { return el; }, getElement: function () { return el; }, update: function (u) { window.__stripe.push(['update', u.amount, u.currency]); }, submit: async function () { return input.value ? {} : { error: { message: 'Your card number is incomplete.' } }; } }; },
-          confirmPayment: async function (c) {
-            window.__stripe.push(['confirm', c.clientSecret, c.confirmParams.payment_method_data.billing_details.email]);
-            if (input.value === '4000000000000002') return { error: { message: 'Your card was declined.' } };
-            await window.__approve(c.clientSecret.split('_secret')[0]);
-            return { paymentIntent: { status: 'succeeded' } };
-          }
-        };
-      };` }));
+    await p.route('https://js.stripe.com/**', (r: any) => r.fulfill({ contentType: 'application/javascript', body: FAKE_STRIPE_JS }));
     await p.goto(`${base}/checkout?produto_id=8931442&lang=en&moeda=usd`);
     await p.getByPlaceholder('Your full name').fill('John Card');
     await p.getByPlaceholder('Your best email').fill('john.card@usa.com');
@@ -891,6 +912,51 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
     await (await import('./services/gateways.js')).refreshGateways(true);
     (await import('./services/orders.js')).clearCheckoutCache();
     ok('[en-US] checkout transparente da Stripe: cartão no próprio checkout, recusado → outro cartão no mesmo pedido → aprovado');
+  }, 60_000);
+
+  it('Apple Pay: botão de 1 toque só no aparelho com carteira; pede nome e e-mail antes; aprovado → pedido pago', async () => {
+    const g = db.settings.find((x) => x.key === 'gateways')!;
+    g.value = { ...g.value, stripe: { ...g.value.stripe, publishableKey: 'pk_test_Publica1234567890' } };
+    await (await import('./services/gateways.js')).refreshGateways(true);
+    (await import('./services/orders.js')).clearCheckoutCache();
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'es-ES' });
+    const p = await ctx.newPage();
+    const errors: string[] = [];
+    p.on('pageerror', (e: Error) => errors.push(e.message));
+    await p.exposeFunction('__approve', (id: string) => Object.assign(intents.get(id)!, { status: 'succeeded', amount_received: Number(intents.get(id)!.form.get('amount')) }));
+    await p.addInitScript(() => ((window as any).__wallet = true)); // "iPhone com cartão na Carteira"
+    await p.route('https://js.stripe.com/**', (r: any) => r.fulfill({ contentType: 'application/javascript', body: FAKE_STRIPE_JS }));
+    await p.goto(`${base}/checkout?produto_id=8931442&lang=es&moeda=eur`);
+    const applePay = p.getByRole('button', { name: 'Buy with Apple Pay' });
+    await applePay.waitFor();
+    await p.getByText('o paga con tarjeta').waitFor(); // divisória entre o botão e os campos do cartão
+    const calls = async () => p.evaluate(() => (window as any).__stripe);
+    // Apple Pay só no botão de cima (não repete dentro dos campos do cartão)
+    expect((await calls()).filter((c: any[]) => c[0] === 'create')).toEqual([['create', 'payment', 'never'], ['create', 'expressCheckout', 'auto']]);
+    db.orders ??= [];
+    const before = db.orders.length;
+    // sem nome/e-mail: a carteira não abre e nenhum pedido é criado
+    await applePay.click();
+    await p.waitForFunction(() => (window as any).__stripe.some((c: any[]) => c[0] === 'wallet-open'));
+    expect((await calls()).find((c: any[]) => c[0] === 'wallet-open')).toEqual(['wallet-open', false]);
+    expect(db.orders.length).toBe(before);
+    // com nome e e-mail: abre, autoriza e o pedido é pago sem digitar cartão
+    await p.locator('input[name="name"]').fill('Ana García');
+    await p.locator('input[name="email"]').fill('ana.applepay@ejemplo.es');
+    await applePay.click();
+    await p.waitForURL(/\/pedido\//, { timeout: 15_000 });
+    expect(db.orders.length).toBe(before + 1);
+    const order = db.orders.at(-1)!;
+    expect(order).toMatchObject({ provider: 'stripe', fx: { currency: 'eur', lang: 'es' } });
+    expect((await calls()).filter((c: any[]) => c[0] === 'confirm').map((c: any[]) => [c[2], c[3]])).toEqual([['ana.applepay@ejemplo.es', 'applePay']]);
+    await p.waitForFunction(() => document.body.innerText.length > 0);
+    await expect.poll(() => order.status, { timeout: 15_000 }).toBe('paid');
+    expect(errors).toEqual([]);
+    await ctx.close();
+    delete g.value.stripe.publishableKey;
+    await (await import('./services/gateways.js')).refreshGateways(true);
+    (await import('./services/orders.js')).clearCheckoutCache();
+    ok('[es-ES] Apple Pay: botão só com carteira; sem nome/e-mail não abre; autorizado → pedido em € pago');
   }, 60_000);
 });
 

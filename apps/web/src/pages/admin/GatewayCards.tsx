@@ -27,6 +27,8 @@ interface Gateways {
     hasWebhook: boolean;
     webhookAt: string | null;
     webhookUrl: string;
+    /** Apple Pay / Google Pay: domínio do checkout cadastrado na Stripe ('active' = aparece no checkout) */
+    wallets?: { domain: string; applePay: string; googlePay: string; at: string; error?: string | null } | null;
   };
   efiPayeeCode?: string;
   woovi: { configured: boolean; source: 'painel' | 'env' | null; appId_hint: string; hasWebhookSecret: boolean; webhookUrl: string };
@@ -140,6 +142,8 @@ function StripeCard({ data, toast, onSaved }: { data: NonNullable<Gateways['stri
   });
   const test = useMutation({ mutationFn: () => adminApi.post<{ ok: boolean; message: string }>('/gateways/stripe/test'), ...done });
   const hook = useMutation({ mutationFn: () => adminApi.post<{ message: string }>('/gateways/stripe/webhook'), ...done });
+  // Apple Pay / Google Pay: cadastra (ou confere de novo) o domínio do checkout na Stripe
+  const wallet = useMutation({ mutationFn: () => adminApi.post<{ ok: boolean; message: string }>('/gateways/stripe/wallets'), ...done });
   // cotação oficial de hoje (Banco Central): preenche os campos e já salva
   const bcb = useMutation({
     mutationFn: () => adminApi.post<{ message: string; rates: { usd: number; eur: number } }>('/gateways/stripe/rates'),
@@ -165,6 +169,16 @@ function StripeCard({ data, toast, onSaved }: { data: NonNullable<Gateways['stri
           <p>Chave: <span className="font-mono">{data.key_hint}</span> · {data.live ? 'produção' : <span className="font-medium text-amber-600">modo teste (sk_test_)</span>}</p>
           {a && <p>Conta: <b className="font-medium text-zinc-800">{a.name || a.id}</b>{a.country ? ` · país ${a.country}` : ''}{a.currency ? ` · moeda ${a.currency.toUpperCase()}` : ''}{a.chargesEnabled === false && <span className="font-medium text-amber-600"> · cobranças ainda não liberadas pela Stripe</span>}</p>}
           <p>Checkout: {data.publishableKey ? <span className="text-emerald-600">transparente (cartão digitado no próprio checkout)</span> : 'página da Stripe (cole a chave publicável para o transparente)'}</p>
+          {data.publishableKey && (
+            <p>
+              Apple Pay / Google Pay:{' '}
+              {data.wallets?.applePay === 'active' ? (
+                <span className="text-emerald-600">ativo{data.wallets.googlePay === 'active' ? '' : ' (Google Pay pendente)'} em {data.wallets.domain}</span>
+              ) : (
+                <span className="text-amber-600">{data.wallets ? `pendente${data.wallets.error ? ` (${data.wallets.error})` : ''}` : 'não ativado'} (toque em "Ativar Apple Pay")</span>
+              )}
+            </p>
+          )}
           <p>Webhook: {data.hasWebhook ? <span className="text-emerald-600">configurado{data.webhookAt ? ` em ${dateTime(data.webhookAt)}` : ''}</span> : <span className="text-amber-600">não configurado (toque em "Configurar webhook")</span>}</p>
         </div>
       )}
@@ -204,6 +218,7 @@ function StripeCard({ data, toast, onSaved }: { data: NonNullable<Gateways['stri
         <div className="flex flex-wrap gap-2 sm:ml-auto">
           <Button variant="secondary" loading={test.isPending} disabled={!data.configured} onClick={() => test.mutate()}><PlugZap className="h-4 w-4" /> Testar conexão</Button>
           <Button variant="secondary" loading={hook.isPending} disabled={!data.configured} onClick={() => hook.mutate()}><RefreshCw className="h-4 w-4" /> Configurar webhook</Button>
+          {data.publishableKey && <Button variant="secondary" loading={wallet.isPending} disabled={!data.configured} onClick={() => wallet.mutate()}>Ativar Apple Pay</Button>}
           <Button loading={save.isPending} onClick={() => save.mutate()}>Salvar</Button>
         </div>
       </div>

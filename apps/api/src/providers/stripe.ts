@@ -210,6 +210,27 @@ export class StripeProvider implements PixProvider {
   }
 
   /**
+   * Apple Pay e Google Pay: cadastra o domínio do checkout na Stripe (a Apple exige o domínio registrado).
+   * Já cadastrado: pede para a Stripe conferir de novo. Devolve o status de cada carteira ('active' = aparece).
+   */
+  async registerWalletDomain() {
+    const domain = new URL(env.PUBLIC_URL).hostname;
+    const list = await this.call<any>(`/payment_method_domains?domain_name=${encodeURIComponent(domain)}&limit=10`);
+    const found = ((list?.data ?? []) as any[]).find((d) => d?.domain_name === domain);
+    const d = found
+      ? await this.call<any>(`/payment_method_domains/${encodeURIComponent(found.id)}/validate`, { method: 'POST', form: {} })
+      : await this.call<any>('/payment_method_domains', { method: 'POST', form: { domain_name: domain, enabled: true } });
+    const status = (w: any) => String(w?.status ?? 'inactive');
+    const reason = (w: any) => (w?.status_details?.error_message ? String(w.status_details.error_message) : null);
+    return {
+      domain,
+      applePay: status(d?.apple_pay),
+      googlePay: status(d?.google_pay),
+      error: d?.enabled === false ? 'domínio desligado na Stripe' : reason(d?.apple_pay),
+    };
+  }
+
+  /**
    * Cria (ou recria) o webhook na Stripe apontando para o nosso servidor e devolve o segredo whsec_.
    * Apaga antes os webhooks antigos com o mesmo endereço (a Stripe só mostra o segredo na criação).
    */

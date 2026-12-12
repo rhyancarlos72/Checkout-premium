@@ -1111,6 +1111,7 @@ adminRouter.get('/gateways', async (_req, res) => {
         hasWebhook: Boolean(st.webhookSecret),
         webhookAt: st.webhookAt,
         webhookUrl: `${env.PUBLIC_URL}/api/webhooks/stripe`,
+        wallets: st.wallets,
       };
     })(),
     // assinatura mensal nos order bumps marcados (Efí, conta Empresas com Pix Automático liberado)
@@ -1298,6 +1299,17 @@ async function setupStripeWebhook() {
   return w;
 }
 
+/** Apple Pay / Google Pay: cadastra o domínio do checkout na Stripe e guarda o status (nada secreto). */
+async function setupStripeWallets() {
+  const w = await stripe.registerWalletDomain();
+  await patchGateways((g) => ({ ...g, stripe: { ...g.stripe, wallets: { ...w, at: new Date().toISOString() } } }));
+  return w;
+}
+const walletMsg = (w: { applePay: string; googlePay: string; error?: string | null }) =>
+  w.applePay === 'active'
+    ? `Apple Pay${w.googlePay === 'active' ? ' e Google Pay' : ''} ativo no checkout.`
+    : `Apple Pay ainda não ativo${w.error ? ` (${w.error})` : ''}. Confira se o Apple Pay está ligado na Stripe (Configurações → Formas de pagamento).`;
+
 /**
  * Stripe: salva a chave secreta (conferida na Stripe antes de salvar), a moeda e liga/desliga.
  * Chave nova → lê a conta e cria o webhook sozinho.
@@ -1331,7 +1343,7 @@ adminRouter.put('/gateways/stripe', async (req, res) => {
     ...g,
     stripe: {
       ...g.stripe,
-      ...(key ? { secretKey: key, account: { ...account!, live: key.includes('_live_') }, webhookId: undefined, webhookSecret: undefined, webhookAt: undefined } : {}),
+      ...(key ? { secretKey: key, account: { ...account!, live: key.includes('_live_') }, webhookId: undefined, webhookSecret: undefined, webhookAt: undefined, wallets: undefined } : {}),
       enabled,
       ...(b.rates ? { rates: { usd: b.rates.usd === undefined ? cur.rates.usd : b.rates.usd, eur: b.rates.eur === undefined ? cur.rates.eur : b.rates.eur } } : {}),
       ...(ratesChanged ? { ratesAt: new Date().toISOString(), ratesSource: 'manual' as const } : {}),
@@ -1353,7 +1365,16 @@ adminRouter.put('/gateways/stripe', async (req, res) => {
       webhook = ` Não consegui criar o webhook (${String(e?.message ?? e).slice(0, 160)}). Toque em "Configurar webhook".`;
     }
   }
-  res.json({ ok: true, message: `${key ? `Conta Stripe conectada${account?.name ? `: ${account.name}` : ''} (${account?.country || '?'}, ${key.includes('_live_') ? 'produção' : 'teste'}).` : 'Stripe atualizada.'}${webhook}${enabled ? ' Opção "Internacional" ligada no checkout.' : ''}${pk ? ' Checkout transparente ligado: o cartão é digitado no próprio checkout.' : pk === '' ? ' Checkout transparente desligado (página da Stripe).' : ''}` });
+  // checkout transparente ligado (ou chave nova): cadastra o domínio para Apple Pay / Google Pay
+  let wallets = '';
+  if (stripeConfig().publishableKey && (key || (pk && pk !== cur.publishableKey))) {
+    try {
+      wallets = ` ${walletMsg(await setupStripeWallets())}`;
+    } catch (e: any) {
+      wallets = ` Não consegui ativar o Apple Pay (${String(e?.message ?? e).slice(0, 160)}). Toque em "Ativar Apple Pay".`;
+    }
+  }
+  res.json({ ok: true, message: `${key ? `Conta Stripe conectada${account?.name ? `: ${account.name}` : ''} (${account?.country || '?'}, ${key.includes('_live_') ? 'produção' : 'teste'}).` : 'Stripe atualizada.'}${webhook}${enabled ? ' Opção "Internacional" ligada no checkout.' : ''}${pk ? ' Checkout transparente ligado: o cartão é digitado no próprio checkout.' : pk === '' ? ' Checkout transparente desligado (página da Stripe).' : ''}${wallets}` });
 });
 
 /** Busca agora a cotação oficial do dólar e do euro (PTAX do Banco Central). */
@@ -1372,6 +1393,13 @@ adminRouter.post('/gateways/stripe/webhook', async (_req, res) => {
   if (!stripeConfig().configured) throw new HttpError(400, 'Cole a chave secreta da Stripe primeiro');
   const w = await setupStripeWebhook();
   res.json({ ok: true, message: `Webhook configurado na Stripe: ${w.url}` });
+});
+
+/** Botão "Ativar Apple Pay": cadastra (ou confere de novo) o domínio do checkout na Stripe. */
+adminRouter.post('/gateways/stripe/wallets', async (_req, res) => {
+  if (!stripeConfig().configured) throw new HttpError(400, 'Cole a chave secreta da Stripe primeiro');
+  const w = await setupStripeWallets();
+  res.json({ ok: w.applePay === 'active', wallets: w, message: walletMsg(w) });
 });
 
 adminRouter.post('/gateways/stripe/test', async (_req, res) => {

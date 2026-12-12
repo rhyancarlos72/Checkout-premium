@@ -41,6 +41,13 @@ export interface StripeCardOptions {
   /** cor principal do checkout (botões/realces da Stripe combinam com a página) */
   color?: string;
   dark?: boolean;
+  /**
+   * Apple Pay / Google Pay (botão de 1 toque): clicou no botão. Confira o formulário e chame ev.resolve()
+   * para abrir a carteira (sem resolve, nada abre). Precisa responder em menos de 1 segundo.
+   */
+  onWalletClick?: (ev: any) => void;
+  /** carteira autorizada pelo comprador: crie o pedido e chame pay(..., ev) */
+  onWalletConfirm?: (ev: any) => void;
 }
 
 /**
@@ -49,8 +56,15 @@ export interface StripeCardOptions {
  */
 export function useStripeCard(o: StripeCardOptions) {
   const mountRef = useRef<HTMLDivElement>(null);
+  /** onde aparece o botão Apple Pay / Google Pay (só se o aparelho tiver uma carteira com cartão) */
+  const walletRef = useRef<HTMLDivElement>(null);
   const api = useRef<{ stripe: any; elements: any } | null>(null);
   const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  /** carteiras disponíveis neste aparelho (ex.: ['applePay']); vazio = botão escondido */
+  const [wallets, setWallets] = useState<string[]>([]);
+  // as funções do checkout mudam a cada tela; o botão usa sempre a versão mais nova
+  const cb = useRef(o);
+  cb.current = o;
   const enabled = Boolean(o.pk && o.active);
 
   useEffect(() => {
@@ -68,10 +82,27 @@ export function useStripeCard(o: StripeCardOptions) {
           locale: stripeLocale(o.lang),
           appearance: { theme: o.dark ? 'night' : 'stripe', variables: { colorPrimary: o.color || '#059669', borderRadius: '10px' } },
         });
-        // nome e e-mail já vêm do nosso formulário: a Stripe não pede de novo
-        const pe = elements.create('payment', { layout: 'tabs', fields: { billingDetails: { email: 'never', name: 'never' } } });
+        // nome e e-mail já vêm do nosso formulário: a Stripe não pede de novo.
+        // Apple Pay / Google Pay ficam no botão de 1 toque acima (não repetem aqui dentro).
+        const pe = elements.create('payment', { layout: 'tabs', fields: { billingDetails: { email: 'never', name: 'never' } }, wallets: { applePay: 'never', googlePay: 'never' } });
         pe.on('ready', () => !dead && setState('ready'));
         pe.mount(mountRef.current);
+        // botão Apple Pay / Google Pay: a Stripe só mostra se o aparelho tiver a carteira com cartão
+        if (walletRef.current) {
+          const ec = elements.create('expressCheckout', {
+            buttonType: { applePay: 'buy', googlePay: 'buy' },
+            buttonHeight: 48,
+            paymentMethods: { applePay: 'auto', googlePay: 'auto', link: 'never', paypal: 'never', amazonPay: 'never', klarna: 'never' },
+          });
+          ec.on('ready', (ev: any) => {
+            if (dead) return;
+            const m = ev?.availablePaymentMethods ?? {};
+            setWallets(Object.keys(m).filter((k) => m[k]));
+          });
+          ec.on('click', (ev: any) => (cb.current.onWalletClick ? cb.current.onWalletClick(ev) : ev.resolve()));
+          ec.on('confirm', (ev: any) => cb.current.onWalletConfirm?.(ev));
+          ec.mount(walletRef.current);
+        }
         api.current = { stripe, elements };
       })
       .catch(() => !dead && setState('error'));
@@ -79,10 +110,12 @@ export function useStripeCard(o: StripeCardOptions) {
       dead = true;
       try {
         api.current?.elements?.getElement('payment')?.destroy();
+        api.current?.elements?.getElement('expressCheckout')?.destroy();
       } catch {
         /* já desmontado */
       }
       api.current = null;
+      setWallets([]);
     };
     // idioma novo = campos recriados no idioma; valor/moeda só atualizam (efeito abaixo)
   }, [enabled, o.pk, o.lang]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -95,12 +128,22 @@ export function useStripeCard(o: StripeCardOptions) {
    * Paga: devolve { ok: true } (aprovado ou em análise) ou { error } com a mensagem da Stripe já no idioma do comprador.
    * getSecret cria (ou reaproveita) o pedido e devolve o segredo da cobrança.
    */
-  async function pay(getSecret: () => Promise<{ clientSecret: string; returnUrl: string }>, billing: { name: string; email: string }): Promise<{ ok: true } | { error: string }> {
+  async function pay(getSecret: () => Promise<{ clientSecret: string; returnUrl: string }>, billing: { name: string; email: string }, walletEvent?: any): Promise<{ ok: true } | { error: string }> {
     const a = api.current;
     if (!a) return { error: '' };
     const { error: fieldsError } = await a.elements.submit(); // campos incompletos/errados: nada é criado
-    if (fieldsError) return { error: fieldsError.message ?? '' };
-    const { clientSecret, returnUrl } = await getSecret();
+    if (fieldsError) {
+      walletEvent?.paymentFailed?.({ reason: 'fail' });
+      return { error: fieldsError.message ?? '' };
+    }
+    let secret: { clientSecret: string; returnUrl: string };
+    try {
+      secret = await getSecret();
+    } catch (e) {
+      walletEvent?.paymentFailed?.({ reason: 'fail' }); // fecha a janela da Apple Pay / Google Pay
+      throw e;
+    }
+    const { clientSecret, returnUrl } = secret;
     const { error, paymentIntent } = await a.stripe.confirmPayment({
       elements: a.elements,
       clientSecret,
@@ -111,5 +154,5 @@ export function useStripeCard(o: StripeCardOptions) {
     return paymentIntent?.status === 'succeeded' || paymentIntent?.status === 'processing' || paymentIntent?.status === 'requires_capture' ? { ok: true } : { error: '' };
   }
 
-  return { mountRef, state, enabled, pay };
+  return { mountRef, walletRef, wallets, state, enabled, pay };
 }
