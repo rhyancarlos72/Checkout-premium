@@ -14,6 +14,7 @@ import { cardConfig, globalProvider, pixAutoConfig, pixExpiresMinutes, stripeCon
 import { pixQrDataUrl } from '../lib/qr.js';
 import { emitInvoice } from './invoices.js';
 import { sendDeliveryEmail, type DeliveryItem } from './email.js';
+import { foreignMoney, mailLangOf } from './emailText.js';
 import { sendWhatsAppApproved } from './whatsapp.js';
 import { resolveWaTracking, scheduleUpsell } from './waAudio.js';
 import { checkCoupon, computeTotals, type CouponRow, type PriceLine } from './pricing.js';
@@ -632,12 +633,17 @@ export async function fulfill(orderId: string) {
 async function fulfillImpl(orderId: string) {
   const { data: o } = await supabase
     .from('orders')
-    .select('id, number, public_token, total_cents, delivered_at, customer:customers(name, email), checkout:checkouts(theme)')
+    .select('id, number, public_token, total_cents, delivered_at, provider, fx, customer:customers(name, email), checkout:checkouts(theme)')
     .eq('id', orderId)
     .maybeSingle();
   const order: any = o;
   if (!order || order.delivered_at || !order.customer) return;
+  // compra internacional: e-mail no idioma do comprador e valor na moeda que ele pagou
+  const lang = mailLangOf(order);
+  const fx = order.provider === 'stripe' && order.fx?.currency && order.fx.currency !== 'brl' ? order.fx : null;
   const ok = await sendDeliveryEmail({
+    lang,
+    paidMoney: fx ? foreignMoney(fx.total, fx.currency, lang) : null,
     orderId,
     orderCode: productCode(order.number),
     to: order.customer.email,

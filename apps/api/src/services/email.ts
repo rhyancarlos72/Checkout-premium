@@ -4,6 +4,7 @@ import { env } from '../config/env.js';
 import { mailConfig } from './gateways.js';
 import { escapeHtml, formatBRL, logger, supabase } from '../lib/core.js';
 import { getSettings } from './settings.js';
+import { CARD_RECOVERY_TEXT, DELIVERY_TEXT, checkoutReturnUrl, foreignMoney, mailLangOf, type MailLang } from './emailText.js';
 
 // SMTP vem do painel (Integrações → E-mail) ou das variáveis; trocar no painel recria a conexão
 // duas conexões separadas: e-mails importantes (entrega, recuperação, código) nunca esperam na fila do marketing
@@ -237,13 +238,17 @@ export interface DeliveryEmailInput {
   accent?: string;
   /** produto entregue pela área de membros: dados de login do aluno */
   members?: { loginUrl: string; email: string; password: string | null } | null;
+  /** idioma do comprador (compra internacional); sem isso, português */
+  lang?: MailLang;
+  /** valor pago já formatado na moeda do comprador (ex.: "US$3.64"); sem isso, R$ do totalCents */
+  paidMoney?: string | null;
 }
 
-const prettyHost = (url: string) => {
+const prettyHost = (url: string, secure = 'download seguro') => {
   try {
     const h = new URL(url).hostname.replace(/^www\./, '');
     if (/drive\.google|docs\.google/.test(h)) return 'Google Drive';
-    if (/supabase\.co$/.test(h)) return 'download seguro';
+    if (/supabase\.co$/.test(h)) return secure;
     return h;
   } catch {
     return '';
@@ -253,27 +258,31 @@ const prettyHost = (url: string) => {
 /**
  * Entrega após o pagamento aprovado: nome do cliente, link de acesso (Drive/arquivo) de cada
  * produto em destaque, link em texto (caso o botão não abra), resumo do pedido e suporte.
+ * Compra internacional: textos no idioma do comprador e valor na moeda paga.
  */
 export async function sendDeliveryEmail(p: DeliveryEmailInput) {
+  const t = DELIVERY_TEXT[p.lang ?? 'pt'];
   const { store } = await getSettings();
   const storeName = store.name && store.name !== 'Minha Loja' ? store.name : mailConfig().fromName;
   const firstRaw = (p.name.trim().split(/\s+/)[0] ?? '').replace(/^./, (c) => c.toUpperCase());
   const first = escapeHtml(firstRaw);
   const accent = /^#[0-9a-f]{6}$/i.test(p.accent ?? '') ? p.accent! : '#16a34a';
   const main = p.items[0];
-  const mainName = main?.name ?? 'seu produto';
-  const preheader = `Pagamento confirmado! Seu acesso a ${mainName} está aqui. Guarde este e-mail.`;
+  const mainName = main?.name ?? t.yourProduct;
+  const preheader = t.preheader(mainName);
+  const money = p.paidMoney ?? (p.totalCents ? formatBRL(p.totalCents) : null);
+  const host = escapeHtml(new URL(env.PUBLIC_URL).host);
 
   const cards = p.items
     .map((i, idx) => {
       const name = escapeHtml(i.name);
-      const host = i.url ? prettyHost(i.url) : '';
+      const host = i.url ? prettyHost(i.url, t.secureDownload) : '';
       return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e5e7eb;border-radius:14px;margin:0 0 14px">
         <tr><td style="padding:16px">
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
             ${i.image ? `<td width="68" valign="top"><img src="${escapeHtml(i.image)}" width="56" height="56" alt="" style="display:block;width:56px;height:56px;border-radius:10px;object-fit:cover;border:1px solid #e5e7eb"></td>` : ''}
             <td valign="top">
-              <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:${accent}">${idx === 0 ? 'Seu produto' : 'Adicional'}</p>
+              <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:${accent}">${idx === 0 ? t.tagMain : t.tagExtra}</p>
               <p style="margin:3px 0 0;font-size:16px;font-weight:700;color:#111827">${name}</p>
               ${i.note ? `<p style="margin:6px 0 0;font-size:14px;line-height:1.5;color:#4b5563">${escapeHtml(i.note)}</p>` : ''}
             </td>
@@ -281,80 +290,81 @@ export async function sendDeliveryEmail(p: DeliveryEmailInput) {
           ${
             i.url
               ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:14px"><tr><td bgcolor="${accent}" style="border-radius:10px">
-                  <a href="${escapeHtml(i.url)}" target="_blank" style="display:inline-block;padding:13px 26px;font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:10px">Acessar ${idx === 0 ? 'meu produto' : 'agora'}</a>
+                  <a href="${escapeHtml(i.url)}" target="_blank" style="display:inline-block;padding:13px 26px;font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:10px">${idx === 0 ? t.btnMain : t.btnExtra}</a>
                 </td></tr></table>
-                <p style="margin:10px 0 0;font-size:12px;line-height:1.5;color:#6b7280">${host ? `Abre no ${escapeHtml(host)}. ` : ''}Se o botão não abrir, copie o link:<br><a href="${escapeHtml(i.url)}" style="color:${accent};word-break:break-all">${escapeHtml(i.url)}</a></p>`
-              : '<p style="margin:12px 0 0;font-size:14px;color:#6b7280">O acesso a este item será enviado em breve neste e-mail.</p>'
+                <p style="margin:10px 0 0;font-size:12px;line-height:1.5;color:#6b7280">${host ? escapeHtml(t.opensIn(host)) : ''}${t.copyLink}<br><a href="${escapeHtml(i.url)}" style="color:${accent};word-break:break-all">${escapeHtml(i.url)}</a></p>`
+              : `<p style="margin:12px 0 0;font-size:14px;color:#6b7280">${t.soon}</p>`
           }
         </td></tr>
       </table>`;
     })
     .join('');
 
-  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>Acesso liberado</title></head>
+  const bullet = '<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:#9ca3af;vertical-align:middle;margin-right:8px"></span>';
+  const html = `<!doctype html><html lang="${t.htmlLang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${t.title}</title></head>
 <body style="margin:0;padding:0;background:#f4f5f7;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1f2937">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0">${escapeHtml(preheader)}${'&nbsp;&zwnj;'.repeat(40)}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7"><tr><td align="center" style="padding:28px 12px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:16px;border:1px solid #e5e7eb">
   <tr><td style="padding:28px 28px 6px">
     <p style="margin:0 0 14px;font-size:13px;color:#6b7280">${escapeHtml(storeName)}</p>
-    <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 14px"><tr><td style="background:${accent}1a;border-radius:999px;padding:6px 12px;font-size:13px;font-weight:700;color:${accent}"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${accent};vertical-align:middle;margin-right:8px"></span>Pagamento aprovado</td></tr></table>
-    <h1 style="margin:0 0 10px;font-size:23px;line-height:1.3;color:#111827">${first ? `${first}, seu` : 'Seu'} acesso está liberado</h1>
-    <p style="margin:0 0 20px;font-size:15px;line-height:1.6;color:#374151">Obrigado pela compra! Seu Pix foi confirmado e abaixo está tudo o que você adquiriu. Clique no botão para acessar.</p>
+    <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 14px"><tr><td style="background:${accent}1a;border-radius:999px;padding:6px 12px;font-size:13px;font-weight:700;color:${accent}"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${accent};vertical-align:middle;margin-right:8px"></span>${t.badge}</td></tr></table>
+    <h1 style="margin:0 0 10px;font-size:23px;line-height:1.3;color:#111827">${t.h1(first)}</h1>
+    <p style="margin:0 0 20px;font-size:15px;line-height:1.6;color:#374151">${t.intro}</p>
   </td></tr>
   <tr><td style="padding:0 28px">${cards}</td></tr>
   ${
     p.members
       ? `<tr><td style="padding:0 28px 8px">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:2px solid ${accent};border-radius:14px"><tr><td style="padding:18px">
-      <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:${accent}">Área de membros</p>
-      <p style="margin:4px 0 12px;font-size:16px;font-weight:700;color:#111827">Seus dados de acesso</p>
+      <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:${accent}">${t.membersTag}</p>
+      <p style="margin:4px 0 12px;font-size:16px;font-weight:700;color:#111827">${t.membersTitle}</p>
       <table role="presentation" cellpadding="0" cellspacing="0" style="font-size:15px;line-height:1.8;color:#111827">
-        <tr><td style="color:#6b7280;padding-right:12px">Site</td><td><a href="${escapeHtml(p.members.loginUrl)}" style="color:${accent};word-break:break-all">${escapeHtml(p.members.loginUrl)}</a></td></tr>
-        <tr><td style="color:#6b7280;padding-right:12px">E-mail</td><td><b>${escapeHtml(p.members.email)}</b></td></tr>
-        <tr><td style="color:#6b7280;padding-right:12px">Senha</td><td>${p.members.password ? `<b style="font-family:Menlo,Consolas,monospace;font-size:16px;letter-spacing:.04em">${escapeHtml(p.members.password)}</b>` : 'a mesma que você já usa'}</td></tr>
+        <tr><td style="color:#6b7280;padding-right:12px">${t.site}</td><td><a href="${escapeHtml(p.members.loginUrl)}" style="color:${accent};word-break:break-all">${escapeHtml(p.members.loginUrl)}</a></td></tr>
+        <tr><td style="color:#6b7280;padding-right:12px">${t.email}</td><td><b>${escapeHtml(p.members.email)}</b></td></tr>
+        <tr><td style="color:#6b7280;padding-right:12px">${t.password}</td><td>${p.members.password ? `<b style="font-family:Menlo,Consolas,monospace;font-size:16px;letter-spacing:.04em">${escapeHtml(p.members.password)}</b>` : t.samePassword}</td></tr>
       </table>
-      <p style="margin:12px 0 0;font-size:13px;line-height:1.5;color:#6b7280">Lá ficam todos os seus produtos em um só lugar. Guarde estes dados. Você pode trocar a senha dentro da área de membros. Esqueceu? Na tela de login, toque em “Esqueci minha senha”.</p>
+      <p style="margin:12px 0 0;font-size:13px;line-height:1.5;color:#6b7280">${t.membersNote}</p>
     </td></tr></table>
   </td></tr>`
       : ''
   }
   <tr><td style="padding:6px 28px 4px">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f9fafb;border-radius:12px"><tr><td style="padding:14px 16px;font-size:14px;line-height:1.7;color:#374151">
-      <b style="color:#111827">Dicas para não perder seu acesso</b><br>
-      <span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:#9ca3af;vertical-align:middle;margin-right:8px"></span>Guarde este e-mail ou marque com estrela.<br>
-      <span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:#9ca3af;vertical-align:middle;margin-right:8px"></span>No Google Drive, entre com sua conta Google para baixar ou salvar uma cópia.<br>
-      <span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:#9ca3af;vertical-align:middle;margin-right:8px"></span>Você também pode reabrir seus acessos <a href="${escapeHtml(p.accessUrl)}" style="color:${accent}">nesta página</a>.
+      <b style="color:#111827">${t.tipsTitle}</b><br>
+      ${bullet}${t.tip1}<br>
+      ${bullet}${t.tip2}<br>
+      ${bullet}${t.tip3Before}<a href="${escapeHtml(p.accessUrl)}" style="color:${accent}">${t.tip3Link}</a>.
     </td></tr></table>
   </td></tr>
   <tr><td style="padding:18px 28px 26px">
-    <p style="margin:0;font-size:13px;line-height:1.7;color:#6b7280">Pedido <b style="color:#374151">ID: ${escapeHtml(p.orderCode)}</b>${p.totalCents ? ` · ${formatBRL(p.totalCents)} no Pix` : ''}</p>
-    <p style="margin:10px 0 0;font-size:14px;line-height:1.6;color:#374151">Alguma dúvida ou dificuldade para acessar? É só responder este e-mail que a gente ajuda.</p>
+    <p style="margin:0;font-size:13px;line-height:1.7;color:#6b7280">${t.order} <b style="color:#374151">ID: ${escapeHtml(p.orderCode)}</b>${money ? ` · ${escapeHtml(t.paidWith(money))}` : ''}</p>
+    <p style="margin:10px 0 0;font-size:14px;line-height:1.6;color:#374151">${t.help}</p>
   </td></tr>
 </table>
 <p style="max-width:560px;margin:16px auto 0;font-size:11px;line-height:1.6;color:#9ca3af;text-align:center">
   ${escapeHtml(storeName)}${store.document ? ` · ${escapeHtml(store.document)}` : ''}<br>
-  Você recebeu este e-mail porque fez uma compra em ${escapeHtml(new URL(env.PUBLIC_URL).host)}.
+  ${t.footer(host)}
 </p>
 </td></tr></table></body></html>`;
 
   const text = [
-    `${firstRaw ? `${firstRaw}, seu` : 'Seu'} acesso está liberado`,
+    t.h1(firstRaw),
     '',
-    'Pagamento aprovado! Obrigado pela compra. Seus acessos:',
+    t.introText,
     '',
-    ...p.items.flatMap((i) => [`> ${i.name}`, ...(i.note ? [i.note] : []), i.url ? `Acessar: ${i.url}` : 'O acesso será enviado em breve.', '']),
-    ...(p.members ? ['ÁREA DE MEMBROS', `Site: ${p.members.loginUrl}`, `E-mail: ${p.members.email}`, `Senha: ${p.members.password ?? 'a mesma que você já usa'}`, ''] : []),
-    `Seus acessos também ficam nesta página: ${p.accessUrl}`,
+    ...p.items.flatMap((i) => [`> ${i.name}`, ...(i.note ? [i.note] : []), i.url ? `${t.access}: ${i.url}` : t.soonText, '']),
+    ...(p.members ? [t.membersTextTitle, `${t.site}: ${p.members.loginUrl}`, `${t.email}: ${p.members.email}`, `${t.password}: ${p.members.password ?? t.samePassword}`, ''] : []),
+    `${t.accessPageText} ${p.accessUrl}`,
     '',
-    `Pedido ID: ${p.orderCode}${p.totalCents ? ` · ${formatBRL(p.totalCents)} no Pix` : ''}`,
-    'Dúvidas? É só responder este e-mail.',
+    `${t.order} ID: ${p.orderCode}${money ? ` · ${t.paidWith(money)}` : ''}`,
+    t.helpText,
     '',
     '--',
     storeName,
   ].join('\n');
 
-  return send(p.to, `${firstRaw ? `${firstRaw}, seu` : 'Seu'} acesso a ${mainName} chegou`, html, p.orderId, 'delivery', {
+  return send(p.to, t.subject(firstRaw, mainName), html, p.orderId, 'delivery', {
     text,
     fromName: storeName,
     replyTo: store.supportEmail || undefined,
@@ -375,6 +385,8 @@ export interface RecoveryEmailInput {
   guaranteeDays?: number;
   /** 2 ou 3 = lembrete seguinte (assunto diferente, para não parecer e-mail repetido) */
   attempt?: number;
+  /** compra internacional com cartão: texto sem Pix, no idioma do comprador e com o valor na moeda dele */
+  card?: { lang: MailLang; price: string } | null;
 }
 
 /**
@@ -398,6 +410,7 @@ export async function sendRecoveryEmail(p: RecoveryEmailInput) {
   const unsub = unsubscribeUrl(p.to);
   const guarantee = p.guaranteeDays && p.guaranteeDays > 0 ? p.guaranteeDays : null;
   const preheader = `Seu pedido de ${p.productName} está guardado. Pelo Pix, leva menos de 1 minuto para concluir.`;
+  if (p.card) return sendCardRecovery(p, p.card, { storeName, firstRaw, accent, unsub, guarantee, supportEmail: store.supportEmail });
 
   // Estilo pessoal (parece escrito por uma pessoa: sem cabeçalho de loja, sem cartão, sem botão grande).
   // É o formato que o Gmail costuma deixar na caixa Principal em vez de "Atualizações"/"Promoções".
@@ -462,25 +475,91 @@ ${para(`Um abraço,<br>${escapeHtml(storeName)}`)}
   });
 }
 
+/**
+ * Recuperação da compra internacional (cartão pela Stripe): mesmo estilo pessoal da recuperação do Pix,
+ * mas no idioma do comprador, com o valor na moeda dele e o link de volta ao checkout (não à página do Pix).
+ */
+async function sendCardRecovery(
+  p: RecoveryEmailInput,
+  card: { lang: MailLang; price: string },
+  c: { storeName: string; firstRaw: string; accent: string; unsub: string; guarantee: number | null; supportEmail?: string | null },
+) {
+  const t = CARD_RECOVERY_TEXT[card.lang];
+  const first = escapeHtml(c.firstRaw);
+  const product = escapeHtml(p.productName);
+  const host = escapeHtml(new URL(env.PUBLIC_URL).host);
+  const benefits = [t.instant, ...(c.guarantee ? [t.guarantee(c.guarantee)] : [])];
+  const para = (x: string) => `<p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#1f2937">${x}</p>`;
+  const extrasTxt = p.extras?.length ? ` + ${p.extras.map(escapeHtml).join(', ')}` : '';
+  const html = `<!doctype html><html lang="${t.htmlLang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${product}</title></head>
+<body style="margin:0;padding:0;background:#ffffff;font-family:Arial,Helvetica,sans-serif">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">${escapeHtml(t.preheader(p.productName))}${'&nbsp;&zwnj;'.repeat(40)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:20px 16px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px"><tr><td>
+${para(t.hi(first))}
+${para(t.notDone(product + extrasTxt))}
+${para(t.keep(escapeHtml(card.price)))}
+${para(`👉 <a href="${escapeHtml(p.url)}" style="color:${c.accent};font-weight:700">${t.link}</a>`)}
+${benefits.map(([a, b]) => para(`<b>${escapeHtml(a)}</b>: ${escapeHtml(b)}`)).join('')}
+${para(t.help)}
+${para(`${t.bye}<br>${escapeHtml(c.storeName)}`)}
+<p style="margin:28px 0 0;font-size:12px;line-height:1.5;color:#9ca3af">${t.ignore} ${t.why(host)} <a href="${escapeHtml(c.unsub)}" style="color:#9ca3af">${t.unsub}</a>.</p>
+</td></tr></table></td></tr></table></body></html>`;
+
+  const text = [
+    t.textTitle(c.firstRaw),
+    '',
+    `${p.productName}${p.extras?.length ? ` + ${p.extras.join(', ')}` : ''}: ${card.price}`,
+    '',
+    `${t.textPay} ${p.url}`,
+    '',
+    ...benefits.map(([a, b]) => `- ${a}: ${b}`),
+    '',
+    t.help,
+    t.ignore,
+    '',
+    '--',
+    c.storeName,
+    `${t.unsub}: ${c.unsub}`,
+  ].join('\n');
+
+  const from = mailConfig().from;
+  return send(p.to, t.subject(p.attempt ?? 1, c.firstRaw, p.productName), html, p.orderId, p.attempt && p.attempt > 1 ? `recovery_${p.attempt}` : 'recovery', {
+    text,
+    fromName: c.storeName,
+    replyTo: c.supportEmail || undefined,
+    headers: {
+      'List-Unsubscribe': `<${c.unsub}>${from ? `, <mailto:${from}?subject=descadastrar>` : ''}`,
+      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      'X-Entity-Ref-ID': p.orderId,
+    },
+  });
+}
+
 /** Monta e envia a recuperação de um pedido (usado pela rotina automática e pelo botão manual). */
 export async function sendRecoveryForOrder(o: any, attempt = 1) {
   const main = o.items?.find((i: any) => i.kind === 'main');
+  // compra internacional (cartão): idioma e moeda do comprador; nomes traduzidos vêm de fx.lines (produto + bumps)
+  const fx = o.provider === 'stripe' && o.fx?.currency && o.fx.currency !== 'brl' ? o.fx : null;
+  const lang = mailLangOf(o);
+  const lines: string[] = fx ? (fx.lines ?? []).map((l: any) => String(l.name)) : [];
   return sendRecoveryEmail({
     orderId: o.id,
     to: o.customer.email,
     name: o.customer.name ?? '',
-    productName: main?.name ?? 'seu produto',
+    productName: lines[0] ?? main?.name ?? (fx ? CARD_RECOVERY_TEXT[lang].yourProduct : 'seu produto'),
     productImage: main?.product?.image_url ?? o.checkout?.theme?.mockupUrl ?? null,
-    extras: (o.items ?? []).filter((i: any) => i.kind === 'bump').map((i: any) => i.name),
+    extras: fx ? lines.slice(1) : (o.items ?? []).filter((i: any) => i.kind === 'bump').map((i: any) => i.name),
     totalCents: o.total_cents,
-    url: `${env.PUBLIC_URL}/pedido/${o.public_token}?utm_source=recovery&utm_medium=email`,
+    card: fx ? { lang, price: foreignMoney(fx.total, fx.currency, lang) } : null,
+    url: fx && o.checkout?.slug ? checkoutReturnUrl(env.PUBLIC_URL, o.checkout.slug, lang, fx.currency) : `${env.PUBLIC_URL}/pedido/${o.public_token}?utm_source=recovery&utm_medium=email`,
     accent: o.checkout.theme?.primaryColor,
     guaranteeDays: o.checkout.theme?.guaranteeDays ?? 7,
     attempt,
   });
 }
 
-export const RECOVERY_ORDER_SELECT = 'id, status, public_token, total_cents, customer_id, created_at, customer:customers(name, email), checkout:checkouts(slug, theme), items:order_items(kind, name, product:products(image_url))';
+export const RECOVERY_ORDER_SELECT = 'id, status, public_token, total_cents, provider, fx, customer_id, created_at, customer:customers(name, email), checkout:checkouts(slug, theme), items:order_items(kind, name, product:products(image_url))';
 
 export async function testEmail(to: string) {
   const t = getTransporter();

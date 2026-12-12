@@ -14,7 +14,8 @@ process.env.SMTP_HOST = 'smtp.test';
 process.env.SMTP_USER = 'vendas@loja.com';
 process.env.SMTP_PASS = 'x';
 process.env.NODE_ENV = 'test';
-const { sendRecoveryEmail, sendDeliveryEmail, unsubscribeSig, buildReturningEmail } = await import('./email.js');
+const { sendRecoveryEmail, sendDeliveryEmail, sendRecoveryForOrder, unsubscribeSig, buildReturningEmail } = await import('./email.js');
+const { foreignMoney, mailLangOf } = await import('./emailText.js');
 const { baseName } = await import('./store.js');
 
 describe('e-mail de recuperação', () => {
@@ -43,6 +44,63 @@ describe('e-mail de entrega com área de membros', () => {
     expect(m.text).toContain('Senha: Kp7m-x3Qa');
     expect(m.text).toContain('Site: https://checkout.loja.com/membros/login');
     if (process.env.EMAIL_PREVIEW_DELIVERY) (await import('node:fs')).writeFileSync(process.env.EMAIL_PREVIEW_DELIVERY, m.html);
+  });
+});
+
+describe('e-mails no idioma do comprador (compra internacional)', () => {
+  it('idioma: só a compra da Stripe muda; o resto continua em português', () => {
+    expect(mailLangOf({ provider: 'efi', fx: { lang: 'es' } })).toBe('pt');
+    expect(mailLangOf({ provider: 'stripe', fx: { lang: 'es' } })).toBe('es');
+    expect(mailLangOf({ provider: 'stripe', fx: { lang: 'en' } })).toBe('en');
+    expect(mailLangOf({ provider: 'stripe', fx: null })).toBe('en');
+    expect(foreignMoney(364, 'usd', 'en')).toBe('US$3.64');
+    expect(foreignMoney(338, 'eur', 'es')).toMatch(/^3,38\s€$/);
+  });
+
+  it('entrega em espanhol, com o valor em euro e sem falar em Pix', async () => {
+    sent.length = 0;
+    await sendDeliveryEmail({ orderId: 'o3', orderCode: '9359068', to: 'ana@x.es', name: 'ana garcía', items: [{ name: 'Pack Etiquetas', url: 'https://drive.google.com/x', note: null, image: null, kind: 'main' } as any], accessUrl: 'https://checkout.loja.com/pedido/abc', totalCents: 1990, lang: 'es', paidMoney: foreignMoney(338, 'eur', 'es') });
+    const m = sent[0];
+    expect(m.subject).toBe('Ana, tu acceso a Pack Etiquetas llegó');
+    expect(m.html).toContain('lang="es"');
+    expect(m.html).toContain('Acceder a mi producto');
+    expect(m.html).toContain('Pago aprobado');
+    expect(m.text).toMatch(/3,38\s€ con tarjeta/);
+    expect(m.html + m.text).not.toMatch(/Pix|R\$|Acessar/);
+  });
+
+  it('português continua igual (Pix e R$)', async () => {
+    sent.length = 0;
+    await sendDeliveryEmail({ orderId: 'o4', orderCode: '1', to: 'lu@x.com', name: 'lu', items: [{ name: 'Kit', url: 'https://drive.google.com/x', note: null, image: null, kind: 'main' } as any], accessUrl: 'https://checkout.loja.com/pedido/z', totalCents: 1990 });
+    expect(sent[0].subject).toBe('Lu, seu acesso a Kit chegou');
+    expect(sent[0].html).toContain('Seu Pix foi confirmado');
+    expect(sent[0].text).toMatch(/R\$\s?19,90 no Pix/);
+  });
+
+  it('recuperação em inglês: valor em dólar e link de volta ao checkout no idioma e moeda do comprador', async () => {
+    sent.length = 0;
+    const order = {
+      id: 'o5', public_token: 'tok', total_cents: 1990, provider: 'stripe',
+      fx: { currency: 'usd', lang: 'en', subtotal: 364, discount: 0, total: 412, lines: [{ name: 'School Labels Pack', cents: 364 }, { name: 'Cover Bonus', cents: 48 }] },
+      customer: { name: 'john smith', email: 'john@x.com' }, checkout: { slug: '9359068', theme: {} },
+      items: [{ kind: 'main', name: 'Pack Etiquetas', product: null }, { kind: 'bump', name: 'Bônus Capas', product: null }],
+    };
+    expect(await sendRecoveryForOrder(order)).toBe(true);
+    const m = sent[0];
+    expect(m.subject).toBe('John, your order for School Labels Pack is pending');
+    expect(m.html).toContain('US$4.12');
+    expect(m.html).toContain('<b>School Labels Pack + Cover Bonus</b>');
+    expect(m.text).toContain('Complete my purchase: https://checkout.loja.com/c/9359068?lang=en&moeda=usd&utm_source=recovery&utm_medium=email');
+    expect(m.html + m.text).not.toMatch(/Pix|R\$|pedido/);
+    expect(m.headers['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click');
+  });
+
+  it('recuperação do Pix brasileiro não muda', async () => {
+    sent.length = 0;
+    const order = { id: 'o6', public_token: 'tok6', total_cents: 1990, provider: 'efi', fx: null, customer: { name: 'bia', email: 'bia@x.com' }, checkout: { slug: '1', theme: {} }, items: [{ kind: 'main', name: 'Kit', product: null }] };
+    await sendRecoveryForOrder(order, 2);
+    expect(sent[0].subject).toBe('Bia, ainda dá tempo de garantir Kit');
+    expect(sent[0].text).toContain('Pagar meu Pix: https://checkout.loja.com/pedido/tok6?utm_source=recovery');
   });
 });
 
