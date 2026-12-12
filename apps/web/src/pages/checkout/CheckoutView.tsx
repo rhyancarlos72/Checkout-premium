@@ -231,6 +231,9 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const bumpShown = (b: { price_cents: number; prices?: { usd?: number | null; eur?: number | null } }) => px(b.price_cents, fixedKey ? b.prices?.[fixedKey] : null);
   // preço "De" riscado: mantém a mesma porcentagem de desconto na outra moeda
   const cmpShown = (brlCompare: number, brlPrice: number, shownPrice: number) => (foreign && brlPrice > 0 ? Math.round((brlCompare * shownPrice) / brlPrice) : brlCompare);
+  // order bump no idioma do comprador (traduzido no painel); sem tradução, o texto em português
+  const bumpTitle = (b: { title: string; i18n?: Partial<Record<'es' | 'en', { title?: string; description?: string }>> | null }) => (lang !== 'pt' && b.i18n?.[lang]?.title) || b.title;
+  const bumpDesc = (b: { description: string | null; i18n?: Partial<Record<'es' | 'en', { title?: string; description?: string }>> | null }) => (lang !== 'pt' && b.i18n?.[lang]?.description) || b.description;
   const visibleBumps = foreign ? checkout.bumps.filter((b) => !b.recurring) : checkout.bumps; // assinatura mensal é só no Pix
   // 'stripe' = cartão internacional (dólar, euro…) na página segura da Stripe
   const [method, setMethod] = useState<'pix' | 'card' | 'stripe'>(foreign ? 'stripe' : 'pix');
@@ -509,7 +512,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
         <div key={b.id} className="animate-fade-in flex items-center justify-between gap-3 text-sm">
           <span className="flex min-w-0 items-center gap-2 text-ck-muted">
             <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand/15 text-brand"><Zap className="h-3 w-3" /></span>
-            <span className="truncate text-ck-text">{b.title}</span>
+            <span className="truncate text-ck-text">{bumpTitle(b)}</span>
           </span>
           <span className="shrink-0 tabular-nums">{money(bumpShown(b))}</span>
         </div>
@@ -888,8 +891,8 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                           {off > 0 && <span className="absolute -left-1.5 -top-1.5 rounded-full bg-[#e11d48] px-1.5 py-0.5 text-[10.5px] font-extrabold leading-none text-[#fff] shadow">-{off}%</span>}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="text-[14.5px] font-bold leading-snug">{b.title}</p>
-                          {b.description && <p className="mt-0.5 text-[12.5px] leading-snug text-ck-muted">{b.description}</p>}
+                          <p className="text-[14.5px] font-bold leading-snug">{bumpTitle(b)}</p>
+                          {bumpDesc(b) && <p className="mt-0.5 text-[12.5px] leading-snug text-ck-muted">{bumpDesc(b)}</p>}
                           <div className="mt-1.5 flex flex-wrap items-baseline gap-x-2">
                             {b.compare_at_cents ? <span className="text-[12px] text-ck-muted line-through">{money(cmpShown(b.compare_at_cents, b.price_cents, bumpShown(b)))}</span> : null}
                             <span className="text-[19px] font-extrabold leading-none tracking-tight text-brand">{money(bumpShown(b))}</span>
@@ -935,8 +938,8 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                     <span className="flex items-start gap-3">
                     {thumb(56, 'h-14 w-14 self-start')}
                     <span className="min-w-0 flex-1">
-                      <span className="block text-[13.5px] font-bold leading-snug">{b.title}</span>
-                      {b.description && <span className="mt-0.5 block text-[12px] leading-snug text-ck-muted">{b.description}</span>}
+                      <span className="block text-[13.5px] font-bold leading-snug">{bumpTitle(b)}</span>
+                      {bumpDesc(b) && <span className="mt-0.5 block text-[12px] leading-snug text-ck-muted">{bumpDesc(b)}</span>}
                       <span className="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
                         <span className="flex flex-wrap items-baseline gap-x-1.5">
                           {b.compare_at_cents ? <span className="text-[11.5px] text-ck-muted line-through">{money(cmpShown(b.compare_at_cents, b.price_cents, bumpShown(b)))}</span> : null}

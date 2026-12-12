@@ -493,6 +493,14 @@ const bumpSchema = z.object({
   // produto internacional: preço fixo do bump em dólar/euro (vazio = converte pela cotação)
   price_usd_cents: z.number().int().min(1).max(10_000_000).nullable().optional(),
   price_eur_cents: z.number().int().min(1).max(10_000_000).nullable().optional(),
+  // título e descrição em espanhol/inglês (comprador estrangeiro); vazio = português
+  i18n: z
+    .object({
+      es: z.object({ title: z.string().trim().max(120).optional(), description: z.string().max(600).optional() }).optional(),
+      en: z.object({ title: z.string().trim().max(120).optional(), description: z.string().max(600).optional() }).optional(),
+    })
+    .nullable()
+    .optional(),
 });
 crud('bumps', 'order_bumps', bumpSchema, '*, product:products(*)');
 

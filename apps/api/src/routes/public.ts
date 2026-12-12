@@ -104,6 +104,8 @@ export async function publicCheckoutData(slug: string) {
       image_url: b.image_url,
       // preços fixos em dólar/euro (produto internacional); vazio = converte pela cotação
       prices: { usd: b.price_usd_cents ?? null, eur: b.price_eur_cents ?? null },
+      // textos em espanhol/inglês (o checkout escolhe pelo idioma do comprador)
+      i18n: b.i18n ?? null,
       // assinatura mensal (Pix Automático): só aparece como assinatura quando está ligada em Integrações
       ...(subsOn && bumpIsRecurring(b) ? { recurring: true, monthly_cents: bumpMonthlyCents(b) } : {}),
     })),

@@ -314,7 +314,7 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
   const fxTotals = intl ? orderFx(checkout, q.lines, q.discountCents, cur) : null;
   if (intl && !fxTotals) throw new HttpError(400, 'Moeda indisponível no momento. Escolha outra moeda.');
   // lines = cada item com o valor na moeda (a página do pedido mostra igual ao checkout)
-  const fx = fxTotals ? { currency: cur, lang: input.lang ?? null, subtotal: fxTotals.subtotal, discount: fxTotals.discount, total: fxTotals.total, lines: q.lines.map((l, i) => ({ name: l.name, cents: fxTotals.items[i] })) } : null;
+  const fx = fxTotals ? { currency: cur, lang: input.lang ?? null, subtotal: fxTotals.subtotal, discount: fxTotals.discount, total: fxTotals.total, lines: q.lines.map((l, i) => ({ name: bumpName(checkout, l, input.lang), cents: fxTotals.items[i] })) } : null;
   if (card && onlyDigits(input.customer.document).length !== 11 && onlyDigits(input.customer.document).length !== 14) throw new HttpError(400, 'Informe um CPF válido para pagar com cartão');
   if (card?.provider === 'efi') {
     if (!input.card) throw new HttpError(400, 'Dados do cartão incompletos. Preencha o cartão novamente.');
@@ -1135,6 +1135,13 @@ export async function stripeOptionFor(orgId: string | null | undefined, product:
     // chave publicável (pública por natureza): com ela o cartão é digitado no próprio checkout
     pk: st.publishableKey || null,
   };
+}
+
+/** Nome do item no idioma do comprador (order bump traduzido no painel); senão o nome de sempre. */
+function bumpName(checkout: any, l: PriceLine, lang?: string | null) {
+  if (l.kind !== 'bump' || !lang || lang === 'pt') return l.name;
+  const b = checkout.bumps.find((x: any) => x.id === l.bump_id);
+  return b?.i18n?.[lang]?.title || l.name;
 }
 
 /** Totais do pedido na moeda escolhida (preço fixo do produto/bump quando houver; senão a cotação). */

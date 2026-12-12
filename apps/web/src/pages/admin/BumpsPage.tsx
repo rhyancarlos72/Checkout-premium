@@ -25,6 +25,7 @@ export interface Bump {
   recurring_price_cents?: number | null;
   price_usd_cents?: number | null;
   price_eur_cents?: number | null;
+  i18n?: Partial<Record<'es' | 'en', { title?: string; description?: string }>> | null;
   product?: { name: string; number?: number | null; recurring?: boolean; recurring_price_cents?: number | null };
 }
 
@@ -41,6 +42,11 @@ const schema = z.object({
   // produto internacional: preço fixo em dólar/euro (vazio = converte pela cotação)
   price_usd: z.string().optional(),
   price_eur: z.string().optional(),
+  // textos para o comprador estrangeiro (vazio = português)
+  title_es: z.string().max(120).optional(),
+  desc_es: z.string().max(600).optional(),
+  title_en: z.string().max(120).optional(),
+  desc_en: z.string().max(600).optional(),
 });
 
 export default function BumpsPage() {
@@ -105,6 +111,10 @@ function BumpForm({ bump, products, onClose, onSave }: { bump: Bump | null; prod
       monthly: centsToInput(bump?.recurring_price_cents),
       price_usd: centsToInput(bump?.price_usd_cents),
       price_eur: centsToInput(bump?.price_eur_cents),
+      title_es: bump?.i18n?.es?.title ?? '',
+      desc_es: bump?.i18n?.es?.description ?? '',
+      title_en: bump?.i18n?.en?.title ?? '',
+      desc_en: bump?.i18n?.en?.description ?? '',
     },
   });
   const e = formState.errors;
@@ -112,7 +122,7 @@ function BumpForm({ bump, products, onClose, onSave }: { bump: Bump | null; prod
     <Modal open onClose={onClose} title={bump ? 'Editar order bump' : 'Novo order bump'}>
       <form
         className="space-y-4"
-        onSubmit={handleSubmit(async ({ price, compare, recurring: _r, monthly: _m, price_usd, price_eur, ...v }) => {
+        onSubmit={handleSubmit(async ({ price, compare, recurring: _r, monthly: _m, price_usd, price_eur, title_es, desc_es, title_en, desc_en, ...v }) => {
           setError(null);
           try {
             await onSave({
@@ -121,6 +131,17 @@ function BumpForm({ bump, products, onClose, onSave }: { bump: Bump | null; prod
               price_cents: parseMoney(price),
               compare_at_cents: compare ? parseMoney(compare) || null : null,
               description: v.description || null,
+              // traduções: só as preenchidas (vazio = o estrangeiro vê em português)
+              ...(superAdmin
+                ? {
+                    i18n: (() => {
+                      const pick = (title?: string, description?: string) => (title?.trim() || description?.trim() ? { ...(title?.trim() ? { title: title.trim() } : {}), ...(description?.trim() ? { description: description.trim() } : {}) } : undefined);
+                      const es = pick(title_es, desc_es);
+                      const en = pick(title_en, desc_en);
+                      return es || en ? { ...(es ? { es } : {}), ...(en ? { en } : {}) } : null;
+                    })(),
+                  }
+                : {}),
               ...(superAdmin ? { price_usd_cents: price_usd ? parseMoney(price_usd) || null : null, price_eur_cents: price_eur ? parseMoney(price_eur) || null : null } : {}),
               // só o Super Admin vê a opção; produtor não envia (o servidor recusa)
             });
@@ -160,6 +181,15 @@ function BumpForm({ bump, products, onClose, onSave }: { bump: Bump | null; prod
               <Field label="Preço fixo em €"><Input {...register('price_eur')} inputMode="decimal" placeholder="Automático" /></Field>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-sky-900/80">Vale quando o checkout é de um produto internacional e o comprador vê dólar ou euro. Vazio = o preço em reais é convertido pela cotação do dia.</p>
+            <div className="mt-3 space-y-3 border-t border-sky-200 pt-3">
+              <p className="text-xs font-semibold text-sky-900">🇪🇸 Español</p>
+              <Field label="Título em espanhol"><Input {...register('title_es')} placeholder="Ej.: Actualizaciones de por vida" /></Field>
+              <Field label="Descrição em espanhol"><Textarea {...register('desc_es')} rows={2} /></Field>
+              <p className="text-xs font-semibold text-sky-900">🇺🇸 English</p>
+              <Field label="Título em inglês"><Input {...register('title_en')} placeholder="Ex.: Lifetime updates" /></Field>
+              <Field label="Descrição em inglês"><Textarea {...register('desc_en')} rows={2} /></Field>
+              <p className="text-xs leading-relaxed text-sky-900/80">O comprador de fora vê o bump no idioma que escolheu no checkout. Vazio = aparece em português.</p>
+            </div>
           </div>
         )}
         <Controller control={control} name="image_url" render={({ field }) => <ImageUpload kind="thumb" label="Imagem" value={field.value} onChange={field.onChange} />} />

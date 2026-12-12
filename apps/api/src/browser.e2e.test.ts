@@ -760,6 +760,7 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
     const g = db.settings.find((x) => x.key === 'gateways')!;
     g.value = { ...g.value, stripe: { secretKey: 'sk_test_fake', enabled: true, rates: { usd: 5.4, eur: 6 }, margin: 0, autoRates: false } };
     db.products.find((x) => x.number === 1001)!.international = true;
+    db.order_bumps[0].i18n = { es: { title: 'Bono Portadas', description: 'Portadas listas.' } };
     await (await import('./services/gateways.js')).refreshGateways(true);
     (await import('./services/orders.js')).clearCheckoutCache();
   });
@@ -767,6 +768,7 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
     const g = db.settings.find((x) => x.key === 'gateways')!;
     delete g.value.stripe;
     delete db.products.find((x) => x.number === 1001)!.international;
+    delete db.order_bumps[0].i18n;
     await (await import('./services/gateways.js')).refreshGateways(true);
     (await import('./services/orders.js')).clearCheckoutCache();
   });
@@ -791,6 +793,8 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
       expect(body).toMatch(price);
       expect(body).not.toContain('R$');
       expect(await p.getByRole('button', { name: buy }).count()).toBeGreaterThan(0);
+      // order bump traduzido: espanhol vê o título em espanhol; inglês sem tradução vê o original
+      expect(body).toContain(locale === 'es-ES' ? 'Bono Portadas' : 'Bônus Capas');
       if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/internacional-${locale}.png` });
       expect(errors).toEqual([]);
       await ctx.close();

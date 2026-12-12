@@ -44,7 +44,7 @@ export interface PublicCheckout {
   fields: { phone: boolean; document: boolean };
   tracking: { metaPixelId: string | null };
   product: { name: string; number?: number | null; description: string | null; image_url: string | null };
-  bumps: { id: string; title: string; description: string | null; price_cents: number; compare_at_cents: number | null; image_url: string | null; recurring?: boolean; monthly_cents?: number; prices?: { usd?: number | null; eur?: number | null } }[];
+  bumps: { id: string; title: string; description: string | null; price_cents: number; compare_at_cents: number | null; image_url: string | null; recurring?: boolean; monthly_cents?: number; prices?: { usd?: number | null; eur?: number | null }; i18n?: Partial<Record<'es' | 'en', { title?: string; description?: string }>> | null }[];
   store: { name: string; supportEmail: string; document: string };
   /** formas além do Pix (cartão só quando liberado pela plataforma) */
   /** Clube (área de membros recorrente): mensalidade, plano à venda e se o débito é automático (Pix Automático) */

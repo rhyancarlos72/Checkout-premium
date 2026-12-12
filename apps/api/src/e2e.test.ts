@@ -1699,11 +1699,14 @@ describe('marketplace multiusuário', () => {
     expect(pub2.payment.stripe).toMatchObject({ rates: { usd: 5.4, eur: 6 }, margin: 5, default: 'eur', prices: { usd: null, eur: 900 } });
     expect(pub2.bumps[0]).toMatchObject({ price_cents: 990, prices: { usd: null, eur: null } });
     const BUMP = '00000000-0000-4000-8000-0000000000b1';
+    // bump traduzido no painel: o espanhol vê o título em espanhol (no checkout e no pedido)
+    expect((await as('owner', 'PUT', `/api/admin/bumps/${BUMP}`, { i18n: { es: { title: 'Bono Portadas', description: 'Portadas listas.' } } })).status).toBe(200);
+    expect((await api('GET', '/api/public/checkouts/8931442')).body.bumps[0].i18n).toEqual({ es: { title: 'Bono Portadas', description: 'Portadas listas.' } });
     const eu = await intl('8931442', 'eu2@es.com', { currency: 'eur', lang: 'es', bump_ids: [BUMP] });
     expect(eu.status).toBe(201);
     const oEu = db.orders.find((x) => x.public_token === eu.body.token)!;
     // produto: € 9,00 (fixo) + bump: R$ 9,90 ÷ 6,00 × 1,05 = € 1,74 (arredondado para cima) = € 10,74; no painel continua em reais
-    expect(oEu).toMatchObject({ total_cents: 1999 + 990, fx: { currency: 'eur', lang: 'es', subtotal: 1074, total: 1074, lines: [{ cents: 900 }, { cents: 174 }] } });
+    expect(oEu).toMatchObject({ total_cents: 1999 + 990, fx: { currency: 'eur', lang: 'es', subtotal: 1074, total: 1074, lines: [{ cents: 900 }, { name: 'Bono Portadas', cents: 174 }] } });
     const sEu = stripeSessions.get(oEu.provider_charge_id)!;
     expect(sEu.form.get('line_items[0][price_data][currency]')).toBe('eur');
     expect(sEu.form.get('line_items[0][price_data][unit_amount]')).toBe('1074');
@@ -1775,6 +1778,7 @@ describe('marketplace multiusuário', () => {
 
     for (const k of ['intl_currency', 'price_eur_cents']) delete db.products.find((x) => x.id === P1)![k];
     delete db.order_bumps.find((b) => b.id === BUMP)!.price_usd_cents;
+    delete db.order_bumps.find((b) => b.id === BUMP)!.i18n;
 
     await as('owner', 'PUT', '/api/admin/gateways/stripe', { enabled: false });
     expect((await api('GET', '/api/public/checkouts/8931442')).body.payment.stripe).toBeNull();
