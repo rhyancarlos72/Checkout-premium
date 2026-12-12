@@ -227,6 +227,10 @@ const productSchema = z.object({
   club: z.boolean().optional(),
   // internacional: checkout no idioma do comprador e opção de pagamento pela Stripe (só vendas da Prime)
   international: z.boolean().optional(),
+  // moeda padrão para estrangeiros ('auto' = pelo país do navegador) e preços fixos opcionais (centavos)
+  intl_currency: z.enum(['auto', 'usd', 'eur', 'brl']).optional(),
+  price_usd_cents: z.number().int().min(50, 'Preço mínimo de US$ 0,50').max(10_000_000).nullable().optional(),
+  price_eur_cents: z.number().int().min(50, 'Preço mínimo de € 0,50').max(10_000_000).nullable().optional(),
 });
 // Assinatura (Pix Automático): só o Super Admin liga (vendas da Prime); banco sem o SQL → os campos novos são ignorados
 const subsColumns: Record<string, boolean> = {};
@@ -486,6 +490,9 @@ const bumpSchema = z.object({
   // assinatura mensal por Pix Automático (só a Prime): valor de cada mês (vazio = o mesmo preço)
   recurring: z.boolean().optional(),
   recurring_price_cents: z.number().int().min(100, 'Mensalidade mínima de R$ 1,00').nullable().optional(),
+  // produto internacional: preço fixo do bump em dólar/euro (vazio = converte pela cotação)
+  price_usd_cents: z.number().int().min(1).max(10_000_000).nullable().optional(),
+  price_eur_cents: z.number().int().min(1).max(10_000_000).nullable().optional(),
 });
 crud('bumps', 'order_bumps', bumpSchema, '*, product:products(*)');
 
@@ -1085,8 +1092,11 @@ adminRouter.get('/gateways', async (_req, res) => {
         ready: st.enabled,
         key_hint: gwMask(st.secretKey),
         live: st.live,
-        currency: st.currency,
-        rate: st.rate || null,
+        rates: st.rates,
+        margin: st.margin,
+        autoRates: st.autoRates,
+        ratesAt: st.ratesAt,
+        ratesSource: st.ratesSource,
         account: st.account,
         hasWebhook: Boolean(st.webhookSecret),
         webhookAt: st.webhookAt,
@@ -1287,27 +1297,32 @@ adminRouter.put('/gateways/stripe', async (req, res) => {
     .object({
       secretKey: z.string().trim().max(300).optional(),
       enabled: z.boolean().optional(),
-      currency: z.enum(['brl', 'usd', 'eur']).optional(),
-      rate: z.number().positive().max(100).nullable().optional(),
+      // cotação manual (quantos reais vale 1 US$/€), margem % e atualização automática pelo Banco Central
+      rates: z.object({ usd: z.number().positive().max(100).nullable().optional(), eur: z.number().positive().max(100).nullable().optional() }).optional(),
+      margin: z.number().min(0).max(50).optional(),
+      autoRates: z.boolean().optional(),
     })
     .parse(req.body);
   const key = b.secretKey || '';
   if (key && !/^(sk|rk)_(live|test)_[A-Za-z0-9]{10,}$/.test(key)) throw new HttpError(400, 'Cole a chave secreta da Stripe (começa com sk_live_ ou sk_test_). A chave publicável (pk_) não serve aqui.');
   const account = key ? await stripe.readAccount(key) : null; // chave errada para aqui (nada é salvo)
   const cur = stripeConfig();
-  const currency = (b.currency ?? cur.currency) as 'brl' | 'usd' | 'eur';
-  const rate = b.rate === undefined ? cur.rate : b.rate ?? 0;
   const enabled = b.enabled ?? cur.switchedOn;
   if (enabled && !key && !cur.configured) throw new HttpError(400, 'Cole a chave secreta da Stripe antes de ligar');
-  if (enabled && currency !== 'brl' && !(rate > 0)) throw new HttpError(400, `Informe quantos reais vale 1 ${currency.toUpperCase()} para converter os preços`);
+  // cotação digitada à mão: vale até a próxima atualização automática (se ligada)
+  const ratesChanged = b.rates && (b.rates.usd !== undefined || b.rates.eur !== undefined) && (b.rates.usd !== cur.rates.usd || b.rates.eur !== cur.rates.eur);
   await patchGateways((g) => ({
     ...g,
     stripe: {
       ...g.stripe,
       ...(key ? { secretKey: key, account: { ...account!, live: key.includes('_live_') }, webhookId: undefined, webhookSecret: undefined, webhookAt: undefined } : {}),
       enabled,
-      currency,
-      rate: rate || undefined,
+      ...(b.rates ? { rates: { usd: b.rates.usd === undefined ? cur.rates.usd : b.rates.usd, eur: b.rates.eur === undefined ? cur.rates.eur : b.rates.eur } } : {}),
+      ...(ratesChanged ? { ratesAt: new Date().toISOString(), ratesSource: 'manual' as const } : {}),
+      ...(b.margin !== undefined ? { margin: b.margin } : {}),
+      ...(b.autoRates !== undefined ? { autoRates: b.autoRates } : {}),
+      currency: undefined,
+      rate: undefined,
     },
   }));
   clearCheckoutCache();
@@ -1321,6 +1336,18 @@ adminRouter.put('/gateways/stripe', async (req, res) => {
     }
   }
   res.json({ ok: true, message: `${key ? `Conta Stripe conectada${account?.name ? `: ${account.name}` : ''} (${account?.country || '?'}, ${key.includes('_live_') ? 'produção' : 'teste'}).` : 'Stripe atualizada.'}${webhook}${enabled ? ' Opção "Internacional" ligada no checkout.' : ''}` });
+});
+
+/** Busca agora a cotação oficial do dólar e do euro (PTAX do Banco Central). */
+adminRouter.post('/gateways/stripe/rates', async (_req, res) => {
+  const { updateRatesFromBcb } = await import('../services/currency.js');
+  try {
+    const r = await updateRatesFromBcb();
+    const f = (v: number) => v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+    res.json({ ok: true, rates: { usd: r.usd, eur: r.eur }, message: `Cotação de hoje (Banco Central): US$ 1 = R$ ${f(r.usd)} · € 1 = R$ ${f(r.eur)}` });
+  } catch (e: any) {
+    throw new HttpError(502, `Não consegui buscar a cotação no Banco Central (${String(e?.message ?? e).slice(0, 120)}). Digite a cotação à mão.`);
+  }
 });
 
 adminRouter.post('/gateways/stripe/webhook', async (_req, res) => {

@@ -39,10 +39,18 @@ export interface GatewaySettings {
   stripe?: {
     secretKey?: string;
     enabled?: boolean;
-    /** moeda cobrada: 'brl' = preço em reais (a Stripe pode mostrar na moeda do cliente); 'usd'/'eur' = convertido pela cotação abaixo */
+    /** (antigo) moeda única cobrada; hoje o comprador escolhe a moeda. Lido só para aproveitar a cotação antiga. */
     currency?: 'brl' | 'usd' | 'eur';
-    /** quantos reais vale 1 unidade da moeda (ex.: 5.40 = US$ 1 custa R$ 5,40). Só para usd/eur. */
+    /** (antigo) cotação da moeda acima */
     rate?: number;
+    /** quantos reais vale 1 US$ e 1 € (ex.: usd 5.40 = US$ 1 custa R$ 5,40) */
+    rates?: { usd?: number | null; eur?: number | null };
+    /** margem % somada ao preço convertido (cobre a taxa de conversão). Padrão 5 */
+    margin?: number;
+    /** atualiza a cotação sozinho todo dia pelo Banco Central (padrão: ligado) */
+    autoRates?: boolean;
+    ratesAt?: string;
+    ratesSource?: 'bcb' | 'manual';
     webhookId?: string;
     webhookSecret?: string;
     webhookAt?: string;
@@ -120,17 +128,24 @@ export function pixAutoConfig() {
 export function stripeConfig() {
   const st = snap.stripe ?? {};
   const secretKey = st.secretKey || '';
-  const currency = st.currency === 'usd' || st.currency === 'eur' ? st.currency : 'brl';
-  const rate = Number(st.rate) > 0 ? Number(st.rate) : 0;
-  // moeda estrangeira sem cotação não dá para cobrar: fica desligada até informar a cotação
-  const ready = Boolean(secretKey) && (currency === 'brl' || rate > 0);
+  const pos = (v: unknown) => (Number(v) > 0 ? Number(v) : null);
+  // cotação: a nova (dólar e euro) ou a antiga de moeda única, para não perder o que já foi digitado
+  const rates = {
+    usd: pos(st.rates?.usd) ?? (st.currency === 'usd' ? pos(st.rate) : null),
+    eur: pos(st.rates?.eur) ?? (st.currency === 'eur' ? pos(st.rate) : null),
+  };
+  const margin = st.margin === undefined || st.margin === null ? 5 : Math.max(0, Math.min(50, Number(st.margin) || 0));
   return {
     secretKey,
     configured: Boolean(secretKey),
-    enabled: Boolean(st.enabled) && ready,
+    // sem cotação o checkout cobra em reais; US$/€ aparecem quando há cotação ou preço fixo
+    enabled: Boolean(st.enabled) && Boolean(secretKey),
     switchedOn: Boolean(st.enabled),
-    currency,
-    rate,
+    rates,
+    margin,
+    autoRates: st.autoRates !== false,
+    ratesAt: st.ratesAt ?? null,
+    ratesSource: st.ratesSource ?? null,
     live: secretKey.startsWith('sk_live_') || secretKey.startsWith('rk_live_'),
     webhookSecret: st.webhookSecret || '',
     webhookId: st.webhookId || '',

@@ -32,6 +32,8 @@ const schema = z.object({
   WOOVI_API_URL: z.string().url().default('https://api.openpix.com.br'),
   /** API da Stripe (trocada só nos testes) */
   STRIPE_API_URL: z.string().url().default('https://api.stripe.com/v1'),
+  /** Cotação oficial do dólar/euro (PTAX do Banco Central); trocada só nos testes */
+  BCB_API_URL: z.string().url().default('https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata'),
   /** Valor que você configura como "Authorization" do webhook no painel Woovi (opcional, recomendado) */
   WOOVI_WEBHOOK_SECRET: z.string().optional(),
 

@@ -1,4 +1,5 @@
 import { ensureMemberAccess, membersLink } from './members.js';
+import { foreignTotals, type Cur } from './currency.js';
 import { assertCanSell, isOwnerOrg, orgInfo, orgOfOrder, runAsOrg, withOrderOrg } from '../lib/tenant.js';
 import type { CreateChargeInput, CreatedCharge, PixProvider, SplitSpec } from '../providers/types.js';
 import { feeFieldsFor } from './fees.js';
@@ -44,6 +45,9 @@ export const createOrderSchema = z.object({
   /** forma de pagamento escolhida no checkout (padrão Pix) */
   /** 'stripe' = cartão internacional (dólar, euro…) na página segura da Stripe */
   payment_method: z.enum(['pix', 'card', 'stripe']).optional().default('pix'),
+  /** Stripe: moeda que o comprador escolheu no checkout (o servidor recalcula o valor) e idioma da página */
+  currency: z.enum(['brl', 'usd', 'eur']).optional(),
+  lang: z.enum(['pt', 'en', 'es']).optional(),
   /** cartão Efí: token gerado NO NAVEGADOR pela biblioteca oficial (o número do cartão nunca chega aqui) */
   card: z
     .object({
@@ -303,6 +307,12 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
   const card = method === 'card' ? await cardAllowed(checkout.org_id) : null;
   // Stripe: só produtos da Prime (a conta Stripe é da Prime; não recebe em nome de produtores)
   const intl = method === 'stripe' ? await stripeAllowed(checkout.org_id, checkout.product) : null;
+  // valor na moeda do comprador (US$/€/R$), recalculado aqui com a cotação e os preços fixos — nunca vem pronto do navegador
+  const cur: Cur = input.currency ?? 'brl';
+  const fxTotals = intl ? orderFx(checkout, q.lines, q.discountCents, cur) : null;
+  if (intl && !fxTotals) throw new HttpError(400, 'Moeda indisponível no momento. Escolha outra moeda.');
+  // lines = cada item com o valor na moeda (a página do pedido mostra igual ao checkout)
+  const fx = fxTotals ? { currency: cur, lang: input.lang ?? null, subtotal: fxTotals.subtotal, discount: fxTotals.discount, total: fxTotals.total, lines: q.lines.map((l, i) => ({ name: l.name, cents: fxTotals.items[i] })) } : null;
   if (card && onlyDigits(input.customer.document).length !== 11 && onlyDigits(input.customer.document).length !== 14) throw new HttpError(400, 'Informe um CPF válido para pagar com cartão');
   if (card?.provider === 'efi') {
     if (!input.card) throw new HttpError(400, 'Dados do cartão incompletos. Preencha o cartão novamente.');
@@ -352,6 +362,7 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
         // comissão da plataforma calculada no servidor e congelada no pedido (R$ 0,00 para a Prime)
         ...(await feeFieldsFor(checkout.org_id ?? null, q.lines, q.totalCents)),
         ...(card || intl ? { payment_method: 'card' } : {}),
+        ...(fx ? { fx } : {}),
       })
       .select('id, number, public_token, created_at')
       .single(),
@@ -442,7 +453,7 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
           method: intl ? 'card' : (method as 'pix' | 'card'),
           cardInstallments: card?.maxInstallments,
           // Stripe: depois de pagar (ou desistir) o cliente volta para a página do pedido
-          ...(intl ? { returnUrl: `${env.PUBLIC_URL}/pedido/${order.public_token}` } : {}),
+          ...(intl ? { returnUrl: `${env.PUBLIC_URL}/pedido/${order.public_token}`, foreign: { currency: cur, amountCents: fx!.total } } : {}),
           split: ownerSale ? null : await splitFor(order.id), // venda de produtor: a parte dele vai direto para o recebedor dele
         });
     if (subLines.length) await createSubscriptionForOrder({ orderId: order.id, orgId: checkout.org_id ?? null, customerId: customer.id, lines: q.lines, recId: (charge as any).recId ?? null, plan: checkout.club_plan ?? null });
@@ -486,6 +497,7 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
         pix_code: charge.pixCode || null,
         pix_qr_image: qrImage,
         payment_method: intl ? 'card' : method,
+        intl: fx, // mesmo formato da página do pedido (GET /orders/:token)
         card_url: charge.cardUrl ?? null,
         expires_at: expiresAt,
         paid_at: null,
@@ -494,7 +506,7 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
         content_ids: [productCode(checkout.product.number)].filter(Boolean),
         external_id: tracking.external_id || tracking.pt_xid || customer.id,
         customer: { name: input.customer.name, email: input.customer.email, phone: onlyDigits(input.customer.phone) || null },
-        checkout: { slug: checkout.slug, name: checkout.name, theme: checkout.theme, metaPixelId: checkout.tracking?.metaPixelId ?? null },
+        checkout: { slug: checkout.slug, name: checkout.name, theme: checkout.theme, metaPixelId: checkout.tracking?.metaPixelId ?? null, international: Boolean(checkout.product?.international) },
         purchase_event_id: (tracking as any).purchase_event_id ?? null,
         delivery: [],
       },
@@ -1108,8 +1120,25 @@ async function stripeAllowed(orgId: string | null | undefined, product: { intern
 export async function stripeOptionFor(orgId: string | null | undefined, product: { international?: boolean | null } | null | undefined) {
   const st = stripeConfig();
   if (!product?.international || !st.enabled || !(await isOwnerOrg(orgId))) return null;
-  // moeda e cotação são públicas: o checkout mostra o preço em US$/€ para o comprador de fora
-  return { currency: st.currency, rate: st.currency === 'brl' ? null : st.rate };
+  // cotação, margem e preços fixos são públicos: o checkout mostra o preço em US$/€ com a mesma conta do servidor
+  const p = product as any;
+  return {
+    rates: st.rates,
+    margin: st.margin,
+    default: (['usd', 'eur', 'brl'].includes(p.intl_currency) ? p.intl_currency : 'auto') as Cur | 'auto',
+    prices: { usd: p.price_usd_cents ?? null, eur: p.price_eur_cents ?? null },
+  };
+}
+
+/** Totais do pedido na moeda escolhida (preço fixo do produto/bump quando houver; senão a cotação). */
+function orderFx(checkout: any, lines: PriceLine[], discountCents: number, cur: Cur) {
+  const st = stripeConfig();
+  const key = cur === 'usd' ? 'price_usd_cents' : cur === 'eur' ? 'price_eur_cents' : null;
+  const items = lines.map((l) => ({
+    brl: l.price_cents,
+    fixed: !key ? null : l.kind === 'main' ? checkout.product?.[key] : checkout.bumps.find((b: any) => b.id === l.bump_id)?.[key],
+  }));
+  return foreignTotals(items, discountCents, cur, { rates: st.rates, margin: st.margin });
 }
 
 /** Cartão aparece no checkout? (mesma regra do servidor, sem lançar erro) */

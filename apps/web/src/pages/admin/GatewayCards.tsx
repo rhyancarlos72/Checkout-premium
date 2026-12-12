@@ -17,8 +17,11 @@ interface Gateways {
     ready: boolean;
     key_hint: string;
     live: boolean;
-    currency: 'brl' | 'usd' | 'eur';
-    rate: number | null;
+    rates: { usd: number | null; eur: number | null };
+    margin: number;
+    autoRates: boolean;
+    ratesAt: string | null;
+    ratesSource: 'bcb' | 'manual' | null;
     account: { id?: string; country?: string; currency?: string; name?: string; live?: boolean; chargesEnabled?: boolean } | null;
     hasWebhook: boolean;
     webhookAt: string | null;
@@ -110,19 +113,37 @@ function StripeCard({ data, toast, onSaved }: { data: NonNullable<Gateways['stri
   const [key, setKey] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [enabled, setEnabled] = useState(data.enabled);
-  const [currency, setCurrency] = useState(data.currency);
-  const [rate, setRate] = useState(data.rate ? String(data.rate).replace('.', ',') : '');
+  // cotação: quantos reais vale 1 US$ e 1 € (o checkout converte os preços para quem é de fora)
+  const toInput = (v: number | null | undefined) => (v ? String(v).replace('.', ',') : '');
+  const [usd, setUsd] = useState(toInput(data.rates?.usd));
+  const [eur, setEur] = useState(toInput(data.rates?.eur));
+  const [margin, setMargin] = useState(String(data.margin ?? 5).replace('.', ','));
+  const [autoRates, setAutoRates] = useState(data.autoRates ?? true);
+  const num = (v: string) => Number(v.replace(',', '.'));
   const done = { onSuccess: (r: { ok?: boolean; message: string }) => ((r.ok === false ? toast.err : toast.ok)(r.message), onSaved()), onError: (e: unknown) => toast.err(e instanceof ApiError ? e.message : 'Erro') };
   const save = useMutation({
     mutationFn: () => {
-      const r = Number(rate.replace(',', '.'));
-      return adminApi.put<{ message: string }>('/gateways/stripe', { secretKey: key.trim() || undefined, enabled, currency, rate: currency === 'brl' ? null : r > 0 ? r : null });
+      return adminApi.put<{ message: string }>('/gateways/stripe', {
+        secretKey: key.trim() || undefined,
+        enabled,
+        rates: { usd: num(usd) > 0 ? num(usd) : null, eur: num(eur) > 0 ? num(eur) : null },
+        margin: Math.max(0, Math.min(50, num(margin) || 0)),
+        autoRates,
+      });
     },
     ...done,
     onSuccess: (r: { message: string }) => (setKey(''), done.onSuccess(r)),
   });
   const test = useMutation({ mutationFn: () => adminApi.post<{ ok: boolean; message: string }>('/gateways/stripe/test'), ...done });
   const hook = useMutation({ mutationFn: () => adminApi.post<{ message: string }>('/gateways/stripe/webhook'), ...done });
+  // cotação oficial de hoje (Banco Central): preenche os campos e já salva
+  const bcb = useMutation({
+    mutationFn: () => adminApi.post<{ message: string; rates: { usd: number; eur: number } }>('/gateways/stripe/rates'),
+    onSuccess: (r) => (setUsd(toInput(r.rates.usd)), setEur(toInput(r.rates.eur)), toast.ok(r.message), onSaved()),
+    onError: done.onError,
+  });
+  // exemplo ao vivo: produto de R$ 19,99
+  const example = (rate: string, sym: string) => (num(rate) > 0 ? `R$ 19,99 → ${sym} ${(Math.ceil((1999 / num(rate)) * (1 + (num(margin) || 0) / 100)) / 100).toFixed(2).replace('.', ',')}` : 'Sem cotação: essa moeda não aparece (a não ser com preço fixo no produto)');
   const a = data.account;
   return (
     <div className="rounded-2xl border border-zinc-200 bg-white p-5 lg:col-span-2">
@@ -149,18 +170,24 @@ function StripeCard({ data, toast, onSaved }: { data: NonNullable<Gateways['stri
             <button type="button" onClick={() => setShowKey((v) => !v)} className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-zinc-400" aria-label={showKey ? 'Ocultar' : 'Mostrar'}>{showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button>
           </div>
         </Field>
-        <Field label="Moeda cobrada" hint={currency === 'brl' ? 'Preço em reais; a Stripe pode mostrar na moeda do cliente (ative "Adaptive Pricing" no painel da Stripe).' : 'O preço em reais é convertido pela cotação ao lado.'}>
-          <select value={currency} onChange={(e) => setCurrency(e.target.value as 'brl' | 'usd' | 'eur')} className="h-10 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm">
-            <option value="brl">Reais (R$) com conversão da Stripe</option>
-            <option value="usd">Dólar (US$)</option>
-            <option value="eur">Euro (€)</option>
-          </select>
-        </Field>
-        {currency !== 'brl' && (
-          <Field label={`Cotação: quantos reais vale 1 ${currency === 'usd' ? 'US$' : '€'}`} hint={`Ex.: 5,40 → produto de R$ 19,99 sai por ${currency === 'usd' ? 'US$' : '€'} ${(Math.ceil(1999 / 5.4) / 100).toFixed(2).replace('.', ',')}`}>
-            <Input value={rate} onChange={(e) => setRate(e.target.value.replace(/[^\d,.]/g, ''))} inputMode="decimal" placeholder="5,40" />
-          </Field>
-        )}
+      </div>
+      <div className="mt-4 rounded-xl border border-sky-200 bg-sky-50/50 p-4">
+        <p className="text-sm font-semibold text-zinc-900">Moeda do comprador estrangeiro</p>
+        <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">
+          Nos produtos internacionais, quem é de fora vê o preço em dólar ou euro (pode trocar no topo do checkout) e paga nessa moeda; a Stripe deposita em reais. No painel o pedido continua em reais.
+        </p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+          <Field label="Cotação: R$ por US$ 1" hint={example(usd, 'US$')}><Input value={usd} onChange={(e) => setUsd(e.target.value.replace(/[^\d,.]/g, ''))} inputMode="decimal" placeholder="5,40" /></Field>
+          <Field label="Cotação: R$ por € 1" hint={example(eur, '€')}><Input value={eur} onChange={(e) => setEur(e.target.value.replace(/[^\d,.]/g, ''))} inputMode="decimal" placeholder="6,20" /></Field>
+          <Field label="Margem (%)" hint="Somada ao preço convertido, para cobrir a taxa de conversão. Sugestão: 5"><Input value={margin} onChange={(e) => setMargin(e.target.value.replace(/[^\d,.]/g, ''))} inputMode="decimal" placeholder="5" /></Field>
+        </div>
+        <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+          <label className="flex items-center gap-2 text-sm font-medium text-zinc-700">
+            <input type="checkbox" checked={autoRates} onChange={(e) => setAutoRates(e.target.checked)} className="h-4 w-4 accent-blue-600" /> Atualizar a cotação sozinho todo dia (Banco Central)
+          </label>
+          <Button variant="secondary" className="sm:ml-auto" loading={bcb.isPending} onClick={() => bcb.mutate()}><RefreshCw className="h-4 w-4" /> Buscar cotação de hoje</Button>
+        </div>
+        {data.ratesAt && <p className="mt-2 text-xs text-zinc-500">Última cotação: {dateTime(data.ratesAt)} · {data.ratesSource === 'bcb' ? 'Banco Central (PTAX)' : 'digitada no painel'}</p>}
       </div>
       <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
         <label className="flex items-center gap-2 text-sm font-medium text-zinc-700">

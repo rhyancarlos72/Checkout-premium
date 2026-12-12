@@ -737,11 +737,11 @@ describe.skipIf(!RUN)('cartão pela Efí no checkout', () => {
   }
 });
 
-describe.skipIf(!RUN)('produto internacional: idioma do comprador', () => {
-  // liga a Stripe (em dólar) e marca o produto como internacional só durante este bloco
+describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () => {
+  // liga a Stripe (dólar 5,40, euro 6,00, sem margem) e marca o produto como internacional só durante este bloco
   beforeAll(async () => {
     const g = db.settings.find((x) => x.key === 'gateways')!;
-    g.value = { ...g.value, stripe: { secretKey: 'sk_test_fake', enabled: true, currency: 'usd', rate: 5.4 } };
+    g.value = { ...g.value, stripe: { secretKey: 'sk_test_fake', enabled: true, rates: { usd: 5.4, eur: 6 }, margin: 0, autoRates: false } };
     db.products.find((x) => x.number === 1001)!.international = true;
     await (await import('./services/gateways.js')).refreshGateways(true);
     (await import('./services/orders.js')).clearCheckoutCache();
@@ -753,8 +753,9 @@ describe.skipIf(!RUN)('produto internacional: idioma do comprador', () => {
     await (await import('./services/gateways.js')).refreshGateways(true);
     (await import('./services/orders.js')).clearCheckoutCache();
   });
-  for (const [locale, namePh, buy] of [['en-US', 'Your full name', 'Complete purchase'], ['es-ES', 'Tu nombre completo', 'Finalizar compra']] as const) {
-    it(`comprador ${locale}: textos no idioma, só cartão internacional, sem telefone, preço em US$`, async () => {
+  // EUA → US$ 3.71 (19,99 ÷ 5,40); Espanha (zona do euro) → € 3,34 (19,99 ÷ 6,00)
+  for (const [locale, namePh, buy, price] of [['en-US', 'Your full name', 'Complete purchase', /\$3\.71/], ['es-ES', 'Tu nombre completo', 'Finalizar compra', /3,34\s?€/]] as const) {
+    it(`comprador ${locale}: textos no idioma, só cartão internacional, sem telefone, moeda do país`, async () => {
       const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale });
       const p = await ctx.newPage();
       const errors: string[] = [];
@@ -764,25 +765,44 @@ describe.skipIf(!RUN)('produto internacional: idioma do comprador', () => {
       expect(await p.locator('html').getAttribute('lang')).toMatch(new RegExp(`^${locale.slice(0, 2)}`));
       expect(await p.getByRole('button', { name: 'Pix' }).count()).toBe(0);
       expect(await p.getByPlaceholder('(00) 00000-0000').count()).toBe(0);
-      const body = await p.locator('body').innerText();
-      expect(body).toMatch(/3[.,]71/); // R$ 19,99 ÷ 5,4 = US$ 3.71 (espanhol usa vírgula)
+      // texto da página sem as opções dos seletores (a opção "R$ BRL" fica lá para quem quiser trocar)
+      const body = await p.evaluate(() => {
+        const c = document.body.cloneNode(true) as HTMLElement;
+        c.querySelectorAll('select').forEach((el) => el.remove());
+        return c.textContent ?? '';
+      });
+      expect(body).toMatch(price);
       expect(body).not.toContain('R$');
       expect(await p.getByRole('button', { name: buy }).count()).toBeGreaterThan(0);
-      if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/internacional-${locale}.png`, fullPage: true });
+      if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/internacional-${locale}.png` });
       expect(errors).toEqual([]);
       await ctx.close();
-      ok(`[${locale}] checkout internacional no idioma do comprador, sem Pix e sem telefone, preço US$ 3.71`);
+      ok(`[${locale}] checkout internacional no idioma e na moeda do comprador, sem Pix e sem telefone`);
     });
   }
-  it('comprador brasileiro do produto internacional continua com o checkout em português e Pix', async () => {
+  it('brasileiro troca o idioma e a moeda no topo: português (Pix, R$) → English (US$) → Euro; a escolha fica no link', async () => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'pt-BR' });
     const p = await ctx.newPage();
     await p.goto(`${base}/checkout?produto_id=8931442`);
     await p.getByPlaceholder('Seu nome completo').waitFor();
     expect(await p.getByRole('button', { name: 'Pix' }).count()).toBeGreaterThan(0);
     expect(await p.locator('body').innerText()).toContain('R$');
+    expect(await p.getByLabel('Moeda').count()).toBe(0); // português = fluxo brasileiro, sem seletor de moeda
+    await p.getByLabel('Idioma').selectOption('en');
+    await p.getByPlaceholder('Your full name').waitFor();
+    expect(await p.getByRole('button', { name: 'Pix' }).count()).toBe(0);
+    expect(await p.locator('body').innerText()).toMatch(/\$3\.71/);
+    expect(p.url()).toContain('lang=en');
+    await p.getByLabel('Currency').selectOption('eur');
+    expect(await p.locator('body').innerText()).toMatch(/€3\.34/);
+    expect(p.url()).toContain('moeda=eur');
+    if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/internacional-troca.png` });
+    // recarregar: continua em inglês e em euro
+    await p.reload();
+    await p.getByPlaceholder('Your full name').waitFor();
+    expect(await p.locator('body').innerText()).toMatch(/€3\.34/);
     await ctx.close();
-    ok('[pt-BR] produto internacional: brasileiro vê português, Pix e R$');
+    ok('[pt-BR] seletor no topo: troca para English/US$ e depois euro; recarregar mantém a escolha');
   });
 });
 

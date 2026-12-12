@@ -183,6 +183,8 @@ export async function runMarketingJobs() {
     await import('./clubOffer.js').then((m) => m.sendClubOfferEmails()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'E-mail da oferta do Clube falhou'));
     // funil por e-mail: upsell (3 h), downsell (24 h) e última chance (3 dias) para quem não levou
     await import('./funnelEmails.js').then((m) => m.sendFunnelEmails()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'Funil por e-mail falhou'));
+    // cotação do dólar/euro (produtos internacionais): renova 1 vez por dia no Banco Central
+    await import('./currency.js').then((m) => m.refreshRatesIfStale()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'Cotação falhou'));
     // Clube automático: puxa produto novo/link novo dos nichos escolhidos (no máximo 1 vez por hora)
     await (async () => {
       const { getClubAuto, syncClubAuto } = await import('./clubAuto.js');

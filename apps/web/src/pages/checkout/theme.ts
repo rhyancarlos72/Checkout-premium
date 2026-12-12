@@ -44,14 +44,22 @@ export interface PublicCheckout {
   fields: { phone: boolean; document: boolean };
   tracking: { metaPixelId: string | null };
   product: { name: string; number?: number | null; description: string | null; image_url: string | null };
-  bumps: { id: string; title: string; description: string | null; price_cents: number; compare_at_cents: number | null; image_url: string | null; recurring?: boolean; monthly_cents?: number }[];
+  bumps: { id: string; title: string; description: string | null; price_cents: number; compare_at_cents: number | null; image_url: string | null; recurring?: boolean; monthly_cents?: number; prices?: { usd?: number | null; eur?: number | null } }[];
   store: { name: string; supportEmail: string; document: string };
   /** formas além do Pix (cartão só quando liberado pela plataforma) */
   /** Clube (área de membros recorrente): mensalidade, plano à venda e se o débito é automático (Pix Automático) */
   club?: { monthly_cents: number; plan: string | null; auto: boolean } | null;
   /** cupom de saída (popup quando a pessoa tenta sair) */
   exit_offer?: { percent: number; title: string; text: string; minutes: number } | null;
-  payment?: { card: { maxInstallments: number; provider?: 'woovi' | 'efi'; efi?: { payeeCode: string; sandbox: boolean } | null } | null; stripe?: { currency: 'brl' | 'usd' | 'eur'; rate?: number | null } | null };
+  payment?: { card: { maxInstallments: number; provider?: 'woovi' | 'efi'; efi?: { payeeCode: string; sandbox: boolean } | null } | null; stripe?: {
+    /** quantos reais vale 1 US$/€ e margem %: o checkout converte com a mesma conta do servidor */
+    rates: { usd?: number | null; eur?: number | null };
+    margin: number;
+    /** moeda padrão do produto para estrangeiros ('auto' = pelo país do navegador) */
+    default: 'auto' | 'brl' | 'usd' | 'eur';
+    /** preços fixos do produto em dólar/euro (vazio = convertido) */
+    prices: { usd?: number | null; eur?: number | null };
+  } | null };
   /** produto internacional: checkout no idioma do comprador */
   international?: boolean;
 }

@@ -38,6 +38,12 @@ const fake = http.createServer((req, res) => {
     const form = String(req.headers['content-type'] ?? '').includes('x-www-form-urlencoded') ? new URLSearchParams(b) : null;
     const body = b && !form ? JSON.parse(b) : null;
     const json = (s: number, v: unknown) => res.writeHead(s, { 'Content-Type': 'application/json' }).end(JSON.stringify(v));
+    // Banco Central (PTAX) simulado: dólar 5,40 e euro 6,00 (boletim intermediário e de fechamento)
+    if (req.url!.startsWith('/bcb/CotacaoMoedaPeriodo(')) {
+      const code = decodeURIComponent(req.url!).match(/@moeda='([A-Z]{3})'/)?.[1];
+      const close = code === 'USD' ? 5.4 : 6.0;
+      return json(200, { value: [{ cotacaoVenda: close - 0.1, tipoBoletim: 'Abertura' }, { cotacaoVenda: close, tipoBoletim: 'Fechamento PTAX' }] });
+    }
     if (req.url!.startsWith('/stripe/v1/')) {
       if (req.headers.authorization !== 'Bearer sk_test_ChaveBoa1234567890') return json(401, { error: { message: 'Invalid API Key provided' } });
       const path = req.url!.slice('/stripe/v1'.length).split('?')[0];
@@ -185,6 +191,7 @@ beforeAll(async () => {
     SUPABASE_SERVICE_ROLE_KEY: 'test-key-test-key-test-key',
     WOOVI_API_URL: `${ext}/woovi`,
     STRIPE_API_URL: `${ext}/stripe/v1`,
+    BCB_API_URL: `${ext}/bcb`,
     JOBS_ENABLED: 'false',
   });
 
@@ -1568,7 +1575,7 @@ describe('marketplace multiusuário', () => {
 
   it('Stripe (internacional): só a chave no painel → conta conferida e webhook criado sozinhos; pedido sem CPF em dólar; webhook assinado; estorno; valor menor não aprova; produtor não usa', async () => {
     const buyer = { name: 'John Smith', email: 'john@usa.com' }; // cliente de fora: sem CPF e sem telefone brasileiro
-    const intl = (slug: string, email = buyer.email) => api('POST', '/api/public/orders', { checkout_slug: slug, customer: { ...buyer, email }, bump_ids: [], tracking: {}, payment_method: 'stripe' });
+    const intl = (slug: string, email = buyer.email, extra: Record<string, unknown> = { currency: 'usd', lang: 'en' }) => api('POST', '/api/public/orders', { checkout_slug: slug, customer: { ...buyer, email }, bump_ids: [], tracking: {}, payment_method: 'stripe', ...extra });
     const send = async (event: unknown, secret: string) => {
       const raw = JSON.stringify(event);
       const t = Math.floor(Date.now() / 1000);
@@ -1584,9 +1591,8 @@ describe('marketplace multiusuário', () => {
     const wrong = await as('owner', 'PUT', '/api/admin/gateways/stripe', { secretKey: 'sk_test_ChaveRuim1234567890', enabled: true });
     expect(wrong.status).toBe(400);
     expect(wrong.body.error).toMatch(/Chave da Stripe inválida/);
-    // dólar sem cotação: recusado
-    expect((await as('owner', 'PUT', '/api/admin/gateways/stripe', { secretKey: 'sk_test_ChaveBoa1234567890', enabled: true, currency: 'usd' })).status).toBe(400);
-    const on = await as('owner', 'PUT', '/api/admin/gateways/stripe', { secretKey: 'sk_test_ChaveBoa1234567890', enabled: true, currency: 'usd', rate: 5.4 });
+    // cotação digitada à mão (só dólar) e margem 0 (o preço convertido é exatamente reais ÷ cotação)
+    const on = await as('owner', 'PUT', '/api/admin/gateways/stripe', { secretKey: 'sk_test_ChaveBoa1234567890', enabled: true, rates: { usd: 5.4 }, margin: 0, autoRates: false });
     expect(on.status).toBe(200);
     expect(on.body.message).toMatch(/Conta Stripe conectada: Pacotes Premium \(BR, teste\).*Webhook criado/);
     expect(stripeHooks).toHaveLength(1);
@@ -1594,7 +1600,7 @@ describe('marketplace multiusuário', () => {
     const secret = stripeHooks[0].secret;
     // painel: nunca devolve a chave nem o segredo do webhook
     const gw = await as('owner', 'GET', '/api/admin/gateways');
-    expect(gw.body.stripe).toMatchObject({ configured: true, enabled: true, ready: true, live: false, currency: 'usd', rate: 5.4, hasWebhook: true, key_hint: '••••7890', account: { country: 'BR', name: 'Pacotes Premium' } });
+    expect(gw.body.stripe).toMatchObject({ configured: true, enabled: true, ready: true, live: false, rates: { usd: 5.4, eur: null }, margin: 0, autoRates: false, ratesSource: 'manual', hasWebhook: true, key_hint: '••••7890', account: { country: 'BR', name: 'Pacotes Premium' } });
     expect(JSON.stringify(gw.body)).not.toContain('ChaveBoa');
     expect(JSON.stringify(gw.body)).not.toContain(secret);
     // configurar o webhook de novo troca o antigo (sem duplicar na Stripe)
@@ -1615,7 +1621,7 @@ describe('marketplace multiusuário', () => {
     bProd.international = true;
 
     // checkout: opção "Internacional" (com moeda e cotação para mostrar o preço em US$) só nos produtos da Prime
-    expect((await api('GET', '/api/public/checkouts/8931442')).body).toMatchObject({ international: true, payment: { stripe: { currency: 'usd', rate: 5.4 } } });
+    expect((await api('GET', '/api/public/checkouts/8931442')).body).toMatchObject({ international: true, payment: { stripe: { rates: { usd: 5.4, eur: null }, margin: 0, default: 'auto', prices: { usd: null, eur: null } } } });
     expect((await api('GET', `/api/public/checkouts/${bSlug}`)).body.payment.stripe).toBeNull();
     expect((await intl(bSlug, 'john-b@usa.com')).status).toBe(400);
 
@@ -1648,7 +1654,8 @@ describe('marketplace multiusuário', () => {
     expect(db.ledger_entries.some((l) => l.order_id === o.id && l.type === 'sale')).toBe(true);
     // página do pedido: idioma do comprador (produto internacional), valores em US$ e sem upsell no Pix
     const page = (await api('GET', `/api/public/orders/${o.public_token}`)).body;
-    expect(page).toMatchObject({ status: 'paid', checkout: { international: true }, intl: { currency: 'usd', rate: 5.4 }, upsell: null });
+    expect(page).toMatchObject({ status: 'paid', checkout: { international: true }, intl: { currency: 'usd', lang: 'en', total: 371, discount: 0, lines: [{ name: 'Pack Etiquetas', cents: 371 }] }, upsell: null });
+    expect(o.fx).toMatchObject({ currency: 'usd', total: 371 });
     // estorno feito na Stripe → pedido estornado
     sess.refunded = true;
     expect(await send({ type: 'charge.refunded', data: { object: { id: 'ch_1', payment_intent: `pi_${o.provider_charge_id}` } } }, secret2)).toBe(200);
@@ -1663,6 +1670,45 @@ describe('marketplace multiusuário', () => {
     await send({ type: 'checkout.session.completed', data: { object: { id: o2.provider_charge_id } } }, secret2);
     await settle();
     expect(o2.status).toBe('pending');
+
+    // ---------- moeda do comprador: euro sem cotação nem preço fixo é recusado
+    expect((await intl('8931442', 'eu1@de.com', { currency: 'eur', lang: 'en' })).body.error).toMatch(/Moeda indisponível/);
+    // "Buscar cotação de hoje" (Banco Central): dólar 5,40 e euro 6,00 (boletim de fechamento)
+    const bcbR = await as('owner', 'POST', '/api/admin/gateways/stripe/rates');
+    expect(bcbR.status).toBe(200);
+    expect(bcbR.body.rates).toEqual({ usd: 5.4, eur: 6 });
+    // margem 5%: o preço convertido fica 5% maior. Produto em € com preço fixo, bump convertido
+    expect((await as('owner', 'PUT', '/api/admin/gateways/stripe', { margin: 5 })).status).toBe(200);
+    expect((await as('owner', 'PUT', `/api/admin/products/${P1}`, { intl_currency: 'eur', price_eur_cents: 900 })).status).toBe(200);
+    const pub2 = (await api('GET', '/api/public/checkouts/8931442')).body;
+    expect(pub2.payment.stripe).toMatchObject({ rates: { usd: 5.4, eur: 6 }, margin: 5, default: 'eur', prices: { usd: null, eur: 900 } });
+    expect(pub2.bumps[0]).toMatchObject({ price_cents: 990, prices: { usd: null, eur: null } });
+    const BUMP = '00000000-0000-4000-8000-0000000000b1';
+    const eu = await intl('8931442', 'eu2@es.com', { currency: 'eur', lang: 'es', bump_ids: [BUMP] });
+    expect(eu.status).toBe(201);
+    const oEu = db.orders.find((x) => x.public_token === eu.body.token)!;
+    // produto: € 9,00 (fixo) + bump: R$ 9,90 ÷ 6,00 × 1,05 = € 1,74 (arredondado para cima) = € 10,74; no painel continua em reais
+    expect(oEu).toMatchObject({ total_cents: 1999 + 990, fx: { currency: 'eur', lang: 'es', subtotal: 1074, total: 1074, lines: [{ cents: 900 }, { cents: 174 }] } });
+    const sEu = stripeSessions.get(oEu.provider_charge_id)!;
+    expect(sEu.form.get('line_items[0][price_data][currency]')).toBe('eur');
+    expect(sEu.form.get('line_items[0][price_data][unit_amount]')).toBe('1074');
+    expect(eu.body.order.intl).toMatchObject({ currency: 'eur', total: 1074 });
+    // preço fixo do bump em dólar vale no lugar da conversão; produto em dólar convertido: 1999 ÷ 5,40 × 1,05 = US$ 3,89
+    expect((await as('owner', 'PUT', `/api/admin/bumps/${BUMP}`, { price_usd_cents: 199 })).status).toBe(200);
+    const us = await intl('8931442', 'us2@usa.com', { currency: 'usd', lang: 'en', bump_ids: [BUMP] });
+    const oUs = db.orders.find((x) => x.public_token === us.body.token)!;
+    expect(oUs.fx).toMatchObject({ currency: 'usd', lines: [{ cents: 389 }, { cents: 199 }], total: 588 });
+    expect(stripeSessions.get(oUs.provider_charge_id)!.form.get('line_items[0][price_data][unit_amount]')).toBe('588');
+    // pago na moeda certa: aprova e registra o total em reais
+    Object.assign(sEu, { status: 'complete', payment_status: 'paid', amount_total: 1074 });
+    await send({ type: 'checkout.session.completed', data: { object: { id: oEu.provider_charge_id } } }, secret2);
+    await settle();
+    expect(oEu.status).toBe('paid');
+    // pedido sem moeda (versão antiga do checkout): cobra em reais
+    const old = await intl('8931442', 'old@x.com', {});
+    expect(stripeSessions.get(db.orders.find((x) => x.public_token === old.body.token)!.provider_charge_id)!.form.get('line_items[0][price_data][currency]')).toBe('brl');
+    for (const k of ['intl_currency', 'price_eur_cents']) delete db.products.find((x) => x.id === P1)![k];
+    delete db.order_bumps.find((b) => b.id === BUMP)!.price_usd_cents;
 
     await as('owner', 'PUT', '/api/admin/gateways/stripe', { enabled: false });
     expect((await api('GET', '/api/public/checkouts/8931442')).body.payment.stripe).toBeNull();

@@ -13,7 +13,7 @@ import { thumbProps } from '@/lib/img';
 import { collectTracking, ensureMetaCookies, initMetaPixel, pixel, setPixelUser, track, visitorExternalId } from '@/lib/tracking';
 import { themeDefaults, themeStyle, usePrefersDark, type PublicCheckout } from './theme';
 import { ExitOffer } from './ExitOffer';
-import { detectLang, dict, locales, moneyFormatter, type Lang } from './i18n';
+import { availableCurrencies, curOptions, detectCurrency, detectLang, dict, langOptions, locales, moneyFormatter, saveCur, saveLang, toForeign, type Cur, type Lang } from './i18n';
 import { emptyCard, EfiCardFields, submitThreeDS, tokenizeEfiCard, validateCard, type EfiCardData } from './EfiCard';
 
 function makeSchema(fields: PublicCheckout['fields'], card = false, intl = false, tr = dict.pt) {
@@ -213,14 +213,53 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
 
   const cardOption = checkout.payment?.card ?? null;
   const stripeOption = checkout.payment?.stripe ?? null;
-  // produto internacional (com a Stripe ligada): checkout no idioma do comprador; estrangeiro paga só pela Stripe
-  const lang: Lang = useMemo(() => (checkout.international && stripeOption ? detectLang() : 'pt'), [checkout.international, stripeOption]);
-  const foreign = lang !== 'pt';
+  // produto internacional (com a Stripe ligada): checkout no idioma e na moeda do comprador, com seletores no topo
+  const intlOn = Boolean(checkout.international && stripeOption);
+  const [lang, setLangState] = useState<Lang>(() => (intlOn ? detectLang() : 'pt'));
+  const foreign = lang !== 'pt'; // português = fluxo brasileiro (Pix, cartão, R$); inglês/espanhol = só Stripe
   const tr = dict[lang];
-  const money = useMemo(() => (foreign ? moneyFormatter(lang, stripeOption) : brl), [foreign, lang, stripeOption]);
+  const fx = useMemo(() => ({ rates: stripeOption?.rates ?? {}, margin: stripeOption?.margin ?? 0 }), [stripeOption]);
+  const currencies = useMemo<Cur[]>(() => (stripeOption ? availableCurrencies(fx, stripeOption.prices) : ['brl']), [stripeOption, fx]);
+  const [curChoice, setCurChoice] = useState<Cur>(() => (stripeOption ? detectCurrency(stripeOption.default, currencies) : 'brl'));
+  const cur: Cur = foreign ? curChoice : 'brl';
+  const money = useMemo(() => (foreign ? moneyFormatter(lang, cur) : brl), [foreign, lang, cur]);
+  // preço na moeda mostrada: preço fixo do produto/bump ou conversão pela cotação (o servidor faz a mesma conta)
+  const fixedKey = cur === 'usd' || cur === 'eur' ? cur : null;
+  const px = (brlCents: number, fixed?: number | null) => (foreign ? (toForeign(brlCents, cur, fx, fixed) ?? brlCents) : brlCents);
+  const mainShown = px(checkout.price_cents, fixedKey ? stripeOption?.prices?.[fixedKey] : null);
+  const bumpShown = (b: { price_cents: number; prices?: { usd?: number | null; eur?: number | null } }) => px(b.price_cents, fixedKey ? b.prices?.[fixedKey] : null);
+  // preço "De" riscado: mantém a mesma porcentagem de desconto na outra moeda
+  const cmpShown = (brlCompare: number, brlPrice: number, shownPrice: number) => (foreign && brlPrice > 0 ? Math.round((brlCompare * shownPrice) / brlPrice) : brlCompare);
   const visibleBumps = foreign ? checkout.bumps.filter((b) => !b.recurring) : checkout.bumps; // assinatura mensal é só no Pix
   // 'stripe' = cartão internacional (dólar, euro…) na página segura da Stripe
   const [method, setMethod] = useState<'pix' | 'card' | 'stripe'>(foreign ? 'stripe' : 'pix');
+  /** Troca de idioma no seletor: muda a página na hora, lembra a escolha e deixa no link (recarregar mantém). */
+  const changeLang = (l: Lang) => {
+    setLangState(l);
+    saveLang(l);
+    setMethod(l === 'pt' ? 'pix' : 'stripe');
+    if (l !== 'pt') setBumps((bs) => bs.filter((id) => !checkout.bumps.find((b) => b.id === id)?.recurring));
+    setServerError(null);
+    setCouponMsg(null);
+    try {
+      const u = new URL(location.href);
+      u.searchParams.set('lang', l);
+      history.replaceState(history.state, '', u.toString());
+    } catch {
+      /* sem acesso à URL: segue só com a escolha salva */
+    }
+  };
+  const changeCur = (c: Cur) => {
+    setCurChoice(c);
+    saveCur(c);
+    try {
+      const u = new URL(location.href);
+      u.searchParams.set('moeda', c);
+      history.replaceState(history.state, '', u.toString());
+    } catch {
+      /* idem */
+    }
+  };
   const byCard = method !== 'pix'; // cartão (nacional ou internacional): assinatura mensal só no Pix
   // cartão Efí (checkout transparente): os dados ficam só no navegador e viram um token na Efí
   const efiCard = method === 'card' && cardOption?.provider === 'efi' && cardOption.efi ? cardOption.efi : null;
@@ -242,7 +281,6 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   useEffect(() => {
     if (preview) return;
     document.title = `${checkout.product.name} · ${tr.securePayment}`;
-    if (foreign) document.documentElement.lang = locales[lang];
     ensureMetaCookies(); // registra fbclid/fbp já na chegada (horário do clique)
     initMetaPixel(checkout.tracking.metaPixelId, { externalId: visitorExternalId() });
     afterLoadIdle(() => track(checkout.slug, 'page_view'), 0); // estatística fora do caminho crítico
@@ -262,6 +300,11 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
         .catch(() => {});
     }
   }, [checkout.slug]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // idioma da página (leitores de tela e tradutor do navegador)
+  useEffect(() => {
+    if (!preview && intlOn) document.documentElement.lang = locales[lang];
+  }, [lang, intlOn, preview]);
 
   // Barra fixa no celular aparece só quando o botão principal sai da tela
   useEffect(() => {
@@ -293,6 +336,10 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const subtotal = checkout.price_cents + selectedBumps.reduce((s, b) => s + b.price_cents, 0);
   const discount = coupon ? Math.min(coupon.discount, subtotal - 1) : 0;
   const total = subtotal - discount;
+  // os mesmos totais na moeda mostrada (desconto do cupom = mesma porcentagem)
+  const subtotalShown = mainShown + selectedBumps.reduce((s, b) => s + bumpShown(b), 0);
+  const discountShown = foreign ? (discount > 0 ? Math.min(subtotalShown - 1, Math.round((subtotalShown * discount) / subtotal)) : 0) : discount;
+  const totalShown = subtotalShown - discountShown;
   const monthlyTotal = (club ? club.monthly_cents : 0) + selectedBumps.filter((b) => b.recurring).reduce((n, b) => n + (b.monthly_cents ?? b.price_cents), 0);
 
   const quote = useMutation({
@@ -335,6 +382,8 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
         checkout_slug: checkout.slug,
         customer: { name: v.name, email: v.email, phone: v.phone ? nationalPhone(v.phone) : null, document: method === 'card' || subOn ? digits(v.document ?? '') : null },
         payment_method: method,
+        // Stripe: moeda e idioma escolhidos (o servidor recalcula o valor)
+        ...(method === 'stripe' ? { currency: cur, lang } : {}),
         ...(efiCard && cardTokenRef.current ? { card: cardTokenRef.current } : {}),
         bump_ids: bumps,
         coupon_code: coupon?.code ?? null,
@@ -410,7 +459,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
           <p className="font-medium leading-snug">{checkout.product.name}</p>
           <p className="mt-0.5 text-xs text-ck-muted">{checkout.product.number ? `ID: ${productCode(checkout.product.number)} · ` : ''}{tr.digitalAccess}</p>
         </div>
-        <p className="shrink-0 font-semibold tabular-nums">{money(checkout.price_cents)}{club && <span className="text-xs font-medium text-ck-muted">{tr.perMonth}</span>}</p>
+        <p className="shrink-0 font-semibold tabular-nums">{money(mainShown)}{club && <span className="text-xs font-medium text-ck-muted">{tr.perMonth}</span>}</p>
       </div>
       {selectedBumps.map((b) => (
         <div key={b.id} className="animate-fade-in flex items-center justify-between gap-3 text-sm">
@@ -418,7 +467,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
             <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand/15 text-brand"><Zap className="h-3 w-3" /></span>
             <span className="truncate text-ck-text">{b.title}</span>
           </span>
-          <span className="shrink-0 tabular-nums">{money(b.price_cents)}</span>
+          <span className="shrink-0 tabular-nums">{money(bumpShown(b))}</span>
         </div>
       ))}
     </div>
@@ -459,12 +508,12 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
 
   const totals = (
     <div className="space-y-2 border-t border-ck-border pt-4 text-sm">
-      <div className="flex justify-between text-ck-muted"><span>{tr.subtotal}</span><span className="tabular-nums">{money(subtotal)}</span></div>
-      {discount > 0 && <div className="flex justify-between font-medium text-emerald-600"><span>{tr.discount}</span><span className="tabular-nums">−{money(discount)}</span></div>}
+      <div className="flex justify-between text-ck-muted"><span>{tr.subtotal}</span><span className="tabular-nums">{money(subtotalShown)}</span></div>
+      {discount > 0 && <div className="flex justify-between font-medium text-emerald-600"><span>{tr.discount}</span><span className="tabular-nums">−{money(discountShown)}</span></div>}
       <div className="flex items-end justify-between pt-1">
         <span className="font-semibold">{tr.total}</span>
         <span className="text-right">
-          <span className="block font-display text-[28px] font-bold leading-none tracking-tight tabular-nums">{money(total)}</span>
+          <span className="block font-display text-[28px] font-bold leading-none tracking-tight tabular-nums">{money(totalShown)}</span>
           <span className="mt-1 flex items-center justify-end gap-1 text-xs text-ck-muted">{foreign ? tr.payByCard : <>à vista no <PixIcon className="h-3 w-3" /> Pix</>}</span>
         </span>
       </div>
@@ -522,10 +571,22 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
           {t.logoUrl ? (
             <img src={t.logoUrl} alt="" className="h-8 w-auto max-w-[150px] object-contain" />
           ) : (
-            <span className="flex items-center gap-2 text-sm font-semibold"><span className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600"><Lock className="h-4 w-4" /></span> {tr.secureCheckout}</span>
+            <span className="flex items-center gap-2 text-sm font-semibold"><span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600"><Lock className="h-4 w-4" /></span> <span className={cn(intlOn && 'hidden sm:inline')}>{tr.secureCheckout}</span></span>
           )}
-          <span className="flex shrink-0 items-center gap-2 text-xs font-medium text-ck-muted">
-            {foreign ? (
+          <span className={cn('flex items-center text-xs font-medium text-ck-muted', intlOn ? 'min-w-0 gap-1.5' : 'shrink-0 gap-2')}>
+            {intlOn ? (
+              // produto internacional: o comprador escolhe idioma e moeda (como na Hotmart)
+              <>
+                <select aria-label={tr.language} value={lang} onChange={(e) => changeLang(e.target.value as Lang)} className="h-9 min-w-0 cursor-pointer rounded-full border border-ck-border bg-ck-surface px-2.5 text-[13px] font-semibold text-ck-text">
+                  {langOptions.map((o) => <option key={o.id} value={o.id}>{o.flag} {o.label}</option>)}
+                </select>
+                {foreign && currencies.length > 1 && (
+                  <select aria-label={tr.currency} value={cur} onChange={(e) => changeCur(e.target.value as Cur)} className="h-9 min-w-0 cursor-pointer rounded-full border border-ck-border bg-ck-surface px-2.5 text-[13px] font-semibold text-ck-text">
+                    {curOptions.filter((o) => currencies.includes(o.id)).map((o) => <option key={o.id} value={o.id}>{o.symbol} {o.label}</option>)}
+                  </select>
+                )}
+              </>
+            ) : foreign ? (
               <span className="flex items-center gap-1 font-semibold text-ck-text"><CreditCard className="h-4 w-4" /> {tr.intlCard}</span>
             ) : (
               <>
@@ -544,7 +605,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
             <CreditCard className="h-4 w-4" /> {summaryOpen ? tr.hideSummary : tr.showSummary}
             <ChevronDown className={cn('h-4 w-4 transition', summaryOpen && 'rotate-180')} />
           </span>
-          <span className="text-base font-bold tabular-nums">{money(total)}</span>
+          <span className="text-base font-bold tabular-nums">{money(totalShown)}</span>
         </button>
         {summaryOpen && (
           <div className="animate-fade-in mx-auto max-w-[1120px] space-y-4 px-4 pb-5">
@@ -577,12 +638,12 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                 )}
                 {compareAt > checkout.price_cents && (
                   <p className="mt-1.5 flex items-center gap-2 text-[12px] text-ck-muted">
-                    {tr.from} <span className="line-through">{money(compareAt)}</span>
+                    {tr.from} <span className="line-through">{money(cmpShown(compareAt, checkout.price_cents, mainShown))}</span>
                     <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-bold text-emerald-600">-{Math.round((1 - checkout.price_cents / compareAt) * 100)}%</span>
                   </p>
                 )}
                 <p className={cn('flex flex-wrap items-baseline gap-x-2', compareAt > checkout.price_cents ? 'mt-0.5' : 'mt-1.5')}>
-                  <span className="font-display text-[24px] font-extrabold leading-tight tracking-tight text-brand tabular-nums @lg:text-[28px]">{money(checkout.price_cents)}</span>
+                  <span className="font-display text-[24px] font-extrabold leading-tight tracking-tight text-brand tabular-nums @lg:text-[28px]">{money(mainShown)}</span>
                   <span className="text-[13px] text-ck-muted">{club ? <><b className="text-brand">/mês</b> no Pix{club.auto ? ' Automático' : ''}</> : foreign ? tr.payByCard : 'à vista no Pix'}</span>
                 </p>
                 {club && (
@@ -656,7 +717,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
             {method === 'stripe' && stripeOption && (
               <p className="mt-4 flex items-start gap-2 text-[13px] font-medium text-ck-muted">
                 <Lock className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
-                {tr.intlNote}{stripeOption.currency === 'brl' ? ` ${tr.intlNoteConvert}` : ''}
+                {tr.intlNote}{cur === 'brl' ? ` ${tr.intlNoteConvert}` : ''}
               </p>
             )}
             {method === 'card' && cardOption && (
@@ -771,8 +832,8 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                           <p className="text-[14.5px] font-bold leading-snug">{b.title}</p>
                           {b.description && <p className="mt-0.5 text-[12.5px] leading-snug text-ck-muted">{b.description}</p>}
                           <div className="mt-1.5 flex flex-wrap items-baseline gap-x-2">
-                            {b.compare_at_cents ? <span className="text-[12px] text-ck-muted line-through">{money(b.compare_at_cents)}</span> : null}
-                            <span className="text-[19px] font-extrabold leading-none tracking-tight text-brand">{money(b.price_cents)}</span>
+                            {b.compare_at_cents ? <span className="text-[12px] text-ck-muted line-through">{money(cmpShown(b.compare_at_cents, b.price_cents, bumpShown(b)))}</span> : null}
+                            <span className="text-[19px] font-extrabold leading-none tracking-tight text-brand">{money(bumpShown(b))}</span>
                             {b.recurring && (b.monthly_cents ?? b.price_cents) === b.price_cents && <span className="text-[13px] font-bold text-brand">/mês</span>}
                           </div>
                           {b.recurring && (b.monthly_cents ?? b.price_cents) !== b.price_cents && <p className="mt-0.5 text-[12px] font-semibold text-brand">1º mês hoje, depois {money(b.monthly_cents!)}/mês</p>}
@@ -784,7 +845,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                         <span className={cn('flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 transition', on ? 'border-brand-fg bg-brand-fg text-brand' : 'border-[#c9a227] bg-[#fff]')}>
                           {on && <Check className="h-3.5 w-3.5" strokeWidth={3.5} />}
                         </span>
-                        <span className="flex-1 leading-snug">{on ? (b.recurring ? 'Assinatura adicionada! Você garantiu esta oferta' : tr.bumpAdded) : b.recurring ? `Sim! Quero assinar por ${money(b.monthly_cents ?? b.price_cents)}/mês` : tr.bumpYes(money(b.price_cents))}</span>
+                        <span className="flex-1 leading-snug">{on ? (b.recurring ? 'Assinatura adicionada! Você garantiu esta oferta' : tr.bumpAdded) : b.recurring ? `Sim! Quero assinar por ${money(b.monthly_cents ?? b.price_cents)}/mês` : tr.bumpYes(money(bumpShown(b)))}</span>
                       </div>
                     </button>
                   );
@@ -819,8 +880,8 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                       {b.description && <span className="mt-0.5 block text-[12px] leading-snug text-ck-muted">{b.description}</span>}
                       <span className="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
                         <span className="flex flex-wrap items-baseline gap-x-1.5">
-                          {b.compare_at_cents ? <span className="text-[11.5px] text-ck-muted line-through">{money(b.compare_at_cents)}</span> : null}
-                          <span className="text-[15px] font-extrabold leading-none text-brand">+ {money(b.price_cents)}{b.recurring && (b.monthly_cents ?? b.price_cents) === b.price_cents && <span className="text-[12px] font-bold">/mês</span>}</span>
+                          {b.compare_at_cents ? <span className="text-[11.5px] text-ck-muted line-through">{money(cmpShown(b.compare_at_cents, b.price_cents, bumpShown(b)))}</span> : null}
+                          <span className="text-[15px] font-extrabold leading-none text-brand">+ {money(bumpShown(b))}{b.recurring && (b.monthly_cents ?? b.price_cents) === b.price_cents && <span className="text-[12px] font-bold">/mês</span>}</span>
                           {off > 0 && <span className="rounded-full bg-[#ffe27a] px-1.5 py-0.5 text-[10.5px] font-extrabold leading-none text-[#6b4700]">-{off}%</span>}
                         </span>
                         {cta('hidden @lg:flex @lg:w-auto @lg:min-w-[250px]')}
@@ -899,7 +960,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
           <div className={cn('absolute inset-x-0 bottom-0 flex items-center gap-3 border-t border-ck-border bg-ck-surface/95 px-4 py-3 pb-[max(.75rem,env(safe-area-inset-bottom))] backdrop-blur-md transition-all duration-300', showSticky ? 'pointer-events-auto visible translate-y-0 opacity-100' : 'invisible translate-y-3 opacity-0')}>
             <div className="min-w-0">
               <p className="text-[11px] text-ck-muted">{tr.total}</p>
-              <p className="text-lg font-bold leading-tight tabular-nums">{money(total)}</p>
+              <p className="text-lg font-bold leading-tight tabular-nums">{money(totalShown)}</p>
             </div>
             <button type="submit" form="ck-form" disabled={busy} className="ck-cta flex h-12 flex-1 items-center justify-center gap-2 text-[15px] font-bold disabled:opacity-70">
               <Lock className="h-4 w-4" /> {(!foreign && t.buttonText) || tr.buy}

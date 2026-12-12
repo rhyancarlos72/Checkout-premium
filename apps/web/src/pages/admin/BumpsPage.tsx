@@ -23,6 +23,8 @@ export interface Bump {
   active: boolean;
   recurring?: boolean;
   recurring_price_cents?: number | null;
+  price_usd_cents?: number | null;
+  price_eur_cents?: number | null;
   product?: { name: string; number?: number | null; recurring?: boolean; recurring_price_cents?: number | null };
 }
 
@@ -36,6 +38,9 @@ const schema = z.object({
   active: z.boolean(),
   recurring: z.boolean(),
   monthly: z.string().optional(),
+  // produto internacional: preço fixo em dólar/euro (vazio = converte pela cotação)
+  price_usd: z.string().optional(),
+  price_eur: z.string().optional(),
 });
 
 export default function BumpsPage() {
@@ -98,6 +103,8 @@ function BumpForm({ bump, products, onClose, onSave }: { bump: Bump | null; prod
       active: bump?.active ?? true,
       recurring: bump?.recurring ?? false,
       monthly: centsToInput(bump?.recurring_price_cents),
+      price_usd: centsToInput(bump?.price_usd_cents),
+      price_eur: centsToInput(bump?.price_eur_cents),
     },
   });
   const e = formState.errors;
@@ -105,7 +112,7 @@ function BumpForm({ bump, products, onClose, onSave }: { bump: Bump | null; prod
     <Modal open onClose={onClose} title={bump ? 'Editar order bump' : 'Novo order bump'}>
       <form
         className="space-y-4"
-        onSubmit={handleSubmit(async ({ price, compare, recurring: _r, monthly: _m, ...v }) => {
+        onSubmit={handleSubmit(async ({ price, compare, recurring: _r, monthly: _m, price_usd, price_eur, ...v }) => {
           setError(null);
           try {
             await onSave({
@@ -114,6 +121,7 @@ function BumpForm({ bump, products, onClose, onSave }: { bump: Bump | null; prod
               price_cents: parseMoney(price),
               compare_at_cents: compare ? parseMoney(compare) || null : null,
               description: v.description || null,
+              ...(superAdmin ? { price_usd_cents: price_usd ? parseMoney(price_usd) || null : null, price_eur_cents: price_eur ? parseMoney(price_eur) || null : null } : {}),
               // só o Super Admin vê a opção; produtor não envia (o servidor recusa)
             });
           } catch (err) {
@@ -144,6 +152,16 @@ function BumpForm({ bump, products, onClose, onSave }: { bump: Bump | null; prod
           <Field label="Preço da oferta (R$)" error={e.price?.message}><Input {...register('price')} inputMode="decimal" placeholder="19,90" /></Field>
           <Field label="Preço “de” (opcional)"><Input {...register('compare')} inputMode="decimal" placeholder="47,00" /></Field>
         </div>
+        {superAdmin && (
+          <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-3.5">
+            <p className="text-xs font-semibold text-sky-900">🌎 Produto internacional (opcional)</p>
+            <div className="mt-2 grid grid-cols-2 gap-3">
+              <Field label="Preço fixo em US$"><Input {...register('price_usd')} inputMode="decimal" placeholder="Automático" /></Field>
+              <Field label="Preço fixo em €"><Input {...register('price_eur')} inputMode="decimal" placeholder="Automático" /></Field>
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-sky-900/80">Vale quando o checkout é de um produto internacional e o comprador vê dólar ou euro. Vazio = o preço em reais é convertido pela cotação do dia.</p>
+          </div>
+        )}
         <Controller control={control} name="image_url" render={({ field }) => <ImageUpload kind="thumb" label="Imagem" value={field.value} onChange={field.onChange} />} />
         {superAdmin && <p className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 text-xs leading-relaxed text-indigo-900/80">Assinatura mensal (Pix Automático): marque no próprio produto, na aba <a href="/admin/produtos" className="font-semibold underline">Produtos</a>. Todo order bump que oferecer esse produto vira assinatura.</p>}
         <Controller control={control} name="active" render={({ field }) => <Switch checked={field.value} onChange={field.onChange} label="Ativo" />} />

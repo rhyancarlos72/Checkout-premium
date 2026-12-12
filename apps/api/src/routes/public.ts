@@ -1,4 +1,3 @@
-import { stripeConfig } from '../services/gateways.js';
 import crypto from 'node:crypto';
 import express, { Router } from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
@@ -103,6 +102,8 @@ export async function publicCheckoutData(slug: string) {
       price_cents: b.price_cents,
       compare_at_cents: b.compare_at_cents,
       image_url: b.image_url,
+      // preços fixos em dólar/euro (produto internacional); vazio = converte pela cotação
+      prices: { usd: b.price_usd_cents ?? null, eur: b.price_eur_cents ?? null },
       // assinatura mensal (Pix Automático): só aparece como assinatura quando está ligada em Integrações
       ...(subsOn && bumpIsRecurring(b) ? { recurring: true, monthly_cents: bumpMonthlyCents(b) } : {}),
     })),
@@ -259,7 +260,8 @@ export async function publicOrder(token: string) {
     customer: o.customer,
     checkout: o.checkout ? { slug: o.checkout.slug, name: o.checkout.name, theme: o.checkout.theme, metaPixelId: o.checkout.tracking?.metaPixelId ?? null, international: Boolean(o.checkout.product?.international) } : null,
     // pedido pela Stripe em US$/€: a página do pedido mostra o valor na moeda cobrada (mesma conta do servidor)
-    intl: o.provider === 'stripe' ? (() => { const st = stripeConfig(); return { currency: st.currency, rate: st.currency === 'brl' ? null : st.rate }; })() : null,
+    // moeda e valores que o comprador viu (US$/€/R$); pedido antigo sem isso: em reais
+    intl: o.provider === 'stripe' ? (o.fx ?? { currency: 'brl', lang: null, subtotal: o.subtotal_cents, discount: o.discount_cents, total: o.total_cents, lines: (o.items ?? []).map((i: any) => ({ name: i.name, cents: i.price_cents })) }) : null,
     purchase_event_id: o.tracking?.purchase_event_id ?? null,
     // venda vinda do áudio no WhatsApp (vai junto no Purchase do Pixel)
     content_category: o.tracking?.content_category ?? null,

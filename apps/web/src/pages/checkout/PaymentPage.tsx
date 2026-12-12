@@ -10,7 +10,7 @@ import { initMetaPixel, pixel, track } from '@/lib/tracking';
 import { thumbProps } from '@/lib/img';
 import { PixIcon, PixLogo } from './CheckoutView';
 import { themeDefaults, themeStyle, usePrefersDark, type Theme } from './theme';
-import { detectLang, dict, locales, moneyFormatter, type IntlMoney, type Lang } from './i18n';
+import { detectLang, dict, locales, moneyFormatter, type Cur, type Lang } from './i18n';
 
 interface PublicOrder {
   number: number;
@@ -33,8 +33,8 @@ interface PublicOrder {
   subscription?: { names: string[]; monthly_cents: number; auto: boolean; authorized: boolean; paid_until: string | null } | null;
   external_id?: string | null;
   checkout: { slug: string; name: string; theme: Theme; metaPixelId: string | null; international?: boolean } | null;
-  /** pago pela Stripe: moeda cobrada (US$/€ pela cotação) */
-  intl?: IntlMoney;
+  /** pago pela Stripe: moeda e valores que o comprador viu no checkout (centavos daquela moeda) */
+  intl?: { currency: Cur; lang: Lang | null; subtotal: number; discount: number; total: number; lines: Array<{ name: string; cents: number }> } | null;
   purchase_event_id: string | null;
   content_category?: string | null;
   audio_id?: string | null;
@@ -365,10 +365,16 @@ export default function PaymentPage() {
   const expired = order.status === 'expired' || (order.status === 'pending' && left === 0);
   const firstName = order.customer?.name.split(' ')[0];
   // produto internacional: página no idioma do comprador; pago pela Stripe: valores na moeda cobrada
-  const lang: Lang = order.checkout?.international ? detectLang() : 'pt';
+  // idioma: o escolhido no checkout (gravado no pedido) ou o do navegador
+  const lang: Lang = order.checkout?.international ? (order.intl?.lang ?? detectLang()) : 'pt';
   const foreign = lang !== 'pt';
   const tr = dict[lang];
-  const money = order.intl ? moneyFormatter(lang, order.intl) : brl;
+  const fx = order.intl ?? null;
+  const money = fx ? moneyFormatter(lang, fx.currency) : brl;
+  // valores na moeda do pedido (Stripe) ou em reais
+  const lines = fx ? fx.lines : order.items.map((it) => ({ name: it.name, cents: it.price_cents }));
+  const discountShown = fx ? fx.discount : order.discount_cents;
+  const totalShown = fx ? fx.total : order.total_cents;
   if (foreign) document.documentElement.lang = locales[lang];
 
   const summary = (
@@ -378,16 +384,16 @@ export default function PaymentPage() {
         <p className="text-xs text-ck-muted">{new Date(order.created_at).toLocaleString(locales[lang], { dateStyle: 'short', timeStyle: 'short' })}</p>
       </div>
       <div className="space-y-2">
-        {order.items.map((it, i) => (
+        {lines.map((it, i) => (
           <div key={i} className="flex justify-between gap-3">
             <span className="text-ck-muted">{it.name}</span>
-            <span className="shrink-0 tabular-nums">{money(it.price_cents)}</span>
+            <span className="shrink-0 tabular-nums">{money(it.cents)}</span>
           </div>
         ))}
-        {order.discount_cents > 0 && (
-          <div className="flex justify-between font-medium text-emerald-600"><span>{tr.discount}</span><span className="tabular-nums">−{money(order.discount_cents)}</span></div>
+        {discountShown > 0 && (
+          <div className="flex justify-between font-medium text-emerald-600"><span>{tr.discount}</span><span className="tabular-nums">−{money(discountShown)}</span></div>
         )}
-        <div className="flex justify-between border-t border-ck-border pt-2.5 text-base font-bold"><span>{tr.total}</span><span className="tabular-nums">{money(order.total_cents)}</span></div>
+        <div className="flex justify-between border-t border-ck-border pt-2.5 text-base font-bold"><span>{tr.total}</span><span className="tabular-nums">{money(totalShown)}</span></div>
       </div>
     </section>
   );
@@ -525,7 +531,7 @@ export default function PaymentPage() {
               {tr.waitingCard}
             </span>
             <p className="mt-3 text-sm text-ck-muted">{tr.amountDue}</p>
-            <p className="text-[34px] font-bold leading-tight tracking-tight tabular-nums">{money(order.total_cents)}</p>
+            <p className="text-[34px] font-bold leading-tight tracking-tight tabular-nums">{money(totalShown)}</p>
             {storeName && <p className="mt-1 text-xs text-ck-muted">{tr.paymentTo} <b className="text-ck-text">{storeName}</b>{order.store?.document ? ` · ${order.store.document}` : ''}</p>}
             {order.card_url ? (
               <a href={order.card_url} className="ck-cta mx-auto mt-6 flex h-[56px] max-w-sm items-center justify-center gap-2 text-[16px] font-bold">

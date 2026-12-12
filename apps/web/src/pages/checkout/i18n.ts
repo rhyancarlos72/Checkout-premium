@@ -5,33 +5,114 @@
  */
 export type Lang = 'pt' | 'en' | 'es';
 
-/** Idioma do comprador. `?lang=en|es|pt` na URL força um idioma (útil para testar). */
-export function detectLang(): Lang {
-  try {
-    const forced = new URLSearchParams(location.search).get('lang');
-    if (forced === 'pt' || forced === 'en' || forced === 'es') return forced;
-    const prefs = (navigator.languages?.length ? navigator.languages : [navigator.language]).map((l) => String(l || '').toLowerCase());
-    for (const l of prefs) {
-      if (l.startsWith('pt')) return 'pt';
-      if (l.startsWith('es')) return 'es';
-      if (l.startsWith('en')) return 'en';
+/** Lê/grava a escolha do comprador no navegador (sem acesso ao armazenamento: segue sem lembrar). */
+const store = {
+  get: (k: string) => {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
     }
+  },
+  set: (k: string, v: string) => {
+    try {
+      localStorage.setItem(k, v);
+    } catch {
+      /* navegação anônima/bloqueada */
+    }
+  },
+};
+const urlParam = (k: string) => {
+  try {
+    return new URLSearchParams(location.search).get(k);
   } catch {
-    /* navegador sem essas informações */
+    return null;
+  }
+};
+/** Idiomas preferidos do navegador, em minúsculas (ex.: ['es-mx', 'es', 'en']). */
+const browserLangs = () => {
+  try {
+    return (navigator.languages?.length ? navigator.languages : [navigator.language]).map((l) => String(l || '').toLowerCase());
+  } catch {
+    return [] as string[];
+  }
+};
+
+/** Idioma do comprador: `?lang=en|es|pt` na URL > escolha salva no seletor > idioma do navegador. */
+export function detectLang(): Lang {
+  const isLang = (v: unknown): v is Lang => v === 'pt' || v === 'en' || v === 'es';
+  const forced = urlParam('lang');
+  if (isLang(forced)) return forced;
+  const saved = store.get('ck_lang');
+  if (isLang(saved)) return saved;
+  for (const l of browserLangs()) {
+    if (l.startsWith('pt')) return 'pt';
+    if (l.startsWith('es')) return 'es';
+    if (l.startsWith('en')) return 'en';
   }
   return 'en';
 }
+export const saveLang = (l: Lang) => store.set('ck_lang', l);
+export const saveCur = (c: Cur) => store.set('ck_cur', c);
 
 export const locales: Record<Lang, string> = { pt: 'pt-BR', en: 'en-US', es: 'es-ES' };
+export const langOptions: Array<{ id: Lang; flag: string; label: string }> = [
+  { id: 'pt', flag: '🇧🇷', label: 'Português' },
+  { id: 'en', flag: '🇺🇸', label: 'English' },
+  { id: 'es', flag: '🇪🇸', label: 'Español' },
+];
 
-/** Moeda cobrada na Stripe (o servidor faz a mesma conta: total ÷ cotação, arredondado para cima). */
-export type IntlMoney = { currency: 'brl' | 'usd' | 'eur'; rate?: number | null } | null | undefined;
+// ------------------------------------------------------------------ moeda do comprador
 
-/** Formata centavos em reais na moeda do comprador estrangeiro (US$/€ pela cotação) ou em R$. */
-export function moneyFormatter(lang: Lang, intl: IntlMoney) {
-  const cur = intl && intl.currency !== 'brl' && intl.rate && intl.rate > 0 ? intl.currency : 'brl';
+export type Cur = 'brl' | 'usd' | 'eur';
+export const curOptions: Array<{ id: Cur; symbol: string; label: string }> = [
+  { id: 'usd', symbol: 'US$', label: 'USD' },
+  { id: 'eur', symbol: '€', label: 'EUR' },
+  { id: 'brl', symbol: 'R$', label: 'BRL' },
+];
+/** Países da zona do euro (código do país no idioma do navegador, ex.: es-ES → ES). */
+const EUROZONE = new Set(['AT', 'BE', 'HR', 'CY', 'EE', 'FI', 'FR', 'DE', 'GR', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PT', 'SK', 'SI', 'ES', 'AD', 'MC', 'SM', 'VA', 'ME', 'XK']);
+
+/** Cotação e margem vindas do servidor (mesmos números que ele usa para cobrar). */
+export interface Fx {
+  rates: { usd?: number | null; eur?: number | null };
+  margin: number;
+}
+export type FixedPrices = { usd?: number | null; eur?: number | null } | null | undefined;
+
+/** Preço na moeda escolhida (centavos dela): preço fixo, ou reais ÷ cotação × (1 + margem). Igual ao servidor (services/currency.ts). */
+export function toForeign(brlCents: number, cur: Cur, fx: Fx, fixed?: number | null): number | null {
+  if (cur === 'brl') return brlCents;
+  if (fixed && fixed > 0) return fixed;
+  const rate = Number(fx.rates[cur]);
+  if (!(rate > 0)) return null;
+  return Math.ceil((brlCents / rate) * (1 + (fx.margin || 0) / 100));
+}
+
+/** Moedas que dá para mostrar: real sempre; dólar/euro com cotação ou com preço fixo no produto. */
+export function availableCurrencies(fx: Fx, main: FixedPrices): Cur[] {
+  const out: Cur[] = [];
+  for (const c of ['usd', 'eur'] as const) if (Number(fx.rates[c]) > 0 || Number(main?.[c]) > 0) out.push(c);
+  return [...out, 'brl'];
+}
+
+/** Moeda inicial: `?moeda=` na URL > escolha salva > padrão do produto > país do navegador (zona do euro = €, resto = US$). */
+export function detectCurrency(def: Cur | 'auto', available: Cur[]): Cur {
+  const ok = (v: unknown): v is Cur => typeof v === 'string' && (available as string[]).includes(v);
+  const forced = urlParam('moeda') ?? urlParam('currency');
+  if (ok(forced)) return forced;
+  const saved = store.get('ck_cur');
+  if (ok(saved)) return saved;
+  if (def !== 'auto' && ok(def)) return def;
+  const region = browserLangs().map((l) => l.split('-')[1]?.toUpperCase()).find(Boolean);
+  const auto: Cur = region && EUROZONE.has(region) ? 'eur' : 'usd';
+  return ok(auto) ? auto : available.find((c) => c !== 'brl') ?? 'brl';
+}
+
+/** Formata centavos JÁ na moeda indicada (R$, US$ ou €), no jeito de escrever do idioma. */
+export function moneyFormatter(lang: Lang, cur: Cur) {
   const nf = new Intl.NumberFormat(cur === 'brl' ? 'pt-BR' : locales[lang], { style: 'currency', currency: cur.toUpperCase() });
-  return (cents: number) => nf.format((cur === 'brl' ? cents : Math.ceil(cents / intl!.rate!)) / 100);
+  return (cents: number) => nf.format(cents / 100);
 }
 
 const pt = {
@@ -57,6 +138,8 @@ const pt = {
   intlCard: 'Cartão',
   intlNote: 'Você paga numa página segura da Stripe, com cartão de qualquer país, Apple Pay ou Google Pay.',
   intlNoteConvert: 'O valor é convertido para a moeda do seu cartão.',
+  language: 'Idioma',
+  currency: 'Moeda',
   addCoupon: 'Adicionar cupom de desconto',
   couponPh: 'CÓDIGO',
   apply: 'Aplicar',
@@ -135,6 +218,8 @@ const en: Dict = {
   intlCard: 'Card',
   intlNote: 'You pay on a secure Stripe page, with a card from any country, Apple Pay or Google Pay.',
   intlNoteConvert: 'The amount is converted to your card currency.',
+  language: 'Language',
+  currency: 'Currency',
   addCoupon: 'Add a discount code',
   couponPh: 'CODE',
   apply: 'Apply',
@@ -211,6 +296,8 @@ const es: Dict = {
   intlCard: 'Tarjeta',
   intlNote: 'Pagas en una página segura de Stripe, con tarjeta de cualquier país, Apple Pay o Google Pay.',
   intlNoteConvert: 'El importe se convierte a la moneda de tu tarjeta.',
+  language: 'Idioma',
+  currency: 'Moneda',
   addCoupon: 'Añadir cupón de descuento',
   couponPh: 'CÓDIGO',
   apply: 'Aplicar',

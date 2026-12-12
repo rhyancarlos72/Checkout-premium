@@ -38,6 +38,9 @@ export interface Product {
   club?: boolean;
   /** internacional: checkout no idioma do comprador e pagamento pela Stripe */
   international?: boolean;
+  intl_currency?: 'auto' | 'usd' | 'eur' | 'brl';
+  price_usd_cents?: number | null;
+  price_eur_cents?: number | null;
   checkouts?: { id: string; slug: string; name: string; active: boolean; created_at?: string; checkout_bumps?: { sort: number; bump: { id: string; product_id: string; title: string; price_cents: number } | null }[] }[];
 }
 
@@ -119,6 +122,10 @@ const schema = z.object({
   monthly: z.string().optional(),
   club: z.boolean(),
   international: z.boolean(),
+  intl_currency: z.enum(['auto', 'usd', 'eur', 'brl']),
+  // preços fixos opcionais para estrangeiros (vazio = converte pela cotação)
+  price_usd: z.string().optional().refine((v) => !v || parseMoney(v) >= 50, 'Mínimo US$ 0,50'),
+  price_eur: z.string().optional().refine((v) => !v || parseMoney(v) >= 50, 'Mínimo € 0,50'),
 });
 type Form = z.infer<typeof schema>;
 
@@ -246,6 +253,9 @@ function ProductForm({ product, onClose, onSave }: { product: Product | null; on
       monthly: centsToInput(product?.recurring_price_cents),
       club: product?.club ?? false,
       international: product?.international ?? false,
+      intl_currency: product?.intl_currency ?? 'auto',
+      price_usd: centsToInput(product?.price_usd_cents),
+      price_eur: centsToInput(product?.price_eur_cents),
     },
   });
   const type = watch('delivery_type');
@@ -259,7 +269,7 @@ function ProductForm({ product, onClose, onSave }: { product: Product | null; on
     <Modal open onClose={onClose} title={product ? `Editar produto${product.number ? ` · ID: ${productCode(product.number)}` : ''}` : 'Novo produto'}>
       <form
         className="space-y-4"
-        onSubmit={handleSubmit(async ({ price, recurring, monthly, club, international, ...v }) => {
+        onSubmit={handleSubmit(async ({ price, recurring, monthly, club, international, intl_currency, price_usd, price_eur, ...v }) => {
           setError(null);
           if (recurring && monthly && parseMoney(monthly) < 100) return setError('Mensalidade mínima de R$ 1,00');
           try {
@@ -275,6 +285,8 @@ function ProductForm({ product, onClose, onSave }: { product: Product | null; on
               ...(superAdmin && (club || product?.club) ? { club } : {}),
               // só manda o campo quando mudou ou está ligado (banco sem a coluna não quebra o salvar)
               ...(superAdmin && (international || product?.international) ? { international } : {}),
+              // moeda e preços para estrangeiros: só com o produto internacional
+              ...(superAdmin && international ? { intl_currency, price_usd_cents: price_usd ? parseMoney(price_usd) : null, price_eur_cents: price_eur ? parseMoney(price_eur) : null } : {}),
             });
           } catch (err) {
             setError(err instanceof ApiError ? err.message : 'Erro ao salvar');
@@ -344,6 +356,23 @@ function ProductForm({ product, onClose, onSave }: { product: Product | null; on
                 ? 'Ligado: o checkout abre em inglês ou espanhol conforme o idioma do navegador de quem compra (português para quem é do Brasil/Portugal). Comprador de fora paga só com cartão pela Stripe, sem CPF nem telefone; brasileiro continua vendo Pix e cartão. Nome e descrição do produto aparecem como você escreveu. Ligue a Stripe em Integrações.'
                 : 'Desligado: checkout em português, com Pix e cartão nacional.'}
             </p>
+            {international && (
+              <div className="mt-3 space-y-3 border-t border-sky-200 pt-3">
+                <Field label="Moeda padrão para quem é de fora" hint="Automática: zona do euro vê €, o resto do mundo vê US$. O comprador pode trocar no topo do checkout.">
+                  <Select {...register('intl_currency')}>
+                    <option value="auto">Automática (pelo país do comprador)</option>
+                    <option value="usd">Dólar (US$)</option>
+                    <option value="eur">Euro (€)</option>
+                    <option value="brl">Real (R$)</option>
+                  </Select>
+                </Field>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Preço fixo em US$ (opcional)" error={e.price_usd?.message}><Input {...register('price_usd')} inputMode="decimal" placeholder="Automático" /></Field>
+                  <Field label="Preço fixo em € (opcional)" error={e.price_eur?.message}><Input {...register('price_eur')} inputMode="decimal" placeholder="Automático" /></Field>
+                </div>
+                <p className="text-xs leading-relaxed text-sky-900/80">Vazio = o preço em reais é convertido pela cotação do dia (Integrações → Stripe). Preenchido (ex.: 9,90) = vale o seu valor. Os order bumps têm os mesmos campos na edição de cada bump.</p>
+              </div>
+            )}
           </div>
         )}
         <Controller control={control} name="active" render={({ field }) => <Switch checked={field.value} onChange={field.onChange} label="Produto ativo" />} />

@@ -33,11 +33,12 @@ export function stripeForm(obj: Record<string, unknown>, prefix = '', out = new 
   return out;
 }
 
-/** Valor cobrado na moeda escolhida (em centavos dela). BRL = o próprio total; USD/EUR = total ÷ cotação, arredondado para cima. */
-export function stripeAmount(totalBrlCents: number, currency: string, rate: number) {
-  if (currency === 'brl') return totalBrlCents;
-  if (!(rate > 0)) throw new HttpError(400, 'Informe a cotação da moeda na Stripe (Integrações → Stripe)');
-  return Math.max(50, Math.ceil(totalBrlCents / rate)); // mínimo da Stripe: 0,50 na moeda
+/** Valor cobrado: o que o comprador viu no checkout (US$/€/R$) ou o total em reais. Mínimo da Stripe: 0,50 na moeda. */
+export function stripeAmount(totalBrlCents: number, foreign?: { currency: string; amountCents: number }) {
+  const currency = foreign?.currency ?? 'brl';
+  const amount = foreign ? foreign.amountCents : totalBrlCents;
+  if (!(amount > 0)) throw new HttpError(400, 'Valor inválido para a Stripe');
+  return { currency, amount: Math.max(currency === 'brl' ? 1 : 50, Math.round(amount)) };
 }
 
 /**
@@ -88,12 +89,11 @@ export class StripeProvider implements PixProvider {
 
   /** Cria a página de pagamento da Stripe para o pedido. */
   async createCharge(input: CreateChargeInput): Promise<CreatedCharge> {
-    const cfg = stripeConfig();
     if (!input.returnUrl) throw new HttpError(500, 'Stripe: endereço de volta do pedido ausente');
-    const amount = stripeAmount(input.amountCents, cfg.currency, cfg.rate);
+    const { currency, amount } = stripeAmount(input.amountCents, input.foreign);
     // a Stripe aceita validade de 30 min a 24 h
     const expiresSec = Math.min(86_000, Math.max(1_860, input.expiresInSeconds));
-    const meta = { order_id: input.orderId, total_brl_cents: input.amountCents, amount_expected: amount, currency_expected: cfg.currency };
+    const meta = { order_id: input.orderId, total_brl_cents: input.amountCents, amount_expected: amount, currency_expected: currency };
     const s = await this.call<any>('/checkout/sessions', {
       method: 'POST',
       idempotencyKey: `order-${input.orderId}`, // reenviar o mesmo pedido não cria duas cobranças
@@ -102,7 +102,7 @@ export class StripeProvider implements PixProvider {
         locale: 'auto', // página no idioma do cliente
         customer_email: input.customer.email,
         client_reference_id: input.orderId,
-        line_items: [{ quantity: 1, price_data: { currency: cfg.currency, unit_amount: amount, product_data: { name: input.description.slice(0, 250) } } }],
+        line_items: [{ quantity: 1, price_data: { currency, unit_amount: amount, product_data: { name: input.description.slice(0, 250) } } }],
         // formas de pagamento: as ligadas no painel da Stripe (Configurações → Formas de pagamento).
         // As versões novas da API não aceitam mais escolher aqui (payment_method_types).
         expires_at: Math.floor(Date.now() / 1000) + expiresSec,
