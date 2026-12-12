@@ -246,6 +246,11 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const px = (brlCents: number, fixed?: number | null) => (foreign ? (toForeign(brlCents, cur, fx, fixed) ?? brlCents) : brlCents);
   const mainShown = px(checkout.price_cents, fixedKey ? stripeOption?.prices?.[fixedKey] : null);
   const bumpShown = (b: { price_cents: number; prices?: { usd?: number | null; eur?: number | null } }) => px(b.price_cents, fixedKey ? b.prices?.[fixedKey] : null);
+  // preço de tabela (sem a margem de conversão): é o que aparece em cada produto; a margem vira a linha
+  // "Tarifa de conversión de moneda" no resumo. O total cobrado continua exatamente o mesmo.
+  const pxList = (brlCents: number, fixed?: number | null) => (foreign ? (toForeign(brlCents, cur, { ...fx, margin: 0 }, fixed) ?? brlCents) : brlCents);
+  const mainList = pxList(checkout.price_cents, fixedKey ? stripeOption?.prices?.[fixedKey] : null);
+  const bumpList = (b: { price_cents: number; prices?: { usd?: number | null; eur?: number | null } }) => pxList(b.price_cents, fixedKey ? b.prices?.[fixedKey] : null);
   // preço "De" riscado: mantém a mesma porcentagem de desconto na outra moeda
   const cmpShown = (brlCompare: number, brlPrice: number, shownPrice: number) => (foreign && brlPrice > 0 ? Math.round((brlCompare * shownPrice) / brlPrice) : brlCompare);
   // order bump no idioma do comprador (traduzido no painel); sem tradução, o texto em português
@@ -363,6 +368,9 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const subtotalShown = mainShown + selectedBumps.reduce((s, b) => s + bumpShown(b), 0);
   const discountShown = foreign ? (discount > 0 ? Math.min(subtotalShown - 1, Math.round((subtotalShown * discount) / subtotal)) : 0) : discount;
   const totalShown = subtotalShown - discountShown;
+  // resumo internacional: subtotal pelo preço de tabela + tarifa de conversão = subtotal cobrado
+  const subtotalList = mainList + selectedBumps.reduce((s, b) => s + bumpList(b), 0);
+  const convFee = foreign ? Math.max(0, subtotalShown - subtotalList) : 0;
   // Stripe transparente: campos do cartão da Stripe dentro do checkout (com a chave publicável salva)
   const stripeCard = useStripeCard({
     pk: stripeOption?.pk,
@@ -540,7 +548,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
           <p className="font-medium leading-snug">{checkout.product.name}</p>
           <p className="mt-0.5 text-xs text-ck-muted">{checkout.product.number ? `ID: ${productCode(checkout.product.number)} · ` : ''}{tr.digitalAccess}</p>
         </div>
-        <p className="shrink-0 font-semibold tabular-nums">{money(mainShown)}{club && <span className="text-xs font-medium text-ck-muted">{tr.perMonth}</span>}</p>
+        <p className="shrink-0 font-semibold tabular-nums">{money(mainList)}{club && <span className="text-xs font-medium text-ck-muted">{tr.perMonth}</span>}</p>
       </div>
       {selectedBumps.map((b) => (
         <div key={b.id} className="animate-fade-in flex items-center justify-between gap-3 text-sm">
@@ -548,7 +556,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
             <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand/15 text-brand"><Zap className="h-3 w-3" /></span>
             <span className="truncate text-ck-text">{bumpTitle(b)}</span>
           </span>
-          <span className="shrink-0 tabular-nums">{money(bumpShown(b))}</span>
+          <span className="shrink-0 tabular-nums">{money(bumpList(b))}</span>
         </div>
       ))}
     </div>
@@ -589,7 +597,13 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
 
   const totals = (
     <div className="space-y-2 border-t border-ck-border pt-4 text-sm">
-      <div className="flex justify-between text-ck-muted"><span>{tr.subtotal}</span><span className="tabular-nums">{money(subtotalShown)}</span></div>
+      <div className="flex justify-between text-ck-muted"><span>{tr.subtotal}</span><span className="tabular-nums">{money(convFee > 0 ? subtotalList : subtotalShown)}</span></div>
+      {convFee > 0 && (
+        <div className="flex justify-between text-ck-muted" data-testid="conv-fee">
+          <span>{tr.convFee(fx.margin)}</span>
+          <span className="tabular-nums">{money(convFee)}</span>
+        </div>
+      )}
       {discount > 0 && <div className="flex justify-between font-medium text-emerald-600"><span>{tr.discount}</span><span className="tabular-nums">−{money(discountShown)}</span></div>}
       <div className="flex items-end justify-between pt-1">
         <span className="font-semibold">{tr.total}</span>
@@ -719,12 +733,12 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                 )}
                 {compareAt > checkout.price_cents && (
                   <p className="mt-1.5 flex items-center gap-2 text-[12px] text-ck-muted">
-                    {tr.from} <span className="line-through">{money(cmpShown(compareAt, checkout.price_cents, mainShown))}</span>
+                    {tr.from} <span className="line-through">{money(cmpShown(compareAt, checkout.price_cents, mainList))}</span>
                     <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-bold text-emerald-600">-{Math.round((1 - checkout.price_cents / compareAt) * 100)}%</span>
                   </p>
                 )}
                 <p className={cn('flex flex-wrap items-baseline gap-x-2', compareAt > checkout.price_cents ? 'mt-0.5' : 'mt-1.5')}>
-                  <span className="font-display text-[24px] font-extrabold leading-tight tracking-tight text-brand tabular-nums @lg:text-[28px]">{money(mainShown)}</span>
+                  <span className="font-display text-[24px] font-extrabold leading-tight tracking-tight text-brand tabular-nums @lg:text-[28px]">{money(mainList)}</span>
                   <span className="text-[13px] text-ck-muted">{club ? <><b className="text-brand">/mês</b> no Pix{club.auto ? ' Automático' : ''}</> : foreign ? tr.payByCard : 'à vista no Pix'}</span>
                 </p>
                 {club && (
@@ -970,8 +984,8 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                           <p className="text-[14.5px] font-bold leading-snug">{bumpTitle(b)}</p>
                           {bumpDesc(b) && <p className="mt-0.5 text-[12.5px] leading-snug text-ck-muted">{bumpDesc(b)}</p>}
                           <div className="mt-1.5 flex flex-wrap items-baseline gap-x-2">
-                            {b.compare_at_cents ? <span className="text-[12px] text-ck-muted line-through">{money(cmpShown(b.compare_at_cents, b.price_cents, bumpShown(b)))}</span> : null}
-                            <span className="text-[19px] font-extrabold leading-none tracking-tight text-brand">{money(bumpShown(b))}</span>
+                            {b.compare_at_cents ? <span className="text-[12px] text-ck-muted line-through">{money(cmpShown(b.compare_at_cents, b.price_cents, bumpList(b)))}</span> : null}
+                            <span className="text-[19px] font-extrabold leading-none tracking-tight text-brand">{money(bumpList(b))}</span>
                             {b.recurring && (b.monthly_cents ?? b.price_cents) === b.price_cents && <span className="text-[13px] font-bold text-brand">/mês</span>}
                           </div>
                           {b.recurring && (b.monthly_cents ?? b.price_cents) !== b.price_cents && <p className="mt-0.5 text-[12px] font-semibold text-brand">1º mês hoje, depois {money(b.monthly_cents!)}/mês</p>}
@@ -983,7 +997,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                         <span className={cn('flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 transition', on ? 'border-brand-fg bg-brand-fg text-brand' : 'border-[#c9a227] bg-[#fff]')}>
                           {on && <Check className="h-3.5 w-3.5" strokeWidth={3.5} />}
                         </span>
-                        <span className="flex-1 leading-snug">{on ? (b.recurring ? 'Assinatura adicionada! Você garantiu esta oferta' : tr.bumpAdded) : b.recurring ? `Sim! Quero assinar por ${money(b.monthly_cents ?? b.price_cents)}/mês` : tr.bumpYes(money(bumpShown(b)))}</span>
+                        <span className="flex-1 leading-snug">{on ? (b.recurring ? 'Assinatura adicionada! Você garantiu esta oferta' : tr.bumpAdded) : b.recurring ? `Sim! Quero assinar por ${money(b.monthly_cents ?? b.price_cents)}/mês` : tr.bumpYes(money(bumpList(b)))}</span>
                       </div>
                     </button>
                   );
@@ -1018,8 +1032,8 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                       {bumpDesc(b) && <span className="mt-0.5 block text-[12px] leading-snug text-ck-muted">{bumpDesc(b)}</span>}
                       <span className="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
                         <span className="flex flex-wrap items-baseline gap-x-1.5">
-                          {b.compare_at_cents ? <span className="text-[11.5px] text-ck-muted line-through">{money(cmpShown(b.compare_at_cents, b.price_cents, bumpShown(b)))}</span> : null}
-                          <span className="text-[15px] font-extrabold leading-none text-brand">+ {money(bumpShown(b))}{b.recurring && (b.monthly_cents ?? b.price_cents) === b.price_cents && <span className="text-[12px] font-bold">/mês</span>}</span>
+                          {b.compare_at_cents ? <span className="text-[11.5px] text-ck-muted line-through">{money(cmpShown(b.compare_at_cents, b.price_cents, bumpList(b)))}</span> : null}
+                          <span className="text-[15px] font-extrabold leading-none text-brand">+ {money(bumpList(b))}{b.recurring && (b.monthly_cents ?? b.price_cents) === b.price_cents && <span className="text-[12px] font-bold">/mês</span>}</span>
                           {off > 0 && <span className="rounded-full bg-[#ffe27a] px-1.5 py-0.5 text-[10.5px] font-extrabold leading-none text-[#6b4700]">-{off}%</span>}
                         </span>
                         {cta('hidden @lg:flex @lg:w-auto @lg:min-w-[250px]')}
