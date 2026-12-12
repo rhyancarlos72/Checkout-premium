@@ -106,10 +106,27 @@ export function escapeHtml(s: string): string {
  */
 export const productCode = (n?: number | null) => (n ? String(((n * 7919 + 4523) % 9_000_000) + 1_000_000) : '');
 
+/** Telefone gravado com "+" e código de país diferente de 55 = número estrangeiro (checkout internacional). */
+export const isForeignPhone = (raw: string | null | undefined) => /^\s*\+(?!55)/.test(String(raw ?? ''));
+
+/**
+ * Telefone como fica gravado no cliente: BR só com dígitos (DDD + número, como sempre);
+ * estrangeiro com "+" na frente (ex.: +34612345678), para ninguém confundir com número do Brasil.
+ */
+export function storedPhone(raw: string | null | undefined): string | null {
+  const d = onlyDigits(raw);
+  if (!d) return null;
+  if (!String(raw).trim().startsWith('+')) return d;
+  if (d.startsWith('55') && (d.length === 12 || d.length === 13)) return d.slice(2); // escolheu Brasil (+55): igual aos demais
+  return d.length >= 8 && d.length <= 15 ? `+${d}` : null;
+}
+
 /** Telefone BR no formato da Meta/PayTracking: só dígitos, com 55 (ex.: 5511999998888). */
 export function phoneE164BR(raw: string | null | undefined) {
   let d = onlyDigits(raw);
   if (!d) return null;
+  // número de fora (gravado como "+<país><número>"): já vem completo, não leva 55
+  if (isForeignPhone(raw)) return d.length >= 8 && d.length <= 15 ? d : null;
   if (d.startsWith('00')) d = d.slice(2);
   if (d.length === 10 || d.length === 11) d = `55${d}`;
   return d.length >= 12 && d.length <= 13 ? d : null;

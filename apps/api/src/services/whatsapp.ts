@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { env } from '../config/env.js';
-import { fetchWithTimeout, logger, shortOrderCode, sleep, supabase } from '../lib/core.js';
+import { fetchWithTimeout, isForeignPhone, logger, shortOrderCode, sleep, supabase } from '../lib/core.js';
 import { RECOVERY_ORDER_SELECT, sendRecoveryForOrder } from './email.js';
 import { ensureMemberAccess } from './members.js';
 import { isOwnerOrg, orgOfOrder, ownerOrgId } from '../lib/tenant.js';
@@ -88,6 +88,7 @@ export function sanitizeText(input: string) {
 
 /** 55 + DDD + número (aceita com/sem 55, com zeros à esquerda, com máscara). */
 export function normalizePhoneBR(raw: string | null | undefined) {
+  if (isForeignPhone(raw)) return ''; // número de fora (checkout internacional): o WhatsApp automático é só para o Brasil
   let tel = String(raw ?? '').replace(/\D/g, '');
   if (!tel) return '';
   tel = tel.replace(/^0+/, ''); // 0055…, 011…

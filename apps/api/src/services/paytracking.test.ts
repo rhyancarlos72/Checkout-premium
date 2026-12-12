@@ -111,6 +111,12 @@ describe('venda internacional: moeda real e país do comprador', () => {
     expect(p.contents.map((x: any) => x.item_price)).toEqual([1.78, 8.49]);
     expect(p.customer).toMatchObject({ country: 'ES', city: null, state: null, phone: null });
   });
+  it('telefone estrangeiro (+34…/+1…) vai completo, sem o 55 do Brasil', () => {
+    const withPhone = (phone: string) => buildPayload({ ...intl, customer: { ...intl.customer, phone } } as any, 'sale.approved').customer.phone;
+    expect(withPhone('+34612345678')).toBe('34612345678');
+    expect(withPhone('+12125551234')).toBe('12125551234'); // 11 dígitos, mas é dos EUA: nada de 55
+    expect(phoneE164BR('+123')).toBeNull();
+  });
   it('venda aprovada: país da Stripe (cobrança/cartão) vale mais que o IP', () => {
     const paid = { ...intl, tracking: { ...intl.tracking, geo_country: 'FR', pay_country: 'ES' } };
     expect(buildPayload(paid as any, 'sale.approved').customer.country).toBe('ES');

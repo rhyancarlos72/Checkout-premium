@@ -72,6 +72,10 @@ describe('telefone e texto', () => {
     expect(wa.normalizePhoneBR('5511988887777')).toBe('5511988887777');
     expect(wa.normalizePhoneBR('555511988887777')).toBe('5511988887777');
     expect(wa.normalizePhoneBR('123')).toBe('');
+    // número estrangeiro (checkout internacional): o WhatsApp automático não manda (+1 212… não pode virar 55 12…)
+    expect(wa.normalizePhoneBR('+12125551234')).toBe('');
+    expect(wa.normalizePhoneBR('+34612345678')).toBe('');
+    expect(wa.normalizePhoneBR('+5511988887777')).toBe('5511988887777');
   });
   it('gera variantes com e sem o 9º dígito', () => {
     expect(wa.phoneVariants('5511988887777')).toEqual(['5511988887777', '551188887777']);

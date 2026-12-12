@@ -8,7 +8,7 @@ import { createEfiCardCharge, getEfiCardCharge } from './efiCard.js';
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { env } from '../config/env.js';
-import { HttpError, isValidCnpj, isValidCpf, logger, must, onlyDigits, productCode, supabase } from '../lib/core.js';
+import { HttpError, isValidCnpj, isValidCpf, logger, must, onlyDigits, productCode, storedPhone, supabase } from '../lib/core.js';
 import { getProvider, stripe as stripeProvider, type ProviderName } from '../providers/index.js';
 import { cardConfig, globalProvider, pixAutoConfig, pixExpiresMinutes, stripeConfig } from './gateways.js';
 import { pixQrDataUrl } from '../lib/qr.js';
@@ -284,7 +284,7 @@ async function assertCouponAvailable(coupon: CouponRow) {
 }
 
 async function upsertCustomer(c: CreateOrderInput['customer']) {
-  const row = { email: c.email, name: c.name, phone: onlyDigits(c.phone) || null, document: onlyDigits(c.document) || null };
+  const row = { email: c.email, name: c.name, phone: storedPhone(c.phone), document: onlyDigits(c.document) || null };
   return must(await supabase.from('customers').upsert(row, { onConflict: 'email' }).select('id').single()) as { id: string };
 }
 
@@ -427,7 +427,7 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
           items: q.lines.map((l) => ({ kind: l.kind, name: l.name, price_cents: l.price_cents, ...(l.kind === 'main' ? { image: checkout.product.image_url ? String(checkout.product.image_url).split('#')[0] : null } : {}) })),
           content_ids: [productCode(checkout.product.number)].filter(Boolean),
           external_id: tracking.external_id || tracking.pt_xid || customer.id,
-          customer: { name: input.customer.name, email: input.customer.email, phone: onlyDigits(input.customer.phone) || null },
+          customer: { name: input.customer.name, email: input.customer.email, phone: storedPhone(input.customer.phone) },
           checkout: { slug: checkout.slug, name: checkout.name, theme: checkout.theme, metaPixelId: checkout.tracking?.metaPixelId ?? null },
           purchase_event_id: (tracking as any).purchase_event_id ?? null,
           delivery: [],
@@ -511,7 +511,7 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
         items: q.lines.map((l) => ({ kind: l.kind, name: l.name, price_cents: l.price_cents, ...(l.kind === 'main' ? { image: checkout.product.image_url ? String(checkout.product.image_url).split('#')[0] : null } : {}) })),
         content_ids: [productCode(checkout.product.number)].filter(Boolean),
         external_id: tracking.external_id || tracking.pt_xid || customer.id,
-        customer: { name: input.customer.name, email: input.customer.email, phone: onlyDigits(input.customer.phone) || null },
+        customer: { name: input.customer.name, email: input.customer.email, phone: storedPhone(input.customer.phone) },
         checkout: { slug: checkout.slug, name: checkout.name, theme: checkout.theme, metaPixelId: checkout.tracking?.metaPixelId ?? null, international: Boolean(checkout.product?.international) },
         purchase_event_id: (tracking as any).purchase_event_id ?? null,
         delivery: [],

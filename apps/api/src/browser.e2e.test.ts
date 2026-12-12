@@ -811,7 +811,7 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
   });
   // EUA → US$ 3.71 (19,99 ÷ 5,40); Espanha (zona do euro) → € 3,34 (19,99 ÷ 6,00)
   for (const [locale, namePh, buy, price] of [['en-US', 'Your full name', 'Complete purchase', /\$3\.71/], ['es-ES', 'Tu nombre completo', 'Finalizar compra', /3,34\s?€/]] as const) {
-    it(`comprador ${locale}: textos no idioma, só cartão internacional, sem telefone, moeda do país`, async () => {
+    it(`comprador ${locale}: textos no idioma, só cartão internacional, telefone opcional com país, moeda do país`, async () => {
       const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale });
       const p = await ctx.newPage();
       const errors: string[] = [];
@@ -821,6 +821,9 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
       expect(await p.locator('html').getAttribute('lang')).toMatch(new RegExp(`^${locale.slice(0, 2)}`));
       expect(await p.getByRole('button', { name: 'Pix' }).count()).toBe(0);
       expect(await p.getByPlaceholder('(00) 00000-0000').count()).toBe(0);
+      // telefone opcional com o país: sem país pelo IP (teste local), vem pelo idioma/moeda (EUA +1, Espanha +34)
+      expect(await p.getByTestId('phone-intl').count()).toBe(1);
+      expect(await p.getByTestId('phone-dial').inputValue()).toBe(locale === 'es-ES' ? 'ES' : 'US');
       // texto da página sem as opções dos seletores (a opção "R$ BRL" fica lá para quem quiser trocar)
       const body = await p.evaluate(() => {
         const c = document.body.cloneNode(true) as HTMLElement;
@@ -835,7 +838,7 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
       if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/internacional-${locale}.png` });
       expect(errors).toEqual([]);
       await ctx.close();
-      ok(`[${locale}] checkout internacional no idioma e na moeda do comprador, sem Pix e sem telefone`);
+      ok(`[${locale}] checkout internacional no idioma e na moeda do comprador, sem Pix, telefone opcional com o país`);
     });
   }
   it('brasileiro troca o idioma e a moeda no topo: português (Pix, R$) → English (US$) → Euro; a escolha fica no link', async () => {
@@ -886,6 +889,12 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
     db.orders ??= [];
     const before = db.orders.length;
     const buy = () => p.locator('button[type="submit"]:visible').first().click();
+    // telefone é opcional, mas se preencher precisa estar completo
+    await p.getByTestId('phone-intl').fill('12');
+    await buy();
+    await p.getByText('Incomplete number').waitFor();
+    expect(db.orders.length).toBe(before);
+    await p.getByTestId('phone-intl').fill('(212) 555-1234');
     // campo vazio: a Stripe avisa e nenhum pedido é criado
     await buy();
     await p.getByText('Your card number is incomplete.').waitFor();
@@ -897,6 +906,7 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
     expect(db.orders.length).toBe(before + 1);
     const order = db.orders.at(-1)!;
     expect(order).toMatchObject({ provider: 'stripe', status: 'pending', fx: { currency: 'usd', total: 371, lang: 'en' } });
+    expect(db.customers.find((c) => c.email === 'john.card@usa.com')!.phone).toBe('+12125551234'); // completo, com o +1
     if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/transparente-recusado.png`, fullPage: true });
     // outro cartão: MESMO pedido, aprovado sem sair da página → página do pedido "aprovado" em inglês
     await card.fill('4242424242424242');

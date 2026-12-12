@@ -9,8 +9,9 @@ import { cn } from '@/components/ui';
 import { ApiError, publicApi } from '@/lib/api';
 import { imageDims } from '@/lib/image';
 import { brl, contrastText, digits, maskDocument, maskPhone, nationalPhone, productCode } from '@/lib/format';
+import { DIAL_COUNTRIES, defaultDialCountry, fullPhone, splitPhone } from './phoneCountries';
 import { thumbProps } from '@/lib/img';
-import { collectTracking, ensureMetaCookies, initMetaPixel, pixel, setPixelUser, track, visitorExternalId } from '@/lib/tracking';
+import { collectTracking, ensureMetaCookies, initMetaPixel, pixel, setPixelUser, track, visitorCountry, visitorExternalId } from '@/lib/tracking';
 import { themeDefaults, themeStyle, usePrefersDark, type PublicCheckout } from './theme';
 import { ExitOffer } from './ExitOffer';
 import { useStripeCard } from './stripeElements';
@@ -25,8 +26,11 @@ function makeSchema(fields: PublicCheckout['fields'], card = false, intl = false
       .min(3, tr.errName)
       .refine((v) => v.split(/\s+/).length >= 2, tr.errSurname),
     email: z.string().trim().toLowerCase().email(tr.errEmail),
-    // internacional (Stripe): telefone de fora não segue o formato brasileiro → opcional
-    phone: fields.phone && !intl ? z.string().refine((v) => digits(v).length >= 10, 'Informe o celular com DDD') : z.string().optional(),
+    // internacional (Stripe): telefone OPCIONAL com o país escolhido ao lado; se preencher, precisa ter pelo menos 6 dígitos
+    phone:
+      fields.phone && !intl
+        ? z.string().refine((v) => digits(v).length >= 10, 'Informe o celular com DDD')
+        : z.string().optional().refine((v) => !v || (digits(v).length >= 6 && digits(v).length <= 14), tr.errPhoneIntl),
     // CPF só é pedido no cartão e na assinatura mensal (exigência do gateway/Banco Central); no Pix comum o checkout continua igual
     document: card ? z.string().refine((v) => [11, 14].includes(digits(v ?? '').length), 'Informe seu CPF') : z.string().optional(),
   });
@@ -223,6 +227,19 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const currencies = useMemo<Cur[]>(() => (stripeOption ? availableCurrencies(fx, stripeOption.prices) : ['brl']), [stripeOption, fx]);
   const [curChoice, setCurChoice] = useState<Cur>(() => (stripeOption ? detectCurrency(stripeOption.default, currencies) : 'brl'));
   const cur: Cur = foreign ? curChoice : 'brl';
+  // telefone do estrangeiro: país do código de discagem (começa pelo país do IP)
+  const [dialIso, setDialIso] = useState(() => defaultDialCountry(visitorCountry(), lang, curChoice));
+  // número que vai para o pedido/Pixel: estrangeiro = completo com "+país"; Brasil = DDD + número (como sempre)
+  const phoneOut = (p?: string | null) => (foreign ? fullPhone(dialIso, p) : p ? nationalPhone(p) : '');
+  // número gravado de compra anterior: "+34…" vira país + número; brasileiro segue com a máscara
+  const fillPhone = (p: string | null | undefined) => {
+    const sp = splitPhone(p ?? '', dialIso);
+    if (sp) {
+      setDialIso(sp.iso);
+      return sp.local;
+    }
+    return maskPhone(p ?? '');
+  };
   const money = useMemo(() => (foreign ? moneyFormatter(lang, cur) : brl), [foreign, lang, cur]);
   // preço na moeda mostrada: preço fixo do produto/bump ou conversão pela cotação (o servidor faz a mesma conta)
   const fixedKey = cur === 'usd' || cur === 'eur' ? cur : null;
@@ -292,7 +309,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
     if (recover && /^[a-f0-9]{48}$/.test(recover)) {
       publicApi
         .get<{ customer: { name: string; email: string; phone: string | null } | null }>(`/orders/${recover}`)
-        .then((o) => o.customer && reset({ name: o.customer.name, email: o.customer.email, phone: maskPhone(o.customer.phone ?? '') }))
+        .then((o) => o.customer && reset({ name: o.customer.name, email: o.customer.email, phone: fillPhone(o.customer.phone) }))
         .catch(() => {});
     }
     // veio do e-mail da lista (?ct=código assinado): já abre com nome, e-mail e WhatsApp do contato
@@ -300,7 +317,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
     if (!recover && ct && ct.length <= 120) {
       publicApi
         .get<{ customer: { name: string; email: string; phone: string } | null }>(`/checkouts/${checkout.slug}/prefill?ct=${encodeURIComponent(ct)}`)
-        .then((o) => o.customer && reset({ name: o.customer.name, email: o.customer.email, phone: maskPhone(o.customer.phone) }))
+        .then((o) => o.customer && reset({ name: o.customer.name, email: o.customer.email, phone: fillPhone(o.customer.phone) }))
         .catch(() => {});
     }
   }, [checkout.slug]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -328,7 +345,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const fireInitiate = () => {
     if (preview || startedRef.current) return;
     startedRef.current = true;
-    setPixelUser(checkout.tracking.metaPixelId, { email: values.email, phone: values.phone, name: values.name, externalId: visitorExternalId() });
+    setPixelUser(checkout.tracking.metaPixelId, { email: values.email, phone: foreign ? phoneOut(values.phone) : values.phone, name: values.name, externalId: visitorExternalId() });
     track(checkout.slug, 'initiate_checkout');
     // compra internacional: valor e moeda que o comprador vê (US$/€), iguais aos enviados à PayTracking
     const intlPx = foreign && cur !== 'brl';
@@ -410,7 +427,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
 
   const orderBody = (v: FormValues) => ({
     checkout_slug: checkout.slug,
-    customer: { name: v.name, email: v.email, phone: v.phone ? nationalPhone(v.phone) : null, document: method === 'card' || subOn ? digits(v.document ?? '') : null },
+    customer: { name: v.name, email: v.email, phone: phoneOut(v.phone) || null, document: method === 'card' || subOn ? digits(v.document ?? '') : null },
     payment_method: method,
     // Stripe: moeda e idioma escolhidos (o servidor recalcula o valor); embedded = cartão digitado aqui mesmo
     ...(method === 'stripe' ? { currency: cur, lang, ...(stripeCard.enabled ? { embedded: true } : {}) } : {}),
@@ -741,7 +758,40 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
             <div className="grid gap-4">
               <CkField label={tr.fullName} icon={<User strokeWidth={1.9} />} reg={register('name')} error={err.name?.message} valid={isValid('name')} autoComplete="name" placeholder={tr.fullNamePh} enterKeyHint="next" />
               <CkField label={tr.email} icon={<Mail strokeWidth={1.9} />} reg={register('email')} error={err.email?.message} valid={isValid('email')} type="email" inputMode="email" autoComplete="email" autoCapitalize="none" spellCheck={false} placeholder={tr.emailPh} hint={tr.emailHint} enterKeyHint="next" />
-              {/* estrangeiro: sem telefone (o formato brasileiro com DDD não serve) */}
+              {/* estrangeiro: telefone opcional com o país (código de discagem) ao lado */}
+              {checkout.fields.phone && foreign && (
+                <label className="block">
+                  <span className="mb-2 block text-[14px] font-bold text-ck-text">
+                    {tr.phoneIntl} <span className="font-normal text-ck-muted">({tr.phoneOptional})</span>
+                  </span>
+                  <span className="flex gap-2">
+                    <select
+                      aria-label={tr.phoneCountry}
+                      data-testid="phone-dial"
+                      value={dialIso}
+                      onChange={(e) => setDialIso(e.target.value)}
+                      className="ck-input ck-input-plain !w-auto shrink-0 !pr-2"
+                    >
+                      {DIAL_COUNTRIES.map((c) => (
+                        <option key={c.iso} value={c.iso}>
+                          {c.flag} +{c.dial}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      {...register('phone')}
+                      data-testid="phone-intl"
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="tel-national"
+                      placeholder="612 345 678"
+                      aria-invalid={err.phone ? true : undefined}
+                      className="ck-input ck-input-plain min-w-0 flex-1 !pr-4"
+                    />
+                  </span>
+                  {err.phone?.message && <span className="mt-1.5 block text-xs font-medium text-red-500">{err.phone.message}</span>}
+                </label>
+              )}
               {checkout.fields.phone && !foreign && (
                 <CkField
                   label="Celular (WhatsApp)"

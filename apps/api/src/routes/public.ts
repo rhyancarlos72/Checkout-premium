@@ -6,7 +6,7 @@ import { geoTrackingFromIp } from '../services/geoip.js';
 import { thumbHandler } from '../services/thumbs.js';
 import { bumpIsRecurring, bumpMonthlyCents, subscriptionsAvailable } from '../services/subscriptions.js';
 import { storeBuy, storeHome, storeProduct } from '../services/store.js';
-import { clientIp, geoFromHeaders, HttpError, must, productCode, supabase } from '../lib/core.js';
+import { clientIp, geoFromHeaders, HttpError, isForeignPhone, must, productCode, supabase } from '../lib/core.js';
 import { cardOptionFor, stripeOptionFor, createOrder, createOrderSchema, createUpsellOrder, renewOrder, upsellOfferFor, deliveryItems, loadCheckout, quote, syncOrderWithProvider } from '../services/orders.js';
 import { getSettings } from '../services/settings.js';
 import { isOwnerOrg, ownerOrgId, runAsOrg } from '../lib/tenant.js';
@@ -151,7 +151,7 @@ publicRouter.get('/checkouts/:slug/prefill', pollLimiter, async (req, res) => {
   const { data } = await supabase.from('email_contacts').select('name, email, phone').eq('id', tok.customerId).maybeSingle();
   const c = data as { name: string | null; email: string | null; phone: string | null } | null;
   if (!c?.email) return res.json({ customer: null });
-  res.json({ customer: { name: c.name ?? '', email: c.email, phone: (c.phone ?? '').replace(/\D/g, '').replace(/^55(?=\d{10,11}$)/, '') } });
+  res.json({ customer: { name: c.name ?? '', email: c.email, phone: isForeignPhone(c.phone) ? String(c.phone) : (c.phone ?? '').replace(/\D/g, '').replace(/^55(?=\d{10,11}$)/, '') } });
 });
 
 /** Compra a um toque (quem veio de um pedido pago ou do link do áudio): Pix com os dados do cadastro. */

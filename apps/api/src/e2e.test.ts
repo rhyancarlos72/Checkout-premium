@@ -1764,7 +1764,8 @@ describe('marketplace multiusuário', () => {
     expect(secret3).not.toBe(secret2);
     expect((await as('owner', 'GET', '/api/admin/gateways')).body.stripe.publishableKey).toBe('pk_test_Publica1234567890');
     expect((await api('GET', '/api/public/checkouts/8931442')).body.payment.stripe.pk).toBe('pk_test_Publica1234567890');
-    const em = await intl('8931442', 'direct@usa.com', { currency: 'usd', lang: 'en', embedded: true });
+    // telefone opcional do estrangeiro: chega completo com o país (+1)
+    const em = await intl('8931442', 'direct@usa.com', { currency: 'usd', lang: 'en', embedded: true, customer: { ...buyer, email: 'direct@usa.com', phone: '+1 212 555 1234' } });
     expect(em.status).toBe(201);
     const oEm = db.orders.find((x) => x.public_token === em.body.token)!;
     expect(oEm.provider_charge_id).toMatch(/^pi_direct_/);
@@ -1790,7 +1791,9 @@ describe('marketplace multiusuário', () => {
     // valor e moeda vão como o comprador pagou (US$), com os reais em campo extra
     expect(oEm.tracking.pay_country).toBe('ES');
     const ptEm = ptCalls.filter((c) => c.body?.transaction_id === oEm.id);
-    expect(ptEm.find((c) => c.event === 'sale.approved')!.body).toMatchObject({ currency: 'USD', value: oEm.fx.total / 100, value_brl: oEm.total_cents / 100, language: 'en', customer: { country: 'ES' } });
+    expect(ptEm.find((c) => c.event === 'sale.approved')!.body).toMatchObject({ currency: 'USD', value: oEm.fx.total / 100, value_brl: oEm.total_cents / 100, language: 'en', customer: { country: 'ES', phone: '12125551234' } });
+    // gravado com "+" (não é número do Brasil: o WhatsApp automático ignora)
+    expect(db.customers.find((c) => c.email === 'direct@usa.com')!.phone).toBe('+12125551234');
     expect(ptEm.find((c) => c.event === 'sale.pending')!.body).toMatchObject({ currency: 'USD', customer: { country: 'BR' } }); // antes de pagar: país pelo IP
     // estorno da cobrança direta → pedido estornado
     pi.refunded = true;

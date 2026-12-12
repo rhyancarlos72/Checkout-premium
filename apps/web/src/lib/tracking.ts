@@ -115,6 +115,8 @@ export interface PixelUser {
 }
 /** Cidade/estado do visitante calculados no servidor pelo IP (bloco JSON no HTML; nada é consultado fora). */
 let geoCache: { ct?: string; st?: string; country?: string } | undefined;
+/** País do visitante pelo IP ("US", "ES"…), ou null. */
+export const visitorCountry = () => visitorGeo().country?.toUpperCase() ?? null;
 function visitorGeo() {
   if (geoCache) return geoCache;
   geoCache = {};
@@ -135,7 +137,8 @@ function visitorGeo() {
 function pixelUserData(u: PixelUser = {}) {
   const [fn, ...ln] = (u.name ?? '').trim().toLowerCase().split(/\s+/);
   let ph = (u.phone ?? '').replace(/\D/g, '');
-  if (ph.length === 10 || ph.length === 11) ph = `55${ph}`;
+  // "+…" = número internacional já completo (com o código do país): não leva 55
+  if (!String(u.phone ?? '').trim().startsWith('+') && (ph.length === 10 || ph.length === 11)) ph = `55${ph}`;
   const d: Record<string, string> = { country: 'br', ...visitorGeo() };
   if (u.email) d.em = u.email.trim().toLowerCase();
   if (ph) d.ph = ph;
