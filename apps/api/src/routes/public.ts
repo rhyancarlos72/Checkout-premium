@@ -14,6 +14,7 @@ import { readTrackToken, unsubscribe, unsubscribeSig } from '../services/email.j
 import { exitCode, exitOfferFor } from '../services/exitOffer.js';
 import { readChannelToken } from '../services/clubOffer.js';
 import { buyOffer, loadOffer, offerDiscount, offerPrefill, publicOffer } from '../services/offers.js';
+import { stripeMajor } from '../providers/stripe.js';
 
 /** Cupom da última chamada (ULTIMA-…): vale só pelo link do WhatsApp, nunca digitado no checkout. */
 const linkOnlyCoupon = (code?: string | null) => /^(ULTIMA|CLUBE)-/i.test(code ?? ''); // cupons que só valem pelo link do canal
@@ -264,6 +265,10 @@ export async function publicOrder(token: string) {
     // pedido pela Stripe em US$/€: a página do pedido mostra o valor na moeda cobrada (mesma conta do servidor)
     // moeda e valores que o comprador viu (US$/€/R$); pedido antigo sem isso: em reais
     intl: o.provider === 'stripe' ? (o.fx ?? { currency: 'brl', lang: null, subtotal: o.subtotal_cents, discount: o.discount_cents, total: o.total_cents, lines: (o.items ?? []).map((i: any) => ({ name: i.name, cents: i.price_cents })) }) : null,
+    // moeda e valor que a Stripe cobrou de fato (o Pixel do navegador manda o mesmo que o servidor)
+    paid: o.provider === 'stripe' && o.status === 'paid' && /^[A-Z]{3}$/.test(String(o.tracking?.paid_currency ?? '')) && Number(o.tracking?.paid_amount_minor) > 0
+      ? { currency: String(o.tracking.paid_currency), value: stripeMajor(Number(o.tracking.paid_amount_minor), String(o.tracking.paid_currency)) }
+      : null,
     purchase_event_id: o.tracking?.purchase_event_id ?? null,
     // venda vinda do áudio no WhatsApp (vai junto no Purchase do Pixel)
     content_category: o.tracking?.content_category ?? null,

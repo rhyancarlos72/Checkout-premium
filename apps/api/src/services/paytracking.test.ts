@@ -138,3 +138,35 @@ describe('venda internacional: moeda real e país do comprador', () => {
     expect(pix.customer.country).toBe('BR');
   });
 });
+
+describe('moeda cobrada pela Stripe (qualquer moeda)', () => {
+  const base = {
+    ...order,
+    provider: 'stripe',
+    total_cents: 4990 + 991,
+    items: [
+      { kind: 'main', name: 'Pack', price_cents: 4990, product_id: 'uuid-main', bump_id: null, product: { number: 1002 } },
+      { kind: 'bump', name: 'Bônus', price_cents: 991, product_id: 'uuid-bump', bump_id: 'b1', product: { number: 1003 } },
+    ],
+    fx: { currency: 'usd', lang: 'es', total: 1100, lines: [{ name: 'Pack', cents: 917, kind: 'main', bump_id: null }, { name: 'Bono', cents: 183, kind: 'bump', bump_id: 'b1' }] },
+  };
+  it('Stripe cobrou em pesos mexicanos (preço local): Purchase vai em MXN com o valor cobrado', () => {
+    const p = buildPayload({ ...base, tracking: { ...order.tracking, paid_currency: 'MXN', paid_amount_minor: 18950 } } as any, 'sale.approved');
+    expect(p).toMatchObject({ value: 189.5, currency: 'MXN', value_brl: 59.81, language: 'es' });
+    expect(p.products.map((x: any) => x.price)).toEqual([158.1, 31.4]);
+  });
+  it('moeda sem centavos (CLP/JPY) e com 3 casas (KWD) na escala certa', () => {
+    expect(buildPayload({ ...base, tracking: { paid_currency: 'CLP', paid_amount_minor: 9900 } } as any, 'sale.approved')).toMatchObject({ value: 9900, currency: 'CLP' });
+    expect(buildPayload({ ...base, tracking: { paid_currency: 'KWD', paid_amount_minor: 3150 } } as any, 'sale.approved')).toMatchObject({ value: 3.15, currency: 'KWD' });
+  });
+  it('mesma moeda escolhida: mantém as linhas; valor diferente do calculado vale o cobrado', () => {
+    const same = buildPayload({ ...base, tracking: { paid_currency: 'USD', paid_amount_minor: 1100 } } as any, 'sale.approved');
+    expect(same).toMatchObject({ value: 11, currency: 'USD' });
+    expect(same.products.map((x: any) => x.price)).toEqual([9.17, 1.83]);
+    expect(buildPayload({ ...base, tracking: { paid_currency: 'USD', paid_amount_minor: 1150 } } as any, 'sale.approved')).toMatchObject({ value: 11.5, currency: 'USD' });
+  });
+  it('sem o dado da Stripe (pedido antigo) continua na moeda escolhida; Pix nunca usa esse campo', () => {
+    expect(buildPayload({ ...base, tracking: {} } as any, 'sale.approved')).toMatchObject({ value: 11, currency: 'USD' });
+    expect(buildPayload({ ...order, tracking: { paid_currency: 'MXN', paid_amount_minor: 100 } } as any, 'sale.approved')).toMatchObject({ value: 29.9, currency: 'BRL' });
+  });
+});

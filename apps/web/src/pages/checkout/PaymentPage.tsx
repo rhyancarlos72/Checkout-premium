@@ -35,6 +35,8 @@ interface PublicOrder {
   checkout: { slug: string; name: string; theme: Theme; metaPixelId: string | null; international?: boolean } | null;
   /** pago pela Stripe: moeda e valores que o comprador viu no checkout (centavos daquela moeda) */
   intl?: { currency: Cur; lang: Lang | null; subtotal: number; discount: number; total: number; lines: Array<{ name: string; cents: number }> } | null;
+  /** moeda e valor que a Stripe cobrou de fato (qualquer moeda); vale mais que a moeda escolhida no checkout */
+  paid?: { currency: string; value: number } | null;
   purchase_event_id: string | null;
   content_category?: string | null;
   audio_id?: string | null;
@@ -319,8 +321,10 @@ export default function PaymentPage() {
     // compra internacional: valor e moeda que o comprador pagou (US$/€), os mesmos enviados à PayTracking
     const fxp = order.intl && order.intl.currency !== 'brl' && order.intl.total > 0 ? order.intl : null;
     const brlSum = order.items.reduce((n, i) => n + i.price_cents, 0) || 1;
-    const itemPrice = (cents: number) => (fxp ? Math.round((cents / brlSum) * fxp.total) : cents) / 100;
-    pixel('Purchase', { value: (fxp ? fxp.total : order.total_cents) / 100, currency: fxp ? fxp.currency.toUpperCase() : 'BRL', content_type: 'product', content_ids: order.content_ids ?? [], num_items: order.items.length, contents: order.items.map((i, idx) => ({ id: order.content_ids?.[idx] ?? i.name, quantity: 1, item_price: itemPrice(i.price_cents) })), ...(order.content_category ? { content_category: order.content_category, audio_id: order.audio_id ?? undefined } : {}) }, order.purchase_event_id ?? undefined);
+    // o que a Stripe cobrou (mesma conta do servidor): pega qualquer moeda, inclusive a local do cliente
+    const paid = order.paid && order.paid.value > 0 ? order.paid : null;
+    const itemPrice = (cents: number) => (paid ? Math.round((cents / brlSum) * paid.value * 1000) / 1000 : (fxp ? Math.round((cents / brlSum) * fxp.total) : cents) / 100);
+    pixel('Purchase', { value: paid ? paid.value : (fxp ? fxp.total : order.total_cents) / 100, currency: paid ? paid.currency : fxp ? fxp.currency.toUpperCase() : 'BRL', content_type: 'product', content_ids: order.content_ids ?? [], num_items: order.items.length, contents: order.items.map((i, idx) => ({ id: order.content_ids?.[idx] ?? i.name, quantity: 1, item_price: itemPrice(i.price_cents) })), ...(order.content_category ? { content_category: order.content_category, audio_id: order.audio_id ?? undefined } : {}) }, order.purchase_event_id ?? undefined);
   }, [order?.status, order?.total_cents, order?.purchase_event_id, token]);
 
   async function copy() {

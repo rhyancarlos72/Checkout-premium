@@ -27,7 +27,7 @@ const efiCharges = new Map<string, { status: string; body: any; total: number }>
 let efiSeq = 9000;
 const ptB: { event: string; body: any }[] = []; // PayTracking do produtor B (marketplace)
 // Stripe simulada: sessões de pagamento, webhooks e pagamentos (PaymentIntent)
-const stripeSessions = new Map<string, { form: URLSearchParams; status: string; payment_status: string; amount_total: number; currency: string; refunded?: boolean; disputed?: boolean }>();
+const stripeSessions = new Map<string, { form: URLSearchParams; status: string; payment_status: string; amount_total: number; currency: string; refunded?: boolean; disputed?: boolean; currency_conversion?: any }>();
 const stripeHooks: { id: string; url: string; secret: string }[] = [];
 const stripeIdem = new Map<string, string>();
 // checkout transparente: cobranças diretas (PaymentIntent)
@@ -75,7 +75,7 @@ const fake = http.createServer((req, res) => {
         const s = stripeSessions.get(sm[1]);
         if (!s) return json(404, { error: { message: 'No such checkout.session' } });
         const meta = Object.fromEntries([...s.form.entries()].filter(([k]) => k.startsWith('metadata[')).map(([k, v]) => [k.slice(9, -1), v]));
-        return json(200, { id: sm[1], status: s.status, payment_status: s.payment_status, amount_total: s.amount_total, currency: s.currency, metadata: meta, payment_intent: { id: `pi_${sm[1]}`, latest_charge: { refunded: Boolean(s.refunded), disputed: Boolean(s.disputed) } } });
+        return json(200, { id: sm[1], status: s.status, payment_status: s.payment_status, amount_total: s.amount_total, currency: s.currency, currency_conversion: s.currency_conversion ?? null, metadata: meta, payment_intent: { id: `pi_${sm[1]}`, latest_charge: { refunded: Boolean(s.refunded), disputed: Boolean(s.disputed), currency: s.currency, amount: s.amount_total } } });
       }
       if (req.method === 'GET' && path === '/payment_method_domains') {
         const name = new URL(req.url!, 'http://x').searchParams.get('domain_name');
@@ -1739,6 +1739,17 @@ describe('marketplace multiusuário', () => {
     await send({ type: 'checkout.session.completed', data: { object: { id: oEu.provider_charge_id } } }, secret2);
     await settle();
     expect(oEu.status).toBe('paid');
+    expect(oEu.tracking).toMatchObject({ paid_currency: 'EUR', paid_amount_minor: 1074 });
+    // preço local da Stripe (Adaptive Pricing): pedido em US$ 5,88, cliente do México pagou MX$ 105,00 → aprova
+    // (o valor original vem em currency_conversion) e a venda vai para a PayTracking/Meta na moeda paga (MXN)
+    const sUs = stripeSessions.get(oUs.provider_charge_id)!;
+    Object.assign(sUs, { status: 'complete', payment_status: 'paid', currency: 'mxn', amount_total: 10500, currency_conversion: { source_currency: 'usd', amount_total: 588, fx_rate: '17.85' } });
+    await send({ type: 'checkout.session.completed', data: { object: { id: oUs.provider_charge_id } } }, secret2);
+    await settle();
+    expect(oUs.status).toBe('paid');
+    expect(oUs.tracking).toMatchObject({ paid_currency: 'MXN', paid_amount_minor: 10500 });
+    expect(ptCalls.filter((c) => c.body?.transaction_id === oUs.id).find((c) => c.event === 'sale.approved')!.body).toMatchObject({ currency: 'MXN', value: 105, value_brl: oUs.total_cents / 100 });
+    expect((await api('GET', `/api/public/orders/${oUs.public_token}`)).body.paid).toEqual({ currency: 'MXN', value: 105 }); // Pixel do navegador manda o mesmo
     // pedido sem moeda (versão antiga do checkout): cobra em reais
     const old = await intl('8931442', 'old@x.com', {});
     expect(stripeSessions.get(db.orders.find((x) => x.public_token === old.body.token)!.provider_charge_id)!.form.get('line_items[0][price_data][currency]')).toBe('brl');
@@ -1790,6 +1801,7 @@ describe('marketplace multiusuário', () => {
     // venda aprovada: país de quem pagou vem da Stripe (cartão emitido na Espanha), não do IP brasileiro do teste;
     // valor e moeda vão como o comprador pagou (US$), com os reais em campo extra
     expect(oEm.tracking.pay_country).toBe('ES');
+    expect(oEm.tracking).toMatchObject({ paid_currency: 'USD', paid_amount_minor: 389 });
     const ptEm = ptCalls.filter((c) => c.body?.transaction_id === oEm.id);
     expect(ptEm.find((c) => c.event === 'sale.approved')!.body).toMatchObject({ currency: 'USD', value: oEm.fx.total / 100, value_brl: oEm.total_cents / 100, language: 'en', customer: { country: 'ES', phone: '12125551234' } });
     // gravado com "+" (não é número do Brasil: o WhatsApp automático ignora)

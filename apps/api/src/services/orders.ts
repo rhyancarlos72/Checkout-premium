@@ -707,10 +707,11 @@ async function syncOrderImpl(orderId: string): Promise<string> {
       }
       return 'already_paid';
     }
-    // país de quem pagou (cobrança/cartão na Stripe): vai para a PayTracking/Meta na venda aprovada
-    if (c.status === 'paid' && c.country) {
+    // país de quem pagou e moeda/valor que a Stripe cobrou de fato: vão para a PayTracking/Meta na venda aprovada
+    if (c.status === 'paid' && (c.country || c.paid)) {
       const { data: cur } = await supabase.from('orders').select('tracking').eq('id', orderId).maybeSingle();
-      await supabase.from('orders').update({ tracking: { ...((cur as any)?.tracking ?? {}), pay_country: c.country } }).eq('id', orderId);
+      const extra = { ...(c.country ? { pay_country: c.country } : {}), ...(c.paid ? { paid_currency: c.paid.currency, paid_amount_minor: c.paid.amountMinor } : {}) };
+      await supabase.from('orders').update({ tracking: { ...((cur as any)?.tracking ?? {}), ...extra } }).eq('id', orderId);
     }
     info = { status: c.status, paidAmountCents: c.paidBrlCents };
   } else {

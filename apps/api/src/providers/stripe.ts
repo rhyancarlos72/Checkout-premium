@@ -71,7 +71,31 @@ export function chargeCountry(ch: any): string | null {
   const c = ch?.billing_details?.address?.country || ch?.payment_method_details?.card?.country || null;
   return typeof c === 'string' && /^[A-Za-z]{2}$/.test(c) ? c.toUpperCase() : null;
 }
-type StripeChargeResult = { status: StripeChargeStatus; paidBrlCents?: number; reason?: string; country?: string | null };
+/**
+ * Moedas sem casas decimais (e as de 3 casas) na API da Stripe. ISK/HUF/TWD/UGX aparecem na API com 2 casas
+ * (regra da própria Stripe), por isso não entram aqui.
+ */
+const ZERO_DECIMAL = new Set(['BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'VND', 'VUV', 'XAF', 'XOF', 'XPF']);
+const THREE_DECIMAL = new Set(['BHD', 'JOD', 'KWD', 'OMR', 'TND']);
+export const stripeExponent = (currency: string) => (ZERO_DECIMAL.has(currency.toUpperCase()) ? 0 : THREE_DECIMAL.has(currency.toUpperCase()) ? 3 : 2);
+/** Valor da Stripe (menor unidade) → número na moeda (ex.: 913 USD → 9.13; 1500 JPY → 1500). */
+export const stripeMajor = (amountMinor: number, currency: string) => Number((amountMinor / 10 ** stripeExponent(currency)).toFixed(stripeExponent(currency)));
+
+/**
+ * O que a Stripe cobrou de fato: moeda e valor da cobrança (a moeda em que o cliente pagou — inclusive quando a
+ * Stripe converte para a moeda local dele). Sem a cobrança expandida, usa o próprio PaymentIntent/sessão.
+ */
+export function stripePaidMoney(ch: any, fallback: { currency?: unknown; amount?: unknown }): { currency: string; amountMinor: number } | null {
+  const cur = String(ch?.currency ?? fallback.currency ?? '').toUpperCase();
+  const amt = Number(ch?.amount_captured || ch?.amount || fallback.amount || 0);
+  return /^[A-Z]{3}$/.test(cur) && amt > 0 ? { currency: cur, amountMinor: Math.round(amt) } : null;
+}
+
+type StripeChargeResult = {
+  status: StripeChargeStatus; paidBrlCents?: number; reason?: string; country?: string | null;
+  /** moeda e valor que o cliente pagou (vai para a PayTracking/Meta) */
+  paid?: { currency: string; amountMinor: number } | null;
+};
 
 export class StripeProvider implements PixProvider {
   readonly name = 'stripe' as const;
@@ -170,9 +194,13 @@ export class StripeProvider implements PixProvider {
       if (ch?.refunded) return { status: 'refunded' };
       const expected = Number(s.metadata?.amount_expected);
       const brl = Number(s.metadata?.total_brl_cents);
-      // pago na moeda escolhida: o valor tem que bater com o que pedimos (amount_total é o valor ANTES de conversões da Stripe)
-      if (String(s.currency) === String(s.metadata?.currency_expected) && Number(s.amount_total) >= expected) return { status: 'paid', paidBrlCents: brl, country: chargeCountry(ch) };
-      return { status: 'paid', paidBrlCents: String(s.currency) === 'brl' ? Number(s.amount_total) : 0, country: chargeCountry(ch) };
+      const paid = stripePaidMoney(ch, { currency: s.currency, amount: s.amount_total });
+      // pago na moeda escolhida: o valor tem que bater com o que pedimos
+      if (String(s.currency) === String(s.metadata?.currency_expected) && Number(s.amount_total) >= expected) return { status: 'paid', paidBrlCents: brl, country: chargeCountry(ch), paid };
+      // preço local da Stripe (Adaptive Pricing): a sessão fica na moeda do cliente e o valor original vem em currency_conversion
+      const conv = s.currency_conversion;
+      if (conv && String(conv.source_currency) === String(s.metadata?.currency_expected) && Number(conv.amount_total) >= expected) return { status: 'paid', paidBrlCents: brl, country: chargeCountry(ch), paid };
+      return { status: 'paid', paidBrlCents: String(s.currency) === 'brl' ? Number(s.amount_total) : 0, country: chargeCountry(ch), paid };
     }
     if (s?.status === 'expired') return { status: 'expired' };
     const lastErr = s?.payment_intent?.last_payment_error?.message;
@@ -187,9 +215,10 @@ export class StripeProvider implements PixProvider {
       if (ch?.disputed) return { status: 'chargeback' };
       if (ch?.refunded) return { status: 'refunded' };
       const expected = Number(pi.metadata?.amount_expected);
+      const paid = stripePaidMoney(ch, { currency: pi.currency, amount: pi.amount_received });
       // valor e moeda têm que bater com o que pedimos; senão não aprova
-      if (String(pi.currency) === String(pi.metadata?.currency_expected) && Number(pi.amount_received) >= expected) return { status: 'paid', paidBrlCents: Number(pi.metadata?.total_brl_cents), country: chargeCountry(ch) };
-      return { status: 'paid', paidBrlCents: String(pi.currency) === 'brl' ? Number(pi.amount_received) : 0, country: chargeCountry(ch) };
+      if (String(pi.currency) === String(pi.metadata?.currency_expected) && Number(pi.amount_received) >= expected) return { status: 'paid', paidBrlCents: Number(pi.metadata?.total_brl_cents), country: chargeCountry(ch), paid };
+      return { status: 'paid', paidBrlCents: String(pi.currency) === 'brl' ? Number(pi.amount_received) : 0, country: chargeCountry(ch), paid };
     }
     if (pi?.status === 'canceled') return { status: 'expired' };
     return { status: 'pending', reason: pi?.last_payment_error?.message };
