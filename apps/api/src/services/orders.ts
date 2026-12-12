@@ -1,5 +1,5 @@
 import { ensureMemberAccess, membersLink } from './members.js';
-import { foreignTotals, type Cur } from './currency.js';
+import { foreignTotals, isCurrency, type Cur } from './currency.js';
 import { assertCanSell, isOwnerOrg, orgInfo, orgOfOrder, runAsOrg, withOrderOrg } from '../lib/tenant.js';
 import type { CreateChargeInput, CreatedCharge, PixProvider, SplitSpec } from '../providers/types.js';
 import { feeFieldsFor } from './fees.js';
@@ -47,7 +47,7 @@ export const createOrderSchema = z.object({
   /** 'stripe' = cartão internacional (dólar, euro…) na página segura da Stripe */
   payment_method: z.enum(['pix', 'card', 'stripe']).optional().default('pix'),
   /** Stripe: moeda que o comprador escolheu no checkout (o servidor recalcula o valor) e idioma da página */
-  currency: z.enum(['brl', 'usd', 'eur']).optional(),
+  currency: z.string().trim().toLowerCase().refine(isCurrency, 'Moeda inválida').optional(), // brl, usd, eur ou moeda local (mxn, ars…)
   lang: z.enum(['pt', 'en', 'es']).optional(),
   /** Stripe: o checkout mostra os campos do cartão na própria página (transparente) */
   embedded: z.boolean().optional(),
@@ -1143,6 +1143,8 @@ export async function stripeOptionFor(orgId: string | null | undefined, product:
     rates: st.rates,
     margin: st.margin,
     default: (['usd', 'eur', 'brl'].includes(p.intl_currency) ? p.intl_currency : 'auto') as Cur | 'auto',
+    // moedas locais com cotação (o checkout escolhe a do país do comprador pelo IP)
+    local: Object.keys(st.rates).filter((c) => c !== 'usd' && c !== 'eur' && Number(st.rates[c]) > 0),
     prices: { usd: p.price_usd_cents ?? null, eur: p.price_eur_cents ?? null },
     // chave publicável (pública por natureza): com ela o cartão é digitado no próprio checkout
     pk: st.publishableKey || null,

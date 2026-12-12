@@ -48,6 +48,8 @@ const fake = http.createServer((req, res) => {
       const close = code === 'USD' ? 5.4 : 6.0;
       return json(200, { value: [{ cotacaoVenda: close - 0.1, tipoBoletim: 'Abertura' }, { cotacaoVenda: close, tipoBoletim: 'Fechamento PTAX' }] });
     }
+    // cotação das moedas locais simulada (open.er-api.com): 1 real = 3,4 pesos mexicanos = 170 pesos chilenos
+    if (req.url!.startsWith('/fx')) return json(200, { result: 'success', base_code: 'BRL', rates: { BRL: 1, USD: 0.18, MXN: 3.4, CLP: 170 } });
     if (req.url!.startsWith('/stripe/v1/')) {
       if (req.headers.authorization !== 'Bearer sk_test_ChaveBoa1234567890') return json(401, { error: { message: 'Invalid API Key provided' } });
       const path = req.url!.slice('/stripe/v1'.length).split('?')[0];
@@ -224,6 +226,7 @@ beforeAll(async () => {
     WOOVI_API_URL: `${ext}/woovi`,
     STRIPE_API_URL: `${ext}/stripe/v1`,
     BCB_API_URL: `${ext}/bcb`,
+    FX_API_URL: `${ext}/fx`,
     JOBS_ENABLED: 'false',
   });
 
@@ -1709,6 +1712,7 @@ describe('marketplace multiusuário', () => {
     const bcbR = await as('owner', 'POST', '/api/admin/gateways/stripe/rates');
     expect(bcbR.status).toBe(200);
     expect(bcbR.body.rates).toEqual({ usd: 5.4, eur: 6 });
+    expect(bcbR.body.message).toMatch(/2 moedas locais atualizadas/);
     // margem 5%: o preço convertido fica 5% maior. Produto em € com preço fixo, bump convertido
     expect((await as('owner', 'PUT', '/api/admin/gateways/stripe', { margin: 5 })).status).toBe(200);
     expect((await as('owner', 'PUT', `/api/admin/products/${P1}`, { intl_currency: 'eur', price_eur_cents: 900 })).status).toBe(200);
@@ -1734,6 +1738,30 @@ describe('marketplace multiusuário', () => {
     const oUs = db.orders.find((x) => x.public_token === us.body.token)!;
     expect(oUs.fx).toMatchObject({ currency: 'usd', lines: [{ cents: 389 }, { cents: 199 }], total: 588 });
     expect(stripeSessions.get(oUs.provider_charge_id)!.form.get('line_items[0][price_data][unit_amount]')).toBe('588');
+    // ---------- moeda local: México paga em peso mexicano, Chile em peso chileno (preço "redondo", arredondado para cima)
+    expect((await api('GET', '/api/public/checkouts/8931442')).body.payment.stripe.local.sort()).toEqual(['clp', 'mxn']);
+    const mx = await intl('8931442', 'mx@mx.com', { currency: 'mxn', lang: 'es' });
+    expect(mx.status).toBe(201);
+    const oMx = db.orders.find((x) => x.public_token === mx.body.token)!;
+    // R$ 19,99 × 3,4 × 1,05 = MX$ 71,36 → MX$ 72 (peso inteiro)
+    expect(oMx.fx).toMatchObject({ currency: 'mxn', total: 7200 });
+    expect(stripeSessions.get(oMx.provider_charge_id)!.form.get('line_items[0][price_data][currency]')).toBe('mxn');
+    expect(stripeSessions.get(oMx.provider_charge_id)!.form.get('line_items[0][price_data][unit_amount]')).toBe('7200');
+    const cl = await intl('8931442', 'cl@cl.com', { currency: 'clp', lang: 'es' });
+    const oCl = db.orders.find((x) => x.public_token === cl.body.token)!;
+    // R$ 19,99 × 170 × 1,05 = CLP 3.568,2 → CLP 3.570; a Stripe recebe sem centavos
+    expect(oCl.fx).toMatchObject({ currency: 'clp', total: 357000 });
+    expect(stripeSessions.get(oCl.provider_charge_id)!.form.get('line_items[0][price_data][unit_amount]')).toBe('3570');
+    // moeda sem cotação (peso argentino) ou inventada: recusa
+    expect((await intl('8931442', 'ar@ar.com', { currency: 'ars', lang: 'es' })).body.error).toMatch(/Moeda indisponível/);
+    expect((await intl('8931442', 'xx@xx.com', { currency: 'xyz', lang: 'es' })).status).toBe(400);
+    // pago em peso chileno: o valor da Stripe (sem centavos) bate com o pedido → aprovado
+    Object.assign(stripeSessions.get(oCl.provider_charge_id)!, { status: 'complete', payment_status: 'paid', amount_total: 3570 });
+    await send({ type: 'checkout.session.completed', data: { object: { id: oCl.provider_charge_id } } }, secret2);
+    await settle();
+    expect(oCl.status).toBe('paid');
+    const ptCl = ptCalls.find((c) => c.body?.transaction_id === oCl.id && c.event === 'sale.approved')!;
+    expect(ptCl.body).toMatchObject({ currency: 'CLP', value: 3570, customer: { country: expect.any(String) } });
     // pago na moeda certa: aprova e registra o total em reais
     Object.assign(sEu, { status: 'complete', payment_status: 'paid', amount_total: 1074 });
     await send({ type: 'checkout.session.completed', data: { object: { id: oEu.provider_charge_id } } }, secret2);

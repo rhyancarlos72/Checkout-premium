@@ -19,7 +19,7 @@ export interface CreateChargeInput {
   /** Stripe: para onde o cliente volta depois de pagar (ou desistir) na página da Stripe */
   returnUrl?: string;
   /** Stripe: moeda e valor que o comprador viu no checkout (centavos daquela moeda). Sem isto, cobra o total em reais. */
-  foreign?: { currency: 'brl' | 'usd' | 'eur'; amountCents: number };
+  foreign?: { currency: string; amountCents: number }; // centavos da moeda (brl, usd, eur, mxn…)
   /** Stripe: idioma do comprador (a página/os campos da Stripe ficam no mesmo idioma do checkout) */
   lang?: 'pt' | 'en' | 'es' | null;
   /** Stripe: checkout transparente (campos do cartão dentro do checkout) em vez da página da Stripe */

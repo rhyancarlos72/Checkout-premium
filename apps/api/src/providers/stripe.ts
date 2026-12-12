@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { env } from '../config/env.js';
 import { stripeConfig } from '../services/gateways.js';
+import { stripeUnits } from '../services/currency.js';
 import { fetchWithTimeout, HttpError, logger } from '../lib/core.js';
 import type { ChargeInfo, CreateChargeInput, CreatedCharge, PixProvider } from './types.js';
 
@@ -44,7 +45,8 @@ export function stripeAmount(totalBrlCents: number, foreign?: { currency: string
   const currency = foreign?.currency ?? 'brl';
   const amount = foreign ? foreign.amountCents : totalBrlCents;
   if (!(amount > 0)) throw new HttpError(400, 'Valor inválido para a Stripe');
-  return { currency, amount: Math.max(currency === 'brl' ? 1 : 50, Math.round(amount)) };
+  // peso chileno/guarani: a Stripe recebe sem centavos (unidades inteiras)
+  return { currency, amount: Math.max(currency === 'brl' ? 1 : stripeUnits(currency, 50), stripeUnits(currency, amount)) };
 }
 
 /**

@@ -4,7 +4,7 @@
  * O script vem de js.stripe.com (exigência da Stripe) e só carrega quando o comprador escolhe esse pagamento.
  */
 import { useEffect, useRef, useState } from 'react';
-import type { Cur, Lang } from './i18n';
+import { stripeUnits, type Cur, type Lang } from './i18n';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 let loader: Promise<any> | null = null;
@@ -77,7 +77,7 @@ export function useStripeCard(o: StripeCardOptions) {
         const stripe = Stripe(o.pk, { locale: stripeLocale(o.lang) });
         const elements = stripe.elements({
           mode: 'payment',
-          amount: Math.max(1, o.amount),
+          amount: Math.max(1, stripeUnits(o.currency, o.amount)), // peso chileno/guarani: sem centavos
           currency: o.currency,
           locale: stripeLocale(o.lang),
           appearance: { theme: o.dark ? 'night' : 'stripe', variables: { colorPrimary: o.color || '#059669', borderRadius: '10px' } },
@@ -121,7 +121,7 @@ export function useStripeCard(o: StripeCardOptions) {
   }, [enabled, o.pk, o.lang]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    api.current?.elements?.update({ amount: Math.max(1, o.amount), currency: o.currency });
+    api.current?.elements?.update({ amount: Math.max(1, stripeUnits(o.currency, o.amount)), currency: o.currency });
   }, [o.amount, o.currency, state]);
 
   /**

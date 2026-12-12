@@ -4,6 +4,8 @@
  * Compra internacional (Stripe) usa o idioma em que a pessoa comprou no checkout (orders.fx.lang)
  * e mostra os valores na moeda que ela pagou (US$ ou €).
  */
+import { fractionDigits, localeFor } from './currency.js';
+
 export type MailLang = 'pt' | 'en' | 'es';
 
 /** Idioma do e-mail a partir do pedido: só a compra internacional (Stripe) sai em outro idioma. */
@@ -18,7 +20,8 @@ export function foreignMoney(cents: number, currency: string, lang: MailLang) {
   const locale = lang === 'es' ? 'es-ES' : lang === 'pt' ? 'pt-BR' : 'en-US';
   const cur = currency.toUpperCase();
   try {
-    const s = new Intl.NumberFormat(locale, { style: 'currency', currency: cur }).format(cents / 100);
+    const d = fractionDigits(currency.toLowerCase()); // peso mexicano/argentino… sem centavos
+    const s = new Intl.NumberFormat(localeFor(currency.toLowerCase(), lang) ?? locale, { style: 'currency', currency: cur, minimumFractionDigits: d, maximumFractionDigits: d }).format(cents / 100);
     // en-US mostra só "$": deixa claro que é dólar americano
     return cur === 'USD' && lang === 'en' ? s.replace(/^\$/, 'US$') : s;
   } catch {

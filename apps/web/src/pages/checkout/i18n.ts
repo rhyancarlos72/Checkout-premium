@@ -64,18 +64,57 @@ export const langOptions: Array<{ id: Lang; flag: string; label: string }> = [
 
 // ------------------------------------------------------------------ moeda do comprador
 
-export type Cur = 'brl' | 'usd' | 'eur';
-export const curOptions: Array<{ id: Cur; symbol: string; label: string }> = [
-  { id: 'usd', symbol: 'US$', label: 'USD' },
-  { id: 'eur', symbol: '€', label: 'EUR' },
-  { id: 'brl', symbol: 'R$', label: 'BRL' },
-];
+/** 'brl' | 'usd' | 'eur' | moeda local (mxn, ars…) */
+export type Cur = string;
+/**
+ * Moedas locais (o comprador paga na moeda do país dele). Valores sempre em centavos (1/100), até no peso chileno.
+ * step = arredondamento para cima em centavos (preço "redondo"). IGUAL ao servidor (apps/api/src/services/currency.ts).
+ */
+export const LOCAL_CURRENCIES: Record<string, { step: number; countries: string[] }> = {
+  mxn: { step: 100, countries: ['MX'] },
+  ars: { step: 10_000, countries: ['AR'] },
+  cop: { step: 10_000, countries: ['CO'] },
+  clp: { step: 1_000, countries: ['CL'] },
+  pen: { step: 10, countries: ['PE'] },
+  uyu: { step: 100, countries: ['UY'] },
+  pyg: { step: 100_000, countries: ['PY'] },
+  bob: { step: 100, countries: ['BO'] },
+  crc: { step: 1_000, countries: ['CR'] },
+  gtq: { step: 100, countries: ['GT'] },
+  dop: { step: 100, countries: ['DO'] },
+  hnl: { step: 100, countries: ['HN'] },
+  nio: { step: 100, countries: ['NI'] },
+  gbp: { step: 1, countries: ['GB'] },
+  cad: { step: 1, countries: ['CA'] },
+  aud: { step: 1, countries: ['AU'] },
+};
+const ZERO_DECIMAL = new Set(['clp', 'pyg']);
+/** Centavos → unidade da Stripe (peso chileno/guarani sem centavos). */
+export const stripeUnits = (cur: string, cents: number) => (ZERO_DECIMAL.has(cur) ? Math.round(cents / 100) : Math.round(cents));
+const fractionDigits = (cur: string) => ((LOCAL_CURRENCIES[cur]?.step ?? 1) >= 100 ? 0 : 2);
+/** Em espanhol, a moeda local aparece como no país ("$165" no México); em inglês, "MX$165". */
+const localeFor = (cur: string, lang: Lang) => {
+  const c = LOCAL_CURRENCIES[cur]?.countries[0];
+  return c && lang === 'es' && !['GB', 'CA', 'AU'].includes(c) ? `es-${c}` : null;
+};
+/** Opção do seletor de moeda: "US$ USD", "MX$ MXN", "€ EUR"… */
+export function curLabel(cur: Cur): string {
+  const code = cur.toUpperCase();
+  if (cur === 'usd') return 'US$ USD';
+  if (cur === 'brl') return 'R$ BRL';
+  try {
+    const sym = new Intl.NumberFormat('en-US', { style: 'currency', currency: code }).formatToParts(0).find((p) => p.type === 'currency')?.value ?? code;
+    return sym === code ? code : `${sym} ${code}`;
+  } catch {
+    return code;
+  }
+}
 /** Países da zona do euro (código do país no idioma do navegador, ex.: es-ES → ES). */
 const EUROZONE = new Set(['AT', 'BE', 'HR', 'CY', 'EE', 'FI', 'FR', 'DE', 'GR', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PT', 'SK', 'SI', 'ES', 'AD', 'MC', 'SM', 'VA', 'ME', 'XK']);
 
 /** Cotação e margem vindas do servidor (mesmos números que ele usa para cobrar). */
 export interface Fx {
-  rates: { usd?: number | null; eur?: number | null };
+  rates: Record<string, number | null | undefined>;
   margin: number;
 }
 export type FixedPrices = { usd?: number | null; eur?: number | null } | null | undefined;
@@ -86,32 +125,46 @@ export function toForeign(brlCents: number, cur: Cur, fx: Fx, fixed?: number | n
   if (fixed && fixed > 0) return fixed;
   const rate = Number(fx.rates[cur]);
   if (!(rate > 0)) return null;
-  return Math.ceil((brlCents / rate) * (1 + (fx.margin || 0) / 100));
+  const step = LOCAL_CURRENCIES[cur]?.step ?? 1;
+  return Math.ceil((brlCents / rate) * (1 + (fx.margin || 0) / 100) / step - 1e-9) * step;
 }
 
-/** Moedas que dá para mostrar: real sempre; dólar/euro com cotação ou com preço fixo no produto. */
+/** Moedas que dá para mostrar: dólar/euro (cotação ou preço fixo), moedas locais com cotação e o real. */
 export function availableCurrencies(fx: Fx, main: FixedPrices): Cur[] {
   const out: Cur[] = [];
   for (const c of ['usd', 'eur'] as const) if (Number(fx.rates[c]) > 0 || Number(main?.[c]) > 0) out.push(c);
+  for (const c of Object.keys(LOCAL_CURRENCIES)) if (Number(fx.rates[c]) > 0) out.push(c);
   return [...out, 'brl'];
 }
 
-/** Moeda inicial: `?moeda=` na URL > escolha salva > padrão do produto > país do navegador (zona do euro = €, resto = US$). */
-export function detectCurrency(def: Cur | 'auto', available: Cur[]): Cur {
+/**
+ * Moeda inicial: `?moeda=` na URL > escolha salva > padrão do produto > moeda do país pelo IP (México = peso mexicano…)
+ * > país do navegador (zona do euro = €, moeda local, resto = US$).
+ */
+export function detectCurrency(def: Cur | 'auto', available: Cur[], ipCountry?: string | null): Cur {
   const ok = (v: unknown): v is Cur => typeof v === 'string' && (available as string[]).includes(v);
   const forced = urlParam('moeda') ?? urlParam('currency');
   if (ok(forced)) return forced;
   const saved = store.get('ck_cur');
   if (ok(saved)) return saved;
   if (def !== 'auto' && ok(def)) return def;
+  const byCountry = (c?: string | null): Cur | null => {
+    const k = String(c ?? '').toUpperCase();
+    if (!k) return null;
+    if (EUROZONE.has(k)) return 'eur';
+    return Object.keys(LOCAL_CURRENCIES).find((x) => LOCAL_CURRENCIES[x].countries.includes(k)) ?? null;
+  };
+  const ip = byCountry(ipCountry);
+  if (ip && ok(ip)) return ip;
   const region = browserLangs().map((l) => l.split('-')[1]?.toUpperCase()).find(Boolean);
-  const auto: Cur = region && EUROZONE.has(region) ? 'eur' : 'usd';
-  return ok(auto) ? auto : available.find((c) => c !== 'brl') ?? 'brl';
+  const auto: Cur = (ipCountry ? null : byCountry(region)) ?? 'usd'; // país do IP sem moeda própria (ex.: Equador) = dólar
+  return ok(auto) ? auto : ok('usd') ? 'usd' : available.find((c) => c !== 'brl') ?? 'brl';
 }
 
 /** Formata centavos JÁ na moeda indicada (R$, US$ ou €), no jeito de escrever do idioma. */
 export function moneyFormatter(lang: Lang, cur: Cur) {
-  const nf = new Intl.NumberFormat(cur === 'brl' ? 'pt-BR' : locales[lang], { style: 'currency', currency: cur.toUpperCase() });
+  const d = fractionDigits(cur);
+  const nf = new Intl.NumberFormat(cur === 'brl' ? 'pt-BR' : localeFor(cur, lang) ?? locales[lang], { style: 'currency', currency: cur.toUpperCase(), minimumFractionDigits: d, maximumFractionDigits: d });
   return (cents: number) => nf.format(cents / 100);
 }
 

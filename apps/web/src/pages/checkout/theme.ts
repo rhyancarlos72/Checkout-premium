@@ -53,10 +53,12 @@ export interface PublicCheckout {
   exit_offer?: { percent: number; title: string; text: string; minutes: number } | null;
   payment?: { card: { maxInstallments: number; provider?: 'woovi' | 'efi'; efi?: { payeeCode: string; sandbox: boolean } | null } | null; stripe?: {
     /** quantos reais vale 1 US$/€ e margem %: o checkout converte com a mesma conta do servidor */
-    rates: { usd?: number | null; eur?: number | null };
+    rates: Record<string, number | null | undefined>;
     margin: number;
     /** moeda padrão do produto para estrangeiros ('auto' = pelo país do navegador) */
     default: 'auto' | 'brl' | 'usd' | 'eur';
+    /** moedas locais com cotação (peso mexicano…) */
+    local?: string[];
     /** preços fixos do produto em dólar/euro (vazio = convertido) */
     prices: { usd?: number | null; eur?: number | null };
     /** chave publicável da Stripe: com ela o cartão é digitado no próprio checkout (transparente) */

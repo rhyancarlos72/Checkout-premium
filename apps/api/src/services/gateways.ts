@@ -45,8 +45,10 @@ export interface GatewaySettings {
     currency?: 'brl' | 'usd' | 'eur';
     /** (antigo) cotação da moeda acima */
     rate?: number;
-    /** quantos reais vale 1 US$ e 1 € (ex.: usd 5.40 = US$ 1 custa R$ 5,40) */
-    rates?: { usd?: number | null; eur?: number | null };
+    /** quantos reais vale 1 US$, 1 € e 1 unidade de cada moeda local (ex.: usd 5.40 = US$ 1 custa R$ 5,40; mxn 0.29) */
+    rates?: Record<string, number | null | undefined>;
+    /** quando as moedas locais (open.er-api.com) foram atualizadas */
+    localRatesAt?: string;
     /** margem % somada ao preço convertido (cobre a taxa de conversão). Padrão 5 */
     margin?: number;
     /** atualiza a cotação sozinho todo dia pelo Banco Central (padrão: ligado) */
@@ -134,7 +136,9 @@ export function stripeConfig() {
   const secretKey = st.secretKey || '';
   const pos = (v: unknown) => (Number(v) > 0 ? Number(v) : null);
   // cotação: a nova (dólar e euro) ou a antiga de moeda única, para não perder o que já foi digitado
-  const rates = {
+  const rates: Record<string, number | null> = {
+    // moedas locais (peso mexicano…), atualizadas sozinhas 1x por dia
+    ...Object.fromEntries(Object.entries(st.rates ?? {}).filter(([k, v]) => k !== 'usd' && k !== 'eur' && pos(v)).map(([k, v]) => [k, pos(v)])),
     usd: pos(st.rates?.usd) ?? (st.currency === 'usd' ? pos(st.rate) : null),
     eur: pos(st.rates?.eur) ?? (st.currency === 'eur' ? pos(st.rate) : null),
   };
@@ -151,6 +155,7 @@ export function stripeConfig() {
     autoRates: st.autoRates !== false,
     ratesAt: st.ratesAt ?? null,
     ratesSource: st.ratesSource ?? null,
+    localRatesAt: st.localRatesAt ?? null,
     live: secretKey.startsWith('sk_live_') || secretKey.startsWith('rk_live_'),
     webhookSecret: st.webhookSecret || '',
     webhookId: st.webhookId || '',

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { env } from '../config/env.js';
 import { fetchWithTimeout, logger, phoneE164BR, productCode, sleep, supabase } from '../lib/core.js';
+import { LOCAL_CURRENCIES } from './currency.js';
 import { allWebhooks, targetsFor } from './webhooks.js';
 import { stripeExponent, stripeMajor } from '../providers/stripe.js';
 
@@ -42,6 +43,9 @@ export interface OrderForTracking {
 /** País pelo idioma/moeda escolhidos no checkout: só quando o IP não disse o país de uma compra internacional. */
 function countryFromChoice(fx: OrderForTracking['fx']) {
   const cur = fx?.currency;
+  // moeda local (peso mexicano → México…) diz o país
+  const local = cur ? LOCAL_CURRENCIES[cur]?.countries[0] : null;
+  if (local) return local;
   if (fx?.lang === 'es' && cur === 'eur') return 'ES';
   if (fx?.lang === 'en' && cur === 'usd') return 'US';
   return null;

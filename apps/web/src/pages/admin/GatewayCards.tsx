@@ -18,7 +18,8 @@ interface Gateways {
     key_hint: string;
     live: boolean;
     publishableKey: string | null;
-    rates: { usd: number | null; eur: number | null };
+    rates: { usd: number | null; eur: number | null } & Record<string, number | null>;
+    localRatesAt?: string | null;
     margin: number;
     autoRates: boolean;
     ratesAt: string | null;
@@ -210,6 +211,15 @@ function StripeCard({ data, toast, onSaved }: { data: NonNullable<Gateways['stri
           <Button variant="secondary" className="sm:ml-auto" loading={bcb.isPending} onClick={() => bcb.mutate()}><RefreshCw className="h-4 w-4" /> Buscar cotação de hoje</Button>
         </div>
         {data.ratesAt && <p className="mt-2 text-xs text-zinc-500">Última cotação: {dateTime(data.ratesAt)} · {data.ratesSource === 'bcb' ? 'Banco Central (PTAX)' : 'digitada no painel'}</p>}
+        {/* moedas locais (peso mexicano, argentino…): automáticas, 1x por dia */}
+        {(() => {
+          const loc = Object.keys(data.rates).filter((k) => k !== 'usd' && k !== 'eur' && Number(data.rates[k]) > 0);
+          return loc.length ? (
+            <p className="mt-1 text-xs text-zinc-500">
+              Moedas locais ({loc.map((k) => k.toUpperCase()).join(', ')}): o comprador paga na moeda do país dele{data.localRatesAt ? ` · atualizadas em ${dateTime(data.localRatesAt)}` : ''}
+            </p>
+          ) : null;
+        })()}
       </div>
       <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
         <label className="flex items-center gap-2 text-sm font-medium text-zinc-700">

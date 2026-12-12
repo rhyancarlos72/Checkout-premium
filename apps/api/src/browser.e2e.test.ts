@@ -866,6 +866,37 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
     ok('[pt-BR] seletor no topo: troca para English/US$ e depois euro; recarregar mantém a escolha');
   });
 
+  it('moeda local: México vê peso mexicano redondo ($68) e o seletor oferece MX$ MXN', async () => {
+    const g = db.settings.find((x) => x.key === 'gateways')!;
+    g.value = { ...g.value, stripe: { ...g.value.stripe, rates: { ...g.value.stripe.rates, mxn: 1 / 3.4 } } };
+    await (await import('./services/gateways.js')).refreshGateways(true);
+    (await import('./services/orders.js')).clearCheckoutCache();
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'es-MX' });
+    const p = await ctx.newPage();
+    const errors: string[] = [];
+    p.on('pageerror', (e: Error) => errors.push(e.message));
+    await p.goto(`${base}/checkout?produto_id=8931442&lang=es&moeda=mxn`);
+    await p.getByPlaceholder('Tu nombre completo').waitFor();
+    // R$ 19,99 × 3,4 = 67,97 → $68 (peso inteiro, sem centavos)
+    const body = await p.evaluate(() => {
+      const c = document.body.cloneNode(true) as HTMLElement;
+      c.querySelectorAll('select').forEach((el) => el.remove());
+      return c.textContent ?? '';
+    });
+    expect(body).toMatch(/\$\s?68(?![,.]\d)/);
+    expect(body).not.toContain('US$');
+    expect(await p.getByLabel('Moneda').inputValue()).toBe('mxn');
+    expect(await p.locator('select[aria-label="Moneda"] option[value="mxn"]').innerText()).toBe('MX$ MXN');
+    expect(await p.getByTestId('phone-dial').inputValue()).toBe('MX'); // telefone já no México (+52)
+    if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/moeda-local-mxn.png`, fullPage: true });
+    expect(errors).toEqual([]);
+    await ctx.close();
+    delete g.value.stripe.rates.mxn;
+    await (await import('./services/gateways.js')).refreshGateways(true);
+    (await import('./services/orders.js')).clearCheckoutCache();
+    ok('[es-MX] peso mexicano redondo no checkout, seletor com MX$ MXN, telefone +52');
+  });
+
   it('margem de conversão aparece como "Tarifa de conversión de moneda" no resumo; produto com o preço de tabela', async () => {
     const g = db.settings.find((x) => x.key === 'gateways')!;
     g.value = { ...g.value, stripe: { ...g.value.stripe, margin: 5 } };

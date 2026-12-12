@@ -1107,6 +1107,7 @@ adminRouter.get('/gateways', async (_req, res) => {
         autoRates: st.autoRates,
         ratesAt: st.ratesAt,
         ratesSource: st.ratesSource,
+        localRatesAt: st.localRatesAt,
         account: st.account,
         hasWebhook: Boolean(st.webhookSecret),
         webhookAt: st.webhookAt,
@@ -1345,7 +1346,7 @@ adminRouter.put('/gateways/stripe', async (req, res) => {
       ...g.stripe,
       ...(key ? { secretKey: key, account: { ...account!, live: key.includes('_live_') }, webhookId: undefined, webhookSecret: undefined, webhookAt: undefined, wallets: undefined } : {}),
       enabled,
-      ...(b.rates ? { rates: { usd: b.rates.usd === undefined ? cur.rates.usd : b.rates.usd, eur: b.rates.eur === undefined ? cur.rates.eur : b.rates.eur } } : {}),
+      ...(b.rates ? { rates: { ...(g.stripe?.rates ?? {}), usd: b.rates.usd === undefined ? cur.rates.usd : b.rates.usd, eur: b.rates.eur === undefined ? cur.rates.eur : b.rates.eur } } : {}), // moedas locais ficam
       ...(ratesChanged ? { ratesAt: new Date().toISOString(), ratesSource: 'manual' as const } : {}),
       ...(b.margin !== undefined ? { margin: b.margin } : {}),
       ...(pk !== undefined ? { publishableKey: pk || undefined } : {}),
@@ -1379,11 +1380,14 @@ adminRouter.put('/gateways/stripe', async (req, res) => {
 
 /** Busca agora a cotação oficial do dólar e do euro (PTAX do Banco Central). */
 adminRouter.post('/gateways/stripe/rates', async (_req, res) => {
-  const { updateRatesFromBcb } = await import('../services/currency.js');
+  const { updateRatesFromBcb, updateLocalRates } = await import('../services/currency.js');
   try {
     const r = await updateRatesFromBcb();
+    // moedas locais (peso mexicano…) junto; se esse serviço falhar, o dólar/euro já ficou salvo
+    const local = await updateLocalRates().catch(() => null);
     const f = (v: number) => v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
-    res.json({ ok: true, rates: { usd: r.usd, eur: r.eur }, message: `Cotação de hoje (Banco Central): US$ 1 = R$ ${f(r.usd)} · € 1 = R$ ${f(r.eur)}` });
+    const extra = local ? ` · ${Object.keys(local.rates).length} moedas locais atualizadas` : ' · moedas locais: serviço de cotação fora do ar, mantida a anterior';
+    res.json({ ok: true, rates: { usd: r.usd, eur: r.eur }, message: `Cotação de hoje (Banco Central): US$ 1 = R$ ${f(r.usd)} · € 1 = R$ ${f(r.eur)}${extra}` });
   } catch (e: any) {
     throw new HttpError(502, `Não consegui buscar a cotação no Banco Central (${String(e?.message ?? e).slice(0, 120)}). Digite a cotação à mão.`);
   }

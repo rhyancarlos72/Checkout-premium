@@ -34,6 +34,8 @@ const schema = z.object({
   STRIPE_API_URL: z.string().url().default('https://api.stripe.com/v1'),
   /** Cotação oficial do dólar/euro (PTAX do Banco Central); trocada só nos testes */
   BCB_API_URL: z.string().url().default('https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata'),
+  // cotação das moedas locais (peso mexicano, argentino…), em relação ao real
+  FX_API_URL: z.string().url().default('https://open.er-api.com/v6/latest/BRL'),
   /** Valor que você configura como "Authorization" do webhook no painel Woovi (opcional, recomendado) */
   WOOVI_WEBHOOK_SECRET: z.string().optional(),
 

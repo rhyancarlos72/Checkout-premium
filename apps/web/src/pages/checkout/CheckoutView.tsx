@@ -15,7 +15,7 @@ import { collectTracking, ensureMetaCookies, initMetaPixel, pixel, setPixelUser,
 import { themeDefaults, themeStyle, usePrefersDark, type PublicCheckout } from './theme';
 import { ExitOffer } from './ExitOffer';
 import { useStripeCard } from './stripeElements';
-import { availableCurrencies, curOptions, detectCurrency, detectLang, dict, langOptions, locales, moneyFormatter, saveCur, saveLang, toForeign, type Cur, type Lang } from './i18n';
+import { availableCurrencies, curLabel, detectCurrency, detectLang, dict, langOptions, locales, moneyFormatter, saveCur, saveLang, toForeign, type Cur, type Lang } from './i18n';
 import { emptyCard, EfiCardFields, submitThreeDS, tokenizeEfiCard, validateCard, type EfiCardData } from './EfiCard';
 
 function makeSchema(fields: PublicCheckout['fields'], card = false, intl = false, tr = dict.pt) {
@@ -225,7 +225,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const tr = dict[lang];
   const fx = useMemo(() => ({ rates: stripeOption?.rates ?? {}, margin: stripeOption?.margin ?? 0 }), [stripeOption]);
   const currencies = useMemo<Cur[]>(() => (stripeOption ? availableCurrencies(fx, stripeOption.prices) : ['brl']), [stripeOption, fx]);
-  const [curChoice, setCurChoice] = useState<Cur>(() => (stripeOption ? detectCurrency(stripeOption.default, currencies) : 'brl'));
+  const [curChoice, setCurChoice] = useState<Cur>(() => (stripeOption ? detectCurrency(stripeOption.default, currencies, visitorCountry()) : 'brl'));
   const cur: Cur = foreign ? curChoice : 'brl';
   // telefone do estrangeiro: país do código de discagem (começa pelo país do IP)
   const [dialIso, setDialIso] = useState(() => defaultDialCountry(visitorCountry(), lang, curChoice));
@@ -677,7 +677,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                 </select>
                 {foreign && currencies.length > 1 && (
                   <select aria-label={tr.currency} value={cur} onChange={(e) => changeCur(e.target.value as Cur)} className="h-9 min-w-0 cursor-pointer rounded-full border border-ck-border bg-ck-surface px-2.5 text-[13px] font-semibold text-ck-text">
-                    {curOptions.filter((o) => currencies.includes(o.id)).map((o) => <option key={o.id} value={o.id}>{o.symbol} {o.label}</option>)}
+                    {currencies.map((c) => <option key={c} value={c}>{curLabel(c)}</option>)}
                   </select>
                 )}
               </>
