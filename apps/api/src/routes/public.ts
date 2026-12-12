@@ -7,7 +7,7 @@ import { thumbHandler } from '../services/thumbs.js';
 import { bumpIsRecurring, bumpMonthlyCents, subscriptionsAvailable } from '../services/subscriptions.js';
 import { storeBuy, storeHome, storeProduct } from '../services/store.js';
 import { clientIp, geoFromHeaders, HttpError, must, productCode, supabase } from '../lib/core.js';
-import { cardOptionFor, createOrder, createOrderSchema, createUpsellOrder, renewOrder, upsellOfferFor, deliveryItems, loadCheckout, quote, syncOrderWithProvider } from '../services/orders.js';
+import { cardOptionFor, stripeOptionFor, createOrder, createOrderSchema, createUpsellOrder, renewOrder, upsellOfferFor, deliveryItems, loadCheckout, quote, syncOrderWithProvider } from '../services/orders.js';
 import { getSettings } from '../services/settings.js';
 import { isOwnerOrg, ownerOrgId, runAsOrg } from '../lib/tenant.js';
 import { readTrackToken, unsubscribe, unsubscribeSig } from '../services/email.js';
@@ -105,7 +105,8 @@ export async function publicCheckoutData(slug: string) {
     })),
     store: { name: s.store.name, supportEmail: s.store.supportEmail, document: s.store.document },
     // formas de pagamento além do Pix (cartão só quando liberado pelo Super Admin para este produtor)
-    payment: { card: c.product.club ? null : await cardOptionFor(c.org_id ?? null) }, // Clube: mensalidade só no Pix
+    // Clube: mensalidade só no Pix. stripe = opção "Internacional" (cartão em dólar/euro na página da Stripe)
+    payment: { card: c.product.club ? null : await cardOptionFor(c.org_id ?? null), stripe: c.product.club ? null : await stripeOptionFor(c.org_id ?? null) },
     // Clube (área de membros recorrente): mensalidade, plano à venda e se o débito é automático (Pix Automático)
     club: c.product.club ? { monthly_cents: c.price_cents, plan: c.club_plan?.name ?? null, auto: subscriptionsAvailable(await isOwnerOrg(c.org_id ?? null)) } : null,
     // cupom de saída (popup quando a pessoa tenta sair): só os textos e a %; o código é gerado na hora pelo popup

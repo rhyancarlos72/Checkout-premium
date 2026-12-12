@@ -35,6 +35,20 @@ export interface GatewaySettings {
     /** Identificador de conta Efí (payee_code): público, usado no navegador para gerar o payment_token do cartão */
     payeeCode?: string;
   };
+  /** Stripe: cartão internacional (dólar, euro…) numa página segura da Stripe. Só para os produtos da Prime. */
+  stripe?: {
+    secretKey?: string;
+    enabled?: boolean;
+    /** moeda cobrada: 'brl' = preço em reais (a Stripe pode mostrar na moeda do cliente); 'usd'/'eur' = convertido pela cotação abaixo */
+    currency?: 'brl' | 'usd' | 'eur';
+    /** quantos reais vale 1 unidade da moeda (ex.: 5.40 = US$ 1 custa R$ 5,40). Só para usd/eur. */
+    rate?: number;
+    webhookId?: string;
+    webhookSecret?: string;
+    webhookAt?: string;
+    /** resumo da conta (país, moeda) lido no "Testar conexão" — nada secreto */
+    account?: { id?: string; country?: string; currency?: string; name?: string; live?: boolean; chargesEnabled?: boolean };
+  };
   /** Pix Automático (assinaturas mensais nos order bumps marcados): sempre pela Efí, só para a Prime */
   pixAuto?: { enabled?: boolean; account?: string; webhooksAt?: string };
 }
@@ -100,6 +114,29 @@ export function pixAutoConfig() {
   const a = snap.pixAuto ?? {};
   const e = efiConfig();
   return { enabled: Boolean(a.enabled) && e.configured, configured: Boolean(a.enabled), efiReady: e.configured, account: a.account || null, webhooksAt: a.webhooksAt || null };
+}
+
+/** Stripe configurada no painel. `enabled` = ligada E com chave (o checkout mostra a opção "Internacional"). */
+export function stripeConfig() {
+  const st = snap.stripe ?? {};
+  const secretKey = st.secretKey || '';
+  const currency = st.currency === 'usd' || st.currency === 'eur' ? st.currency : 'brl';
+  const rate = Number(st.rate) > 0 ? Number(st.rate) : 0;
+  // moeda estrangeira sem cotação não dá para cobrar: fica desligada até informar a cotação
+  const ready = Boolean(secretKey) && (currency === 'brl' || rate > 0);
+  return {
+    secretKey,
+    configured: Boolean(secretKey),
+    enabled: Boolean(st.enabled) && ready,
+    switchedOn: Boolean(st.enabled),
+    currency,
+    rate,
+    live: secretKey.startsWith('sk_live_') || secretKey.startsWith('rk_live_'),
+    webhookSecret: st.webhookSecret || '',
+    webhookId: st.webhookId || '',
+    webhookAt: st.webhookAt || null,
+    account: st.account ?? null,
+  };
 }
 
 export const randomSecret = () => crypto.randomBytes(24).toString('hex');

@@ -26,12 +26,54 @@ let ptStatus = 200; // simula a PayTracking recusando (ex.: 403 por alguns minut
 const efiCharges = new Map<string, { status: string; body: any; total: number }>();
 let efiSeq = 9000;
 const ptB: { event: string; body: any }[] = []; // PayTracking do produtor B (marketplace)
+// Stripe simulada: sessões de pagamento, webhooks e pagamentos (PaymentIntent)
+const stripeSessions = new Map<string, { form: URLSearchParams; status: string; payment_status: string; amount_total: number; currency: string; refunded?: boolean; disputed?: boolean }>();
+const stripeHooks: { id: string; url: string; secret: string }[] = [];
+const stripeIdem = new Map<string, string>();
+let stripeSeq = 0;
 const fake = http.createServer((req, res) => {
   let b = '';
   req.on('data', (c) => (b += c));
   req.on('end', () => {
-    const body = b ? JSON.parse(b) : null;
+    const form = String(req.headers['content-type'] ?? '').includes('x-www-form-urlencoded') ? new URLSearchParams(b) : null;
+    const body = b && !form ? JSON.parse(b) : null;
     const json = (s: number, v: unknown) => res.writeHead(s, { 'Content-Type': 'application/json' }).end(JSON.stringify(v));
+    if (req.url!.startsWith('/stripe/v1/')) {
+      if (req.headers.authorization !== 'Bearer sk_test_ChaveBoa1234567890') return json(401, { error: { message: 'Invalid API Key provided' } });
+      const path = req.url!.slice('/stripe/v1'.length).split('?')[0];
+      if (req.method === 'GET' && path === '/account') return json(200, { id: 'acct_123', country: 'BR', default_currency: 'brl', charges_enabled: true, settings: { dashboard: { display_name: 'Pacotes Premium' } } });
+      if (req.method === 'GET' && path === '/webhook_endpoints') return json(200, { data: stripeHooks.map(({ secret: _s, ...h }) => h) });
+      if (req.method === 'DELETE' && path.startsWith('/webhook_endpoints/')) {
+        const i = stripeHooks.findIndex((h) => h.id === path.split('/').pop());
+        if (i >= 0) stripeHooks.splice(i, 1);
+        return json(200, { deleted: true });
+      }
+      if (req.method === 'POST' && path === '/webhook_endpoints') {
+        const h = { id: `we_${++stripeSeq}`, url: form!.get('url')!, secret: `whsec_teste_${stripeSeq}` };
+        stripeHooks.push(h);
+        return json(200, { ...h, enabled_events: form!.getAll('enabled_events[0]') });
+      }
+      if (req.method === 'POST' && path === '/checkout/sessions') {
+        const idem = String(req.headers['idempotency-key'] ?? '');
+        const id = stripeIdem.get(idem) ?? `cs_test_${++stripeSeq}`;
+        stripeIdem.set(idem, id);
+        if (!stripeSessions.has(id)) stripeSessions.set(id, { form: form!, status: 'open', payment_status: 'unpaid', amount_total: Number(form!.get('line_items[0][price_data][unit_amount]')), currency: form!.get('line_items[0][price_data][currency]')! });
+        return json(200, { id, url: `https://stripe.test/pay/${id}`, expires_at: Number(form!.get('expires_at')) });
+      }
+      const sm = path.match(/^\/checkout\/sessions\/([^/]+)$/);
+      if (req.method === 'GET' && sm) {
+        const s = stripeSessions.get(sm[1]);
+        if (!s) return json(404, { error: { message: 'No such checkout.session' } });
+        const meta = Object.fromEntries([...s.form.entries()].filter(([k]) => k.startsWith('metadata[')).map(([k, v]) => [k.slice(9, -1), v]));
+        return json(200, { id: sm[1], status: s.status, payment_status: s.payment_status, amount_total: s.amount_total, currency: s.currency, metadata: meta, payment_intent: { id: `pi_${sm[1]}`, latest_charge: { refunded: Boolean(s.refunded), disputed: Boolean(s.disputed) } } });
+      }
+      const pm = path.match(/^\/payment_intents\/pi_(.+)$/);
+      if (req.method === 'GET' && pm) {
+        const s = stripeSessions.get(pm[1]);
+        return s ? json(200, { id: `pi_${pm[1]}`, metadata: { order_id: s.form.get('payment_intent_data[metadata][order_id]') } }) : json(404, { error: { message: 'No such payment_intent' } });
+      }
+      return json(404, { error: { message: 'not found' } });
+    }
     // API do Google Drive simulada: chave BOA funciona; RUIM é recusada; pasta PASTA123 tem 2 subpastas e 1 PDF
     if (req.url!.startsWith('/gdrive/')) {
       const u = new URL(req.url!, 'http://x');
@@ -142,6 +184,7 @@ beforeAll(async () => {
     SUPABASE_URL: 'https://fake.supabase.co',
     SUPABASE_SERVICE_ROLE_KEY: 'test-key-test-key-test-key',
     WOOVI_API_URL: `${ext}/woovi`,
+    STRIPE_API_URL: `${ext}/stripe/v1`,
     JOBS_ENABLED: 'false',
   });
 
@@ -1503,6 +1546,93 @@ describe('marketplace multiusuário', () => {
     // produtor no cartão: recusado (sem split de cartão)
     expect((await api('POST', '/api/public/orders', { checkout_slug: bSlug, customer: { name: 'Rui Card', email: 'rui-card@x.com', phone: '11944446666', document: '52998224725' }, bump_ids: [], tracking: {}, payment_method: 'card' })).status).toBe(400);
     await as('owner', 'PUT', '/api/admin/gateways/card', { enabled: false, provider: 'woovi', maxInstallments: 1 });
+  });
+
+  it('Stripe (internacional): só a chave no painel → conta conferida e webhook criado sozinhos; pedido sem CPF em dólar; webhook assinado; estorno; valor menor não aprova; produtor não usa', async () => {
+    const buyer = { name: 'John Smith', email: 'john@usa.com' }; // cliente de fora: sem CPF e sem telefone brasileiro
+    const intl = (slug: string, email = buyer.email) => api('POST', '/api/public/orders', { checkout_slug: slug, customer: { ...buyer, email }, bump_ids: [], tracking: {}, payment_method: 'stripe' });
+    const send = async (event: unknown, secret: string) => {
+      const raw = JSON.stringify(event);
+      const t = Math.floor(Date.now() / 1000);
+      const sig = crypto.createHmac('sha256', secret).update(`${t}.${raw}`).digest('hex');
+      return (await fetch(`${base}/api/webhooks/stripe`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Stripe-Signature': `t=${t},v1=${sig}` }, body: raw })).status;
+    };
+    // desligada: não aparece e não é aceita
+    expect((await api('GET', '/api/public/checkouts/8931442')).body.payment.stripe).toBeNull();
+    expect((await intl('8931442')).status).toBe(400);
+    // produtor não mexe na Stripe; chave errada ou publicável é recusada sem salvar nada
+    expect((await as('b', 'PUT', '/api/admin/gateways/stripe', { secretKey: 'sk_test_ChaveBoa1234567890', enabled: true })).status).toBe(403);
+    expect((await as('owner', 'PUT', '/api/admin/gateways/stripe', { secretKey: 'pk_test_123456789012345', enabled: true })).status).toBe(400);
+    const wrong = await as('owner', 'PUT', '/api/admin/gateways/stripe', { secretKey: 'sk_test_ChaveRuim1234567890', enabled: true });
+    expect(wrong.status).toBe(400);
+    expect(wrong.body.error).toMatch(/Chave da Stripe inválida/);
+    // dólar sem cotação: recusado
+    expect((await as('owner', 'PUT', '/api/admin/gateways/stripe', { secretKey: 'sk_test_ChaveBoa1234567890', enabled: true, currency: 'usd' })).status).toBe(400);
+    const on = await as('owner', 'PUT', '/api/admin/gateways/stripe', { secretKey: 'sk_test_ChaveBoa1234567890', enabled: true, currency: 'usd', rate: 5.4 });
+    expect(on.status).toBe(200);
+    expect(on.body.message).toMatch(/Conta Stripe conectada: Pacotes Premium \(BR, teste\).*Webhook criado/);
+    expect(stripeHooks).toHaveLength(1);
+    expect(stripeHooks[0].url).toBe('https://checkout.loja.com/api/webhooks/stripe');
+    const secret = stripeHooks[0].secret;
+    // painel: nunca devolve a chave nem o segredo do webhook
+    const gw = await as('owner', 'GET', '/api/admin/gateways');
+    expect(gw.body.stripe).toMatchObject({ configured: true, enabled: true, ready: true, live: false, currency: 'usd', rate: 5.4, hasWebhook: true, key_hint: '••••7890', account: { country: 'BR', name: 'Pacotes Premium' } });
+    expect(JSON.stringify(gw.body)).not.toContain('ChaveBoa');
+    expect(JSON.stringify(gw.body)).not.toContain(secret);
+    // configurar o webhook de novo troca o antigo (sem duplicar na Stripe)
+    expect((await as('owner', 'POST', '/api/admin/gateways/stripe/webhook')).status).toBe(200);
+    expect(stripeHooks).toHaveLength(1);
+    const secret2 = stripeHooks[0].secret;
+    expect((await as('owner', 'POST', '/api/admin/gateways/stripe/test')).body).toMatchObject({ ok: true });
+
+    // checkout: opção "Internacional" só nos produtos da Prime
+    expect((await api('GET', '/api/public/checkouts/8931442')).body.payment.stripe).toEqual({ currency: 'usd' });
+    expect((await api('GET', `/api/public/checkouts/${bSlug}`)).body.payment.stripe).toBeNull();
+    expect((await intl(bSlug, 'john-b@usa.com')).status).toBe(400);
+
+    // pedido: sem CPF/telefone, página da Stripe em dólar (R$ 19,99 ÷ 5,40 = US$ 3,71)
+    const r = await intl('8931442');
+    expect(r.status).toBe(201);
+    const o = db.orders.find((x) => x.public_token === r.body.token)!;
+    expect(o).toMatchObject({ provider: 'stripe', payment_method: 'card', status: 'pending', total_cents: 1999 });
+    expect(r.body.order).toMatchObject({ payment_method: 'card', pix_code: null, card_url: `https://stripe.test/pay/${o.provider_charge_id}` });
+    const sess = stripeSessions.get(o.provider_charge_id)!;
+    expect(sess.form.get('line_items[0][price_data][currency]')).toBe('usd');
+    expect(sess.form.get('line_items[0][price_data][unit_amount]')).toBe('371');
+    expect(sess.form.get('success_url')).toBe(`https://checkout.loja.com/pedido/${o.public_token}`);
+    expect(sess.form.get('metadata[order_id]')).toBe(o.id);
+    expect(sess.form.get('customer_email')).toBe('john@usa.com');
+
+    // aviso sem assinatura certa: recusado e nada muda
+    sess.status = 'complete';
+    sess.payment_status = 'paid';
+    const ev = { type: 'checkout.session.completed', data: { object: { id: o.provider_charge_id } } };
+    expect(await send(ev, 'whsec_falso')).toBe(400);
+    expect(await send(ev, secret)).toBe(400); // segredo antigo (webhook recriado)
+    await settle();
+    expect(o.status).toBe('pending');
+    // aviso assinado → reconsulta na Stripe → pago, entregue e no livro-razão
+    expect(await send(ev, secret2)).toBe(200);
+    await settle();
+    expect(o.status).toBe('paid');
+    expect(db.ledger_entries.some((l) => l.order_id === o.id && l.type === 'sale')).toBe(true);
+    // estorno feito na Stripe → pedido estornado
+    sess.refunded = true;
+    expect(await send({ type: 'charge.refunded', data: { object: { id: 'ch_1', payment_intent: `pi_${o.provider_charge_id}` } } }, secret2)).toBe(200);
+    await settle();
+    expect(o.status).toBe('refunded');
+
+    // valor pago menor que o pedido: não aprova
+    const r2 = await intl('8931442', 'mary@uk.com');
+    const o2 = db.orders.find((x) => x.public_token === r2.body.token)!;
+    const s2 = stripeSessions.get(o2.provider_charge_id)!;
+    Object.assign(s2, { status: 'complete', payment_status: 'paid', amount_total: 100 });
+    await send({ type: 'checkout.session.completed', data: { object: { id: o2.provider_charge_id } } }, secret2);
+    await settle();
+    expect(o2.status).toBe('pending');
+
+    await as('owner', 'PUT', '/api/admin/gateways/stripe', { enabled: false });
+    expect((await api('GET', '/api/public/checkouts/8931442')).body.payment.stripe).toBeNull();
   });
 
   it('cartão pela Efí: token do navegador, aprovado na hora, recusado com motivo, verificação do banco + notificação, repasse ao produtor', async () => {

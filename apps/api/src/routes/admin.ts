@@ -14,9 +14,9 @@ import { platformRouter } from './platform.js';
 import { supabase as rawDb } from '../lib/core.js';
 import { clearAuthCache, requireAdmin, requireOwner, requireSuperAdmin } from '../middleware/auth.js';
 import { emitInvoice, getInvoiceSettings, invoiceFile, refreshInvoice, saveInvoiceSettings, testSpedy } from '../services/invoices.js';
-import { efi, providerStatus, woovi } from '../providers/index.js';
+import { efi, providerStatus, stripe, woovi } from '../providers/index.js';
 import { testDriveKey } from '../services/drive.js';
-import { efiConfig, googleConfig, mailConfig, mask as gwMask, patchGateways, randomSecret, refreshGateways, validatePfx, wooviConfig } from '../services/gateways.js';
+import { efiConfig, googleConfig, mailConfig, mask as gwMask, patchGateways, randomSecret, refreshGateways, stripeConfig, validatePfx, wooviConfig } from '../services/gateways.js';
 import { RECOVERY_ORDER_SELECT, sendRecoveryForOrder, testEmail } from '../services/email.js';
 import { emailDeliverability } from '../services/deliverability.js';
 import { runJobs } from '../services/jobs.js';
@@ -1073,6 +1073,23 @@ adminRouter.get('/gateways', async (_req, res) => {
       hasWebhookSecret: Boolean(e.webhookSecret),
       webhookUrl: `${env.PUBLIC_URL}/api/webhooks/efi`,
     },
+    // cartão internacional: nunca devolve a chave nem o segredo do webhook, só se existem
+    stripe: (() => {
+      const st = stripeConfig();
+      return {
+        configured: st.configured,
+        enabled: st.switchedOn,
+        ready: st.enabled,
+        key_hint: gwMask(st.secretKey),
+        live: st.live,
+        currency: st.currency,
+        rate: st.rate || null,
+        account: st.account,
+        hasWebhook: Boolean(st.webhookSecret),
+        webhookAt: st.webhookAt,
+        webhookUrl: `${env.PUBLIC_URL}/api/webhooks/stripe`,
+      };
+    })(),
     // assinatura mensal nos order bumps marcados (Efí, conta Empresas com Pix Automático liberado)
     pixAuto: (() => {
       const a = g.pixAutoConfig();
@@ -1249,6 +1266,77 @@ adminRouter.put('/gateways/default', async (req, res) => {
       ? `Todos os produtos agora recebem pelo ${b.provider === 'woovi' ? 'Woovi' : 'Efí Bank'}${updated ? ` (${updated} checkout${updated > 1 ? 's' : ''} atualizado${updated > 1 ? 's' : ''})` : ''}`
       : 'Cada checkout volta a usar o gateway escolhido nele',
   });
+});
+
+/** Cria o webhook na Stripe (sem passo manual lá) e guarda o segredo só no servidor. */
+async function setupStripeWebhook() {
+  const w = await stripe.registerWebhook();
+  await patchGateways((g) => ({ ...g, stripe: { ...g.stripe, webhookId: w.id, webhookSecret: w.secret, webhookAt: new Date().toISOString() } }));
+  return w;
+}
+
+/**
+ * Stripe: salva a chave secreta (conferida na Stripe antes de salvar), a moeda e liga/desliga.
+ * Chave nova → lê a conta e cria o webhook sozinho.
+ */
+adminRouter.put('/gateways/stripe', async (req, res) => {
+  const b = z
+    .object({
+      secretKey: z.string().trim().max(300).optional(),
+      enabled: z.boolean().optional(),
+      currency: z.enum(['brl', 'usd', 'eur']).optional(),
+      rate: z.number().positive().max(100).nullable().optional(),
+    })
+    .parse(req.body);
+  const key = b.secretKey || '';
+  if (key && !/^(sk|rk)_(live|test)_[A-Za-z0-9]{10,}$/.test(key)) throw new HttpError(400, 'Cole a chave secreta da Stripe (começa com sk_live_ ou sk_test_). A chave publicável (pk_) não serve aqui.');
+  const account = key ? await stripe.readAccount(key) : null; // chave errada para aqui (nada é salvo)
+  const cur = stripeConfig();
+  const currency = (b.currency ?? cur.currency) as 'brl' | 'usd' | 'eur';
+  const rate = b.rate === undefined ? cur.rate : b.rate ?? 0;
+  const enabled = b.enabled ?? cur.switchedOn;
+  if (enabled && !key && !cur.configured) throw new HttpError(400, 'Cole a chave secreta da Stripe antes de ligar');
+  if (enabled && currency !== 'brl' && !(rate > 0)) throw new HttpError(400, `Informe quantos reais vale 1 ${currency.toUpperCase()} para converter os preços`);
+  await patchGateways((g) => ({
+    ...g,
+    stripe: {
+      ...g.stripe,
+      ...(key ? { secretKey: key, account: { ...account!, live: key.includes('_live_') }, webhookId: undefined, webhookSecret: undefined, webhookAt: undefined } : {}),
+      enabled,
+      currency,
+      rate: rate || undefined,
+    },
+  }));
+  clearCheckoutCache();
+  let webhook = '';
+  if (key) {
+    try {
+      await setupStripeWebhook();
+      webhook = ' Webhook criado na Stripe.';
+    } catch (e: any) {
+      webhook = ` Não consegui criar o webhook (${String(e?.message ?? e).slice(0, 160)}). Toque em "Configurar webhook".`;
+    }
+  }
+  res.json({ ok: true, message: `${key ? `Conta Stripe conectada${account?.name ? `: ${account.name}` : ''} (${account?.country || '?'}, ${key.includes('_live_') ? 'produção' : 'teste'}).` : 'Stripe atualizada.'}${webhook}${enabled ? ' Opção "Internacional" ligada no checkout.' : ''}` });
+});
+
+adminRouter.post('/gateways/stripe/webhook', async (_req, res) => {
+  if (!stripeConfig().configured) throw new HttpError(400, 'Cole a chave secreta da Stripe primeiro');
+  const w = await setupStripeWebhook();
+  res.json({ ok: true, message: `Webhook configurado na Stripe: ${w.url}` });
+});
+
+adminRouter.post('/gateways/stripe/test', async (_req, res) => {
+  if (!stripeConfig().configured) return res.json({ ok: false, message: 'Cole a chave secreta da Stripe primeiro' });
+  try {
+    const a = await stripe.readAccount();
+    const live = stripeConfig().live;
+    await patchGateways((g) => ({ ...g, stripe: { ...g.stripe, account: { ...a, live } } }));
+    const warn = a.chargesEnabled ? '' : ' Atenção: a Stripe ainda não liberou cobranças nesta conta (termine o cadastro no painel da Stripe).';
+    res.json({ ok: a.chargesEnabled, message: `Conexão com a Stripe OK: ${a.name || a.id} · país ${a.country} · moeda ${a.currency.toUpperCase()} · ${live ? 'produção' : 'teste'}.${warn}` });
+  } catch (e: any) {
+    res.json({ ok: false, message: String(e?.message ?? e) });
+  }
 });
 
 /** Mostra o segredo do webhook da Woovi (para colar no campo Authorization do painel Woovi). */

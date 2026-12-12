@@ -80,7 +80,8 @@ export function createApp() {
   const origins = [env.PUBLIC_URL, ...env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)];
   app.use('/api', cors({ origin: (o, cb) => cb(null, !o || origins.includes(o)), credentials: false }));
   app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => !req.url?.startsWith('/api') } }));
-  app.use(express.json({ limit: '200kb' }));
+  // webhook da Stripe: guarda o corpo cru (a assinatura é calculada sobre ele, byte a byte)
+  app.use(express.json({ limit: '200kb', verify: (req, _res, buf) => { if (req.url?.startsWith('/api/webhooks/stripe')) (req as any).rawBody = Buffer.from(buf); } }));
 
   // credenciais dos gateways configuradas no painel (cache de 30s)
   // recarrega em segundo plano: nenhuma requisição espera o banco por causa disso

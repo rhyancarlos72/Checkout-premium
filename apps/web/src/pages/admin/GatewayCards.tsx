@@ -11,6 +11,19 @@ interface Gateways {
   pixExpiresMinutes?: number;
   card?: { enabled: boolean; configured: boolean; provider: 'woovi' | 'efi'; maxInstallments: number };
   pixAuto?: { enabled: boolean; ready: boolean; efiReady: boolean; account: string | null; webhooksAt: string | null };
+  stripe?: {
+    configured: boolean;
+    enabled: boolean;
+    ready: boolean;
+    key_hint: string;
+    live: boolean;
+    currency: 'brl' | 'usd' | 'eur';
+    rate: number | null;
+    account: { id?: string; country?: string; currency?: string; name?: string; live?: boolean; chargesEnabled?: boolean } | null;
+    hasWebhook: boolean;
+    webhookAt: string | null;
+    webhookUrl: string;
+  };
   efiPayeeCode?: string;
   woovi: { configured: boolean; source: 'painel' | 'env' | null; appId_hint: string; hasWebhookSecret: boolean; webhookUrl: string };
   efi: {
@@ -89,6 +102,80 @@ function CardGatewayCard({ card, wooviReady, efiReady, payeeCode, toast, onSaved
 }
 
 // ------------------------------------------------------------------ Pix Automático (assinatura mensal nos order bumps)
+/**
+ * Stripe: cartão internacional (dólar, euro…). Só cola a chave secreta: o sistema confere a conta
+ * e cria o webhook na Stripe sozinho. A chave nunca volta para o navegador (só os 4 últimos dígitos).
+ */
+function StripeCard({ data, toast, onSaved }: { data: NonNullable<Gateways['stripe']>; toast: Toast; onSaved: () => void }) {
+  const [key, setKey] = useState('');
+  const [showKey, setShowKey] = useState(false);
+  const [enabled, setEnabled] = useState(data.enabled);
+  const [currency, setCurrency] = useState(data.currency);
+  const [rate, setRate] = useState(data.rate ? String(data.rate).replace('.', ',') : '');
+  const done = { onSuccess: (r: { ok?: boolean; message: string }) => ((r.ok === false ? toast.err : toast.ok)(r.message), onSaved()), onError: (e: unknown) => toast.err(e instanceof ApiError ? e.message : 'Erro') };
+  const save = useMutation({
+    mutationFn: () => {
+      const r = Number(rate.replace(',', '.'));
+      return adminApi.put<{ message: string }>('/gateways/stripe', { secretKey: key.trim() || undefined, enabled, currency, rate: currency === 'brl' ? null : r > 0 ? r : null });
+    },
+    ...done,
+    onSuccess: (r: { message: string }) => (setKey(''), done.onSuccess(r)),
+  });
+  const test = useMutation({ mutationFn: () => adminApi.post<{ ok: boolean; message: string }>('/gateways/stripe/test'), ...done });
+  const hook = useMutation({ mutationFn: () => adminApi.post<{ message: string }>('/gateways/stripe/webhook'), ...done });
+  const a = data.account;
+  return (
+    <div className="rounded-2xl border border-zinc-200 bg-white p-5 lg:col-span-2">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <p className="font-semibold text-zinc-900">Stripe · cartão internacional</p>
+          <p className="mt-1 text-sm text-zinc-500">
+            Opção "Internacional" no checkout: o cliente paga com cartão de qualquer país (dólar, euro…) numa página segura da Stripe. Não precisa cadastrar produtos lá: cada pedido já vai com nome e valor. Só para os seus produtos (não vale para produtores).
+          </p>
+        </div>
+        <span className={cn('shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold', data.ready ? 'bg-emerald-50 text-emerald-700' : 'bg-zinc-100 text-zinc-500')}>{data.ready ? `Ligado${data.live ? '' : ' · teste'}` : 'Desligado'}</span>
+      </div>
+      {data.configured && (
+        <div className="mt-3 space-y-1 rounded-xl bg-zinc-50 p-3 text-sm text-zinc-600">
+          <p>Chave: <span className="font-mono">{data.key_hint}</span> · {data.live ? 'produção' : <span className="font-medium text-amber-600">modo teste (sk_test_)</span>}</p>
+          {a && <p>Conta: <b className="font-medium text-zinc-800">{a.name || a.id}</b>{a.country ? ` · país ${a.country}` : ''}{a.currency ? ` · moeda ${a.currency.toUpperCase()}` : ''}{a.chargesEnabled === false && <span className="font-medium text-amber-600"> · cobranças ainda não liberadas pela Stripe</span>}</p>}
+          <p>Webhook: {data.hasWebhook ? <span className="text-emerald-600">configurado{data.webhookAt ? ` em ${dateTime(data.webhookAt)}` : ''}</span> : <span className="text-amber-600">não configurado (toque em "Configurar webhook")</span>}</p>
+        </div>
+      )}
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <Field label="Chave secreta da Stripe" hint="Stripe → Desenvolvedores → Chaves de API → Chave secreta (sk_live_…). Fica guardada só no servidor.">
+          <div className="relative">
+            <Input type={showKey ? 'text' : 'password'} value={key} onChange={(e) => setKey(e.target.value)} placeholder={data.configured ? `${data.key_hint} (deixe vazio para manter)` : 'sk_live_…'} autoComplete="off" className="pr-10 font-mono" />
+            <button type="button" onClick={() => setShowKey((v) => !v)} className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-zinc-400" aria-label={showKey ? 'Ocultar' : 'Mostrar'}>{showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</button>
+          </div>
+        </Field>
+        <Field label="Moeda cobrada" hint={currency === 'brl' ? 'Preço em reais; a Stripe pode mostrar na moeda do cliente (ative "Adaptive Pricing" no painel da Stripe).' : 'O preço em reais é convertido pela cotação ao lado.'}>
+          <select value={currency} onChange={(e) => setCurrency(e.target.value as 'brl' | 'usd' | 'eur')} className="h-10 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm">
+            <option value="brl">Reais (R$) com conversão da Stripe</option>
+            <option value="usd">Dólar (US$)</option>
+            <option value="eur">Euro (€)</option>
+          </select>
+        </Field>
+        {currency !== 'brl' && (
+          <Field label={`Cotação: quantos reais vale 1 ${currency === 'usd' ? 'US$' : '€'}`} hint={`Ex.: 5,40 → produto de R$ 19,99 sai por ${currency === 'usd' ? 'US$' : '€'} ${(Math.ceil(1999 / 5.4) / 100).toFixed(2).replace('.', ',')}`}>
+            <Input value={rate} onChange={(e) => setRate(e.target.value.replace(/[^\d,.]/g, ''))} inputMode="decimal" placeholder="5,40" />
+          </Field>
+        )}
+      </div>
+      <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+        <label className="flex items-center gap-2 text-sm font-medium text-zinc-700">
+          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} className="h-4 w-4 accent-blue-600" /> Mostrar "Internacional" no checkout
+        </label>
+        <div className="flex flex-wrap gap-2 sm:ml-auto">
+          <Button variant="secondary" loading={test.isPending} disabled={!data.configured} onClick={() => test.mutate()}><PlugZap className="h-4 w-4" /> Testar conexão</Button>
+          <Button variant="secondary" loading={hook.isPending} disabled={!data.configured} onClick={() => hook.mutate()}><RefreshCw className="h-4 w-4" /> Configurar webhook</Button>
+          <Button loading={save.isPending} onClick={() => save.mutate()}>Salvar</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function PixAutoCard({ data, toast, onSaved }: { data: NonNullable<Gateways['pixAuto']>; toast: Toast; onSaved: () => void }) {
   const [enabled, setEnabled] = useState(data.enabled);
   const [account, setAccount] = useState(data.account ?? '');
@@ -323,6 +410,7 @@ export function GatewayCards({ toast }: { toast: Toast }) {
     <>
       <DefaultGatewayCard current={data.defaultProvider} pixMinutes={data.pixExpiresMinutes ?? 120} configured={{ efi: e.configured, woovi: w.configured }} toast={toast} onSaved={refresh} />
       {data.pixAuto && <PixAutoCard data={data.pixAuto} toast={toast} onSaved={refresh} />}
+      {data.stripe && <StripeCard data={data.stripe} toast={toast} onSaved={refresh} />}
       {data.card && <CardGatewayCard card={data.card} wooviReady={w.configured} efiReady={Boolean(e.clientId_hint && e.hasClientSecret)} payeeCode={(e as any).payeeCode ?? ''} toast={toast} onSaved={refresh} />}
       <GatewayCard
         logo={<EfiLogo />}

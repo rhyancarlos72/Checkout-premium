@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, BadgeCheck, Check, ChevronDown, Clock, CreditCard, Gift, Lock, Mail, Megaphone, Phone, Plus, Repeat, ShieldCheck, Star, Tag, User, X, Zap } from 'lucide-react';
+import { ArrowRight, BadgeCheck, Check, ChevronDown, Clock, CreditCard, Gift, Globe, Lock, Mail, Megaphone, Phone, Plus, Repeat, ShieldCheck, Star, Tag, User, X, Zap } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useForm, type UseFormRegisterReturn } from 'react-hook-form';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -15,7 +15,7 @@ import { themeDefaults, themeStyle, usePrefersDark, type PublicCheckout } from '
 import { ExitOffer } from './ExitOffer';
 import { emptyCard, EfiCardFields, submitThreeDS, tokenizeEfiCard, validateCard, type EfiCardData } from './EfiCard';
 
-function makeSchema(fields: PublicCheckout['fields'], card = false) {
+function makeSchema(fields: PublicCheckout['fields'], card = false, intl = false) {
   return z.object({
     name: z
       .string()
@@ -23,7 +23,8 @@ function makeSchema(fields: PublicCheckout['fields'], card = false) {
       .min(3, 'Informe seu nome completo')
       .refine((v) => v.split(/\s+/).length >= 2, 'Informe nome e sobrenome'),
     email: z.string().trim().toLowerCase().email('Digite um e-mail válido'),
-    phone: fields.phone ? z.string().refine((v) => digits(v).length >= 10, 'Informe o celular com DDD') : z.string().optional(),
+    // internacional (Stripe): telefone de fora não segue o formato brasileiro → opcional
+    phone: fields.phone && !intl ? z.string().refine((v) => digits(v).length >= 10, 'Informe o celular com DDD') : z.string().optional(),
     // CPF só é pedido no cartão e na assinatura mensal (exigência do gateway/Banco Central); no Pix comum o checkout continua igual
     document: card ? z.string().refine((v) => [11, 14].includes(digits(v ?? '').length), 'Informe seu CPF') : z.string().optional(),
   });
@@ -210,7 +211,10 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const eventIds = useMemo(() => ({ ic: `ic_${crypto.randomUUID()}`, api: `api_${crypto.randomUUID()}`, purchase: `purchase_${crypto.randomUUID()}` }), []);
 
   const cardOption = checkout.payment?.card ?? null;
-  const [method, setMethod] = useState<'pix' | 'card'>('pix');
+  const stripeOption = checkout.payment?.stripe ?? null;
+  // 'stripe' = cartão internacional (dólar, euro…) na página segura da Stripe
+  const [method, setMethod] = useState<'pix' | 'card' | 'stripe'>('pix');
+  const byCard = method !== 'pix'; // cartão (nacional ou internacional): assinatura mensal só no Pix
   // cartão Efí (checkout transparente): os dados ficam só no navegador e viram um token na Efí
   const efiCard = method === 'card' && cardOption?.provider === 'efi' && cardOption.efi ? cardOption.efi : null;
   const [cardData, setCardData] = useState<EfiCardData>(emptyCard);
@@ -221,7 +225,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   // Clube: o produto principal é a mensalidade; com Pix Automático pede CPF (autorização no banco)
   const club = checkout.club ?? null;
   const subOn = Boolean(club?.auto) || checkout.bumps.some((b) => b.recurring && bumps.includes(b.id));
-  const schema = useMemo(() => makeSchema(checkout.fields, method === 'card' || subOn), [checkout.fields, method, subOn]);
+  const schema = useMemo(() => makeSchema(checkout.fields, method === 'card' || subOn, method === 'stripe'), [checkout.fields, method, subOn]);
   const { register, handleSubmit, setValue, formState, watch, reset, getFieldState } = useForm<FormValues>({
     resolver: zodResolver(schema),
     mode: 'onTouched',
@@ -310,7 +314,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
 
   function toggleBump(id: string) {
     const on = bumps.includes(id);
-    if (!on && method === 'card' && checkout.bumps.find((b) => b.id === id)?.recurring) return; // assinatura: só no Pix
+    if (!on && byCard && checkout.bumps.find((b) => b.id === id)?.recurring) return; // assinatura: só no Pix
     const next = on ? bumps.filter((b) => b !== id) : [...bumps, id];
     setBumps(next);
     if (!preview) track(checkout.slug, on ? 'remove_bump' : 'add_bump', { bump_id: id });
@@ -338,7 +342,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
       // Pix gerado = AddPaymentInfo (mesmo event_id enviado ao servidor → a Meta deduplica)
       // valor = total cobrado (com cupom), o mesmo que o servidor envia
       const charged = (r.order as { total_cents?: number } | undefined)?.total_cents ?? total;
-      pixel('AddPaymentInfo', { value: charged / 100, currency: 'BRL', content_type: 'product', content_ids: contentIds, payment_type: method === 'card' ? 'credit_card' : 'pix' }, eventIds.api);
+      pixel('AddPaymentInfo', { value: charged / 100, currency: 'BRL', content_type: 'product', content_ids: contentIds, payment_type: byCard ? 'credit_card' : 'pix' }, eventIds.api);
       navigate(`/pedido/${r.token}`);
       // cartão: segue para a página segura do gateway (o "voltar" do navegador cai na página do pedido)
       const cardUrl = (r.order as { card_url?: string | null } | undefined)?.card_url;
@@ -626,7 +630,22 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                   <span className="text-[13px] font-bold text-ck-text">Cartão</span>
                 </button>
               )}
+              {stripeOption && (
+                <button type="button" aria-pressed={method === 'stripe'} onClick={() => (setMethod('stripe'), setBumps((bs) => bs.filter((id) => !checkout.bumps.find((b) => b.id === id)?.recurring)))} className={cn('flex h-[84px] w-[112px] flex-col items-center justify-center gap-2 rounded-[calc(var(--ck-r)*.8)] border-2', method === 'stripe' ? 'border-brand bg-brand/[.07] shadow-[0_0_0_4px_color-mix(in_srgb,var(--brand)_10%,transparent)]' : 'border-ck-border bg-ck-surface')}>
+                  <Globe className="h-7 w-7 text-ck-text" strokeWidth={1.7} />
+                  <span className="text-[13px] font-bold leading-tight text-ck-text">Internacional</span>
+                </button>
+              )}
             </div>
+            {method === 'stripe' && stripeOption && (
+              <p className="mt-4 flex items-start gap-2 text-[13px] font-medium text-ck-muted">
+                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
+                {stripeOption.currency === 'brl'
+                  ? 'Cartão de qualquer país, numa página segura da Stripe. O valor é convertido para a moeda do seu cartão.'
+                  : `Cartão de qualquer país, cobrado em ${stripeOption.currency === 'usd' ? 'dólar (US$)' : 'euro (€)'} numa página segura da Stripe.`}{' '}
+                Card from any country · secure Stripe page.
+              </p>
+            )}
             {method === 'card' && cardOption && (
               <div className="mt-4 space-y-3">
                 <CkField
@@ -744,7 +763,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                             {b.recurring && (b.monthly_cents ?? b.price_cents) === b.price_cents && <span className="text-[13px] font-bold text-brand">/mês</span>}
                           </div>
                           {b.recurring && (b.monthly_cents ?? b.price_cents) !== b.price_cents && <p className="mt-0.5 text-[12px] font-semibold text-brand">1º mês hoje, depois {brl(b.monthly_cents!)}/mês</p>}
-                          {b.recurring && <SubNote card={method === 'card'} />}
+                          {b.recurring && <SubNote card={byCard} />}
                         </div>
                       </div>
                       <div className={cn('flex items-center gap-2.5 border-t-2 border-dashed px-3.5 py-2.5 text-[13px] font-bold transition-colors duration-300', on ? 'border-brand/30 bg-brand text-brand-fg' : 'border-amber-200 bg-[#fff9e0] text-[#5c3d00]')}>
@@ -762,14 +781,14 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                     className={cn(
                       'min-h-11 items-center gap-2.5 rounded-[calc(var(--ck-r)*.6)] border-2 px-3 py-2 text-[14px] font-bold leading-tight transition-colors duration-200',
                       cls,
-                      b.recurring && method === 'card' ? 'border-ck-border text-ck-muted' : on ? 'border-brand bg-brand text-brand-fg' : 'border-brand bg-ck-surface text-brand group-hover:bg-brand/[.08]',
+                      b.recurring && byCard ? 'border-ck-border text-ck-muted' : on ? 'border-brand bg-brand text-brand-fg' : 'border-brand bg-ck-surface text-brand group-hover:bg-brand/[.08]',
                     )}
                   >
-                    <span className={cn('flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 transition', on ? 'border-brand-fg bg-brand-fg text-brand' : b.recurring && method === 'card' ? 'border-ck-border bg-ck-surface' : 'border-brand bg-ck-surface')}>
+                    <span className={cn('flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 transition', on ? 'border-brand-fg bg-brand-fg text-brand' : b.recurring && byCard ? 'border-ck-border bg-ck-surface' : 'border-brand bg-ck-surface')}>
                       {on && <Check className="h-3.5 w-3.5" strokeWidth={3.5} />}
                     </span>
-                    <span className="flex-1 text-left">{b.recurring && method === 'card' ? 'Disponível só no Pix' : on ? (b.recurring ? 'Assinatura adicionada' : 'Oferta adicionada') : b.recurring ? 'Sim, quero assinar também' : 'Sim, quero adicionar também'}</span>
-                    {!on && !(b.recurring && method === 'card') && <Plus className="h-4 w-4 shrink-0" strokeWidth={3} />}
+                    <span className="flex-1 text-left">{b.recurring && byCard ? 'Disponível só no Pix' : on ? (b.recurring ? 'Assinatura adicionada' : 'Oferta adicionada') : b.recurring ? 'Sim, quero assinar também' : 'Sim, quero adicionar também'}</span>
+                    {!on && !(b.recurring && byCard) && <Plus className="h-4 w-4 shrink-0" strokeWidth={3} />}
                   </span>
                 );
                 return (
@@ -794,7 +813,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                         {cta('hidden @lg:flex @lg:w-auto @lg:min-w-[250px]')}
                       </span>
                       {b.recurring && (b.monthly_cents ?? b.price_cents) !== b.price_cents && <span className="mt-0.5 block text-[11.5px] font-semibold text-brand">1º mês hoje, depois {brl(b.monthly_cents!)}/mês</span>}
-                      {b.recurring && <SubNote card={method === 'card'} />}
+                      {b.recurring && <SubNote card={byCard} />}
                     </span>
                     </span>
                     {cta('mt-3 flex w-full @lg:hidden')}
@@ -816,7 +835,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
           <div className="space-y-4">
             <button ref={ctaRef} type="submit" disabled={busy} className="ck-cta flex h-[60px] w-full items-center justify-center gap-2.5 text-[17px] font-bold disabled:opacity-70">
               {busy ? (
-                <><span className="h-5 w-5 animate-spin rounded-full border-2 border-current border-t-transparent" /> {method === 'card' ? 'Processando pagamento…' : 'Gerando seu Pix…'}</>
+                <><span className="h-5 w-5 animate-spin rounded-full border-2 border-current border-t-transparent" /> {byCard ? 'Processando pagamento…' : 'Gerando seu Pix…'}</>
               ) : (
                 <><Lock className="h-[18px] w-[18px]" /> {t.buttonText || 'Finalizar compra'}</>
               )}

@@ -30,6 +30,8 @@ const schema = z.object({
   // ---- Woovi (OpenPix)
   WOOVI_APP_ID: z.string().optional(),
   WOOVI_API_URL: z.string().url().default('https://api.openpix.com.br'),
+  /** API da Stripe (trocada só nos testes) */
+  STRIPE_API_URL: z.string().url().default('https://api.stripe.com/v1'),
   /** Valor que você configura como "Authorization" do webhook no painel Woovi (opcional, recomendado) */
   WOOVI_WEBHOOK_SECRET: z.string().optional(),
 

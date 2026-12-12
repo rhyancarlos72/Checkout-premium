@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import express, { Router, type Request } from 'express';
 import { readEfiNotification } from '../services/efiCard.js';
 import { syncCobr, syncRec } from '../services/subscriptions.js';
-import { efiConfig, wooviConfig } from '../services/gateways.js';
+import { efiConfig, stripeConfig, wooviConfig } from '../services/gateways.js';
+import { stripe } from '../providers/index.js';
+import { verifyStripeSignature } from '../providers/stripe.js';
 import { logger, supabase } from '../lib/core.js';
 import { findOrderByCharge, syncOrderWithProvider } from '../services/orders.js';
 import { evolutionWebhookSig, handleEvolutionEvent } from '../services/waAudio.js';
@@ -122,6 +124,40 @@ webhookRouter.post('/evolution/:sig', async (req: Request, res) => {
   if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return res.status(401).json({ error: 'unauthorized' });
   res.json({ ok: true }); // responde logo: a Evolution não espera
   await handleEvolutionEvent(req.body).catch((e) => logger.warn({ err: e?.message }, 'Evento da Evolution falhou'));
+});
+
+/**
+ * Stripe: o webhook é criado sozinho pelo painel (Integrações → Stripe → Configurar webhook).
+ * Assinatura conferida com o segredo whsec_ e, mesmo assim, o status é SEMPRE reconsultado na Stripe.
+ */
+webhookRouter.post('/stripe', async (req: Request, res) => {
+  const secret = stripeConfig().webhookSecret;
+  const raw: Buffer | undefined = (req as any).rawBody;
+  if (!raw || !verifyStripeSignature(raw, req.get('stripe-signature'), secret)) {
+    await log('stripe', null, { type: req.body?.type }, 'error', 'assinatura inválida');
+    return res.status(400).json({ error: 'assinatura inválida' });
+  }
+  const ev: any = req.body ?? {};
+  res.json({ received: true }); // responde já; a reconsulta roda depois
+  const obj = ev?.data?.object ?? {};
+  try {
+    let orderId: string | null = null;
+    let ref: string | null = null;
+    if (String(ev.type).startsWith('checkout.session.')) {
+      ref = typeof obj.id === 'string' ? obj.id : null;
+      orderId = ref ? await findOrderByCharge('stripe', ref) : null;
+    } else if (ev.type === 'charge.refunded' || ev.type === 'charge.dispute.created') {
+      // estorno/contestação: acha o pedido pelo pagamento (o order_id vai no metadata do pagamento)
+      ref = typeof obj.payment_intent === 'string' ? obj.payment_intent : null;
+      orderId = ref ? await stripe.orderIdOfPaymentIntent(ref) : null;
+    }
+    if (!orderId) return log('stripe', ref, { type: ev.type }, 'ignored', 'pedido não encontrado');
+    const result = await syncOrderWithProvider(orderId);
+    await log('stripe', ref, { type: ev.type }, 'processed', result);
+  } catch (e: any) {
+    logger.error({ err: e?.message, type: ev?.type }, 'Webhook Stripe falhou');
+    await log('stripe', obj?.id ?? null, { type: ev?.type }, 'error', String(e?.message ?? e));
+  }
 });
 
 webhookRouter.post('/efi-auto', efiAutoHandler);

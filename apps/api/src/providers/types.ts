@@ -1,4 +1,4 @@
-export type ProviderName = 'woovi' | 'efi';
+export type ProviderName = 'woovi' | 'efi' | 'stripe';
 
 export interface CreateChargeInput {
   /** ID interno do pedido (UUID) — usado como correlationID/txid para idempotência */
@@ -16,6 +16,8 @@ export interface CreateChargeInput {
   method?: 'pix' | 'card';
   /** máximo de parcelas oferecidas no cartão (sem juros para o cliente) */
   cardInstallments?: number;
+  /** Stripe: para onde o cliente volta depois de pagar (ou desistir) na página da Stripe */
+  returnUrl?: string;
   /** venda de produtor: parte dele vai direto para o recebedor; a comissão fica com a Prime */
   split?: SplitSpec | null;
 }

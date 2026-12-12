@@ -8,8 +8,8 @@ import crypto from 'node:crypto';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { HttpError, isValidCnpj, isValidCpf, logger, must, onlyDigits, productCode, supabase } from '../lib/core.js';
-import { getProvider, type ProviderName } from '../providers/index.js';
-import { cardConfig, globalProvider, pixAutoConfig, pixExpiresMinutes } from './gateways.js';
+import { getProvider, stripe as stripeProvider, type ProviderName } from '../providers/index.js';
+import { cardConfig, globalProvider, pixAutoConfig, pixExpiresMinutes, stripeConfig } from './gateways.js';
 import { pixQrDataUrl } from '../lib/qr.js';
 import { emitInvoice } from './invoices.js';
 import { sendDeliveryEmail, type DeliveryItem } from './email.js';
@@ -42,7 +42,8 @@ export const createOrderSchema = z.object({
   coupon_code: z.string().trim().toUpperCase().max(40).optional().nullable(),
   tracking: z.record(z.string(), z.unknown()).optional().default({}),
   /** forma de pagamento escolhida no checkout (padrão Pix) */
-  payment_method: z.enum(['pix', 'card']).optional().default('pix'),
+  /** 'stripe' = cartão internacional (dólar, euro…) na página segura da Stripe */
+  payment_method: z.enum(['pix', 'card', 'stripe']).optional().default('pix'),
   /** cartão Efí: token gerado NO NAVEGADOR pela biblioteca oficial (o número do cartão nunca chega aqui) */
   card: z
     .object({
@@ -293,12 +294,15 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
   const fields = checkout.fields ?? {};
   const doc = onlyDigits(input.customer.document);
   // CPF não é pedido no checkout; se vier (API), só é usado quando válido
-  if (fields.phone && onlyDigits(input.customer.phone).length < 10) throw new HttpError(400, 'Telefone inválido');
+  // cliente internacional (Stripe): telefone de fora não segue o formato brasileiro, então não é obrigatório
+  if (fields.phone && input.payment_method !== 'stripe' && onlyDigits(input.customer.phone).length < 10) throw new HttpError(400, 'Telefone inválido');
 
   // produtor só vende com conta ativa e recebimento (split) liberado; a Prime vende sempre
   await assertCanSell(checkout.org_id);
   const method = input.payment_method ?? 'pix';
   const card = method === 'card' ? await cardAllowed(checkout.org_id) : null;
+  // Stripe: só produtos da Prime (a conta Stripe é da Prime; não recebe em nome de produtores)
+  const intl = method === 'stripe' ? await stripeAllowed(checkout.org_id) : null;
   if (card && onlyDigits(input.customer.document).length !== 11 && onlyDigits(input.customer.document).length !== 14) throw new HttpError(400, 'Informe um CPF válido para pagar com cartão');
   if (card?.provider === 'efi') {
     if (!input.card) throw new HttpError(400, 'Dados do cartão incompletos. Preencha o cartão novamente.');
@@ -310,11 +314,11 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
   // Pix Automático (débito mensal sozinho) só com ele ligado em Integrações; sem ele, o Clube renova pelo link todo mês
   const autoCharge = subLines.length > 0 && subscriptionsAvailable(ownerSale);
   if (subLines.length) {
-    if (card) throw new HttpError(400, 'A assinatura mensal é paga só no Pix. Escolha Pix ou desmarque a assinatura.');
+    if (card || intl) throw new HttpError(400, 'A assinatura mensal é paga só no Pix. Escolha Pix ou desmarque a assinatura.');
     if (autoCharge && !isValidCpf(doc) && !isValidCnpj(doc)) throw new HttpError(400, 'Informe seu CPF para a assinatura mensal (Pix Automático)');
   }
   // gateway: assinatura com Pix Automático → Efí; cartão → o do cartão (Super Admin); Pix → o do produtor, senão o global, senão o do checkout
-  const providerName = (autoCharge ? 'efi' : card ? card.provider : ((ownerSale ? null : (await orgInfo(checkout.org_id))?.pix_provider) ?? globalProvider() ?? checkout.provider)) as ProviderName;
+  const providerName = (autoCharge ? 'efi' : intl ? 'stripe' : card ? card.provider : ((ownerSale ? null : (await orgInfo(checkout.org_id))?.pix_provider) ?? globalProvider() ?? checkout.provider)) as ProviderName;
   // cartão Efí usa a API de Cobranças (sem certificado/chave Pix): não exige o Pix da Efí configurado
   const provider = card?.provider === 'efi' ? null : getProvider(providerName);
   const customer = await upsertCustomer(input.customer);
@@ -347,7 +351,7 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
         user_agent: meta.userAgent?.slice(0, 400) ?? null,
         // comissão da plataforma calculada no servidor e congelada no pedido (R$ 0,00 para a Prime)
         ...(await feeFieldsFor(checkout.org_id ?? null, q.lines, q.totalCents)),
-        ...(card ? { payment_method: 'card' } : {}),
+        ...(card || intl ? { payment_method: 'card' } : {}),
       })
       .select('id, number, public_token, created_at')
       .single(),
@@ -435,8 +439,10 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
           description: `Pedido #${order.number} - ${checkout.product.name}`,
           expiresInSeconds: pixExpiresMinutes() * 60, // validade real definida em Integrações (padrão 2 h)
           customer: { name: input.customer.name, email: input.customer.email, phone: input.customer.phone, document: doc || null },
-          method,
+          method: intl ? 'card' : (method as 'pix' | 'card'),
           cardInstallments: card?.maxInstallments,
+          // Stripe: depois de pagar (ou desistir) o cliente volta para a página do pedido
+          ...(intl ? { returnUrl: `${env.PUBLIC_URL}/pedido/${order.public_token}` } : {}),
           split: ownerSale ? null : await splitFor(order.id), // venda de produtor: a parte dele vai direto para o recebedor dele
         });
     if (subLines.length) await createSubscriptionForOrder({ orderId: order.id, orgId: checkout.org_id ?? null, customerId: customer.id, lines: q.lines, recId: (charge as any).recId ?? null, plan: checkout.club_plan ?? null });
@@ -479,7 +485,7 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
         discount_cents: q.discountCents,
         pix_code: charge.pixCode || null,
         pix_qr_image: qrImage,
-        payment_method: method,
+        payment_method: intl ? 'card' : method,
         card_url: charge.cardUrl ?? null,
         expires_at: expiresAt,
         paid_at: null,
@@ -640,7 +646,9 @@ async function syncOrderImpl(orderId: string): Promise<string> {
   const order: any = data;
   if (!order?.provider_charge_id) return 'not_found';
   const efiCard = order.payment_method === 'card' && order.provider === 'efi';
-  if (order.status === 'paid' && !efiCard) return 'already_paid';
+  const stripeCard = order.provider === 'stripe';
+  // cartão (Efí/Stripe): pedido pago ainda é reconsultado para descobrir estorno ou contestação
+  if (order.status === 'paid' && !efiCard && !stripeCard) return 'already_paid';
 
   let info: { status: string; paidAmountCents?: number };
   if (efiCard) {
@@ -662,6 +670,21 @@ async function syncOrderImpl(orderId: string): Promise<string> {
       return 'refused';
     }
     info = { status: c.status, paidAmountCents: c.totalCents };
+  } else if (stripeCard) {
+    // Stripe: status lido na própria Stripe com a nossa chave (o webhook só avisa)
+    const c = await stripeProvider.getStripeCharge(order.provider_charge_id);
+    if (order.status === 'paid') {
+      if (c.status === 'refunded' || c.status === 'chargeback') {
+        const { data: changed } = await supabase.from('orders').update({ status: 'refunded', error: c.status === 'chargeback' ? 'Chargeback (contestação no cartão)' : 'Estornado na Stripe' }).eq('id', orderId).eq('status', 'paid').select('id');
+        if (changed?.length) {
+          await (c.status === 'chargeback' ? recordChargeback(orderId) : recordRefund(orderId));
+          void dispatchTracking(orderId, c.status === 'chargeback' ? 'sale.chargeback' : 'sale.refunded');
+        }
+        return c.status;
+      }
+      return 'already_paid';
+    }
+    info = { status: c.status, paidAmountCents: c.paidBrlCents };
   } else {
     info = await getProvider(order.provider).getCharge(order.provider_charge_id);
   }
@@ -1070,6 +1093,21 @@ async function cardAllowed(orgId: string | null | undefined) {
 async function producerCardReady(orgId: string | null | undefined, provider: string) {
   const org = await orgInfo(orgId);
   return provider === 'efi' && Boolean(org?.card_split_enabled) && Boolean((org?.recipient as any)?.payee_code);
+}
+
+/** Stripe (cartão internacional): ligada em Integrações e só para os produtos da Prime. */
+async function stripeAllowed(orgId: string | null | undefined) {
+  const st = stripeConfig();
+  if (!st.enabled) throw new HttpError(400, 'Pagamento internacional indisponível no momento. Use o Pix.');
+  if (!(await isOwnerOrg(orgId))) throw new HttpError(400, 'Pagamento internacional indisponível para este produto. Use o Pix.');
+  return st;
+}
+
+/** Opção "Internacional" aparece no checkout? (mesma regra do servidor, sem lançar erro) */
+export async function stripeOptionFor(orgId: string | null | undefined) {
+  const st = stripeConfig();
+  if (!st.enabled || !(await isOwnerOrg(orgId))) return null;
+  return { currency: st.currency };
 }
 
 /** Cartão aparece no checkout? (mesma regra do servidor, sem lançar erro) */
