@@ -954,9 +954,10 @@ adminRouter.get('/dashboard', async (req, res) => {
     row.revenue_cents += o.total_cents;
     daily.set(d, row);
   }
-  const methods = ['woovi', 'efi'].map((p) => {
+  const methodLabel: Record<string, string> = { woovi: 'Pix · Woovi', efi: 'Pix · Efí', stripe: 'Cartão internacional · Stripe' };
+  const methods = ['woovi', 'efi', 'stripe'].map((p) => {
     const list = paid.filter((o) => o.provider === p);
-    return { method: p, label: p === 'efi' ? 'Pix · Efí' : 'Pix · Woovi', count: list.length, revenue_cents: sum(list) };
+    return { method: p, label: methodLabel[p], count: list.length, revenue_cents: sum(list) };
   });
 
   const top = new Map<string, { name: string; kind: string; number: number | null; count: number; revenue_cents: number }>();

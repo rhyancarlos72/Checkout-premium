@@ -162,7 +162,7 @@ export default function DashboardPage({ name }: { name?: string }) {
   const productName = data?.products.find((p) => p.id === productId)?.name;
   const hourly = (data?.hourly ?? []).map((h) => ({ ...h, label: `${String(h.hour).padStart(2, '0')}h`, revenue: h.revenue_cents / 100 }));
   const methods = (data?.methods ?? []).filter((m) => m.count > 0);
-  const methodColors: Record<string, string> = { woovi: '#2563eb', efi: '#06b6d4' };
+  const methodColors: Record<string, string> = { woovi: '#2563eb', efi: '#06b6d4', stripe: '#635bff' };
   const totalMethods = methods.reduce((s, m) => s + m.revenue_cents, 0);
 
   return (

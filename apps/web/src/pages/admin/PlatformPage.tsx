@@ -3,7 +3,7 @@ import { Building2, Check, History, Percent, ShieldCheck, UserPlus, Wallet, X } 
 import { useState } from 'react';
 import { Badge, Button, Card, cn, EmptyState, Field, Input, Modal, PageLoader, Select, Switch, useToast } from '@/components/ui';
 import { adminApi, ApiError } from '@/lib/api';
-import { brl, centsToInput, dateTime, parseMoney } from '@/lib/format';
+import { brl, centsToInput, dateTime, gatewayLabel, parseMoney } from '@/lib/format';
 import { PageHeader } from './AdminApp';
 
 interface Producer {
@@ -291,7 +291,7 @@ function GlobalFinance() {
         </Card>
         <Card title="Por gateway">
           {d.by_gateway.map((g) => (
-            <div key={g.gateway} className="flex items-center justify-between py-1.5 text-sm"><span>{g.gateway === 'efi' ? 'Efí Bank' : 'Woovi'}</span><span className="pv font-semibold">{brl(g.gross_cents)}</span></div>
+            <div key={g.gateway} className="flex items-center justify-between py-1.5 text-sm"><span>{g.gateway === 'efi' ? 'Efí Bank' : gatewayLabel(g.gateway)}</span><span className="pv font-semibold">{brl(g.gross_cents)}</span></div>
           ))}
         </Card>
       </div>

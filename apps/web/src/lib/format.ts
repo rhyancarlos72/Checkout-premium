@@ -6,6 +6,10 @@
 export const productCode = (n?: number | null) => (n ? String(((n * 7919 + 4523) % 9_000_000) + 1_000_000) : '');
 
 export const brl = (cents: number) => (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+/** Nome do gateway para mostrar no painel (antes: tudo que não era Efí aparecia como Woovi) */
+export const gatewayLabel = (p?: string | null) => ({ woovi: 'Woovi', efi: 'Efí', stripe: 'Stripe' })[p ?? ''] ?? (p ? p : '—');
+/** Valor na moeda estrangeira (pedido pago pela Stripe em US$/€) */
+export const foreignMoney = (cents: number, currency: string) => (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: currency.toUpperCase() });
 export const digits = (v: string) => v.replace(/\D/g, '');
 
 /**

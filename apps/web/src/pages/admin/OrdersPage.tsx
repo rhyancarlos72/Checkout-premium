@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, CreditCard, Download, Trash2, MailCheck, Mai
 import { useEffect, useState } from 'react';
 import { Badge, Button, Card, cn, EmptyState, Input, Modal, PageLoader, Select, StatusBadge, useToast } from '@/components/ui';
 import { adminApi, ApiError } from '@/lib/api';
-import { brl, dateTime, productCode } from '@/lib/format';
+import { brl, dateTime, foreignMoney, gatewayLabel, productCode } from '@/lib/format';
 import { PageHeader } from './AdminApp';
 import { useMe } from '@/lib/me';
 import { invoiceStatus } from './InvoicesCard';
@@ -221,7 +221,7 @@ function OrderDetail({ id, onClose }: { id: string; onClose: () => void }) {
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge status={o.status} />
             <MethodBadge method={o.payment_method} />
-            <Badge tone="off">{o.provider === 'efi' ? 'Efí' : 'Woovi'}</Badge>
+            <Badge tone="off">{gatewayLabel(o.provider)}</Badge>
             <span className="text-sm text-gray-500">Criado {dateTime(o.created_at)}{o.paid_at && ` · Pago ${dateTime(o.paid_at)}`}</span>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -242,6 +242,8 @@ function OrderDetail({ id, onClose }: { id: string; onClose: () => void }) {
               {o.items.map((i: any) => <div key={i.id} className="flex justify-between gap-2"><span className="pv">{i.kind === 'bump' && '⚡ '}{i.product?.number && <span className="mr-1 font-mono text-xs text-zinc-500">ID: {productCode(i.product.number)}</span>}{i.name}</span><span className="pv tabular-nums">{brl(i.price_cents)}</span></div>)}
               {o.discount_cents > 0 && <div className="flex justify-between text-emerald-700"><span>Desconto {o.coupon?.code && `(${o.coupon.code})`}</span><span className="pv">−{brl(o.discount_cents)}</span></div>}
               <div className="mt-1 flex justify-between border-t border-gray-100 pt-1 font-semibold"><span>Total</span><span className="pv">{brl(o.total_cents)}</span></div>
+              {/* comprador estrangeiro: o que ele viu e pagou na Stripe */}
+              {o.fx && o.fx.currency !== 'brl' && <div className="flex justify-between text-xs text-gray-500"><span>Cobrado na Stripe ({String(o.fx.lang ?? '').toUpperCase() || '—'})</span><span className="pv">{foreignMoney(o.fx.total, o.fx.currency)}</span></div>}
             </div>
           </div>
           <div className="rounded-xl border border-gray-200 p-4 text-sm">
