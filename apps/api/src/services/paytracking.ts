@@ -72,7 +72,9 @@ export function saleMoney(o: OrderForTracking) {
   }
   const fx0 = o.provider === 'stripe' && o.fx?.currency && o.fx.currency !== 'brl' && Number(o.fx.total) > 0 ? o.fx : null;
   // mesma moeda escolhida: o total é o que a Stripe cobrou (se diferente do calculado, vale o cobrado)
-  const fx = fx0 && paidCur === fx0.currency!.toUpperCase() && Number(t.paid_amount_minor) !== Number(fx0.total) ? { ...fx0, total: Number(t.paid_amount_minor), lines: [] } : fx0;
+  // (fx guarda "centavos" até no peso chileno/guarani; a Stripe guarda sem centavos: compara na mesma escala)
+  const paidCents = fx0 && paidCur ? Number(t.paid_amount_minor) * 10 ** (2 - stripeExponent(paidCur)) : 0;
+  const fx = fx0 && paidCur === fx0.currency!.toUpperCase() && paidCents !== Number(fx0.total) ? { ...fx0, total: paidCents, lines: [] } : fx0;
   if (!fx) return { foreign: false, value: brl, currency: 'BRL', price: (i: { price_cents: number }) => Number((i.price_cents / 100).toFixed(2)) };
   const lines = fx.lines ?? [];
   const sumBrl = o.items.reduce((s, i) => s + i.price_cents, 0) || 1;

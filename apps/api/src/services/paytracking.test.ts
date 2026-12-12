@@ -165,6 +165,12 @@ describe('moeda cobrada pela Stripe (qualquer moeda)', () => {
     expect(same.products.map((x: any) => x.price)).toEqual([9.17, 1.83]);
     expect(buildPayload({ ...base, tracking: { paid_currency: 'USD', paid_amount_minor: 1150 } } as any, 'sale.approved')).toMatchObject({ value: 11.5, currency: 'USD' });
   });
+  it('checkout em peso chileno (moeda local): fx em "centavos", Stripe sem centavos → mesmo valor, linhas mantidas', () => {
+    const clp = { ...base, fx: { currency: 'clp', lang: 'es', total: 1_000_000, lines: [{ name: 'Pack', cents: 840_000, kind: 'main', bump_id: null }, { name: 'Bono', cents: 160_000, kind: 'bump', bump_id: 'b1' }] } };
+    const p = buildPayload({ ...clp, tracking: { paid_currency: 'CLP', paid_amount_minor: 10_000 } } as any, 'sale.approved');
+    expect(p).toMatchObject({ value: 10000, currency: 'CLP' });
+    expect(p.products.map((x: any) => x.price)).toEqual([8400, 1600]);
+  });
   it('sem o dado da Stripe (pedido antigo) continua na moeda escolhida; Pix nunca usa esse campo', () => {
     expect(buildPayload({ ...base, tracking: {} } as any, 'sale.approved')).toMatchObject({ value: 11, currency: 'USD' });
     expect(buildPayload({ ...order, tracking: { paid_currency: 'MXN', paid_amount_minor: 100 } } as any, 'sale.approved')).toMatchObject({ value: 29.9, currency: 'BRL' });
