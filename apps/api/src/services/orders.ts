@@ -315,7 +315,7 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
   const fxTotals = intl ? orderFx(checkout, q.lines, q.discountCents, cur) : null;
   if (intl && !fxTotals) throw new HttpError(400, 'Moeda indisponível no momento. Escolha outra moeda.');
   // lines = cada item com o valor na moeda (a página do pedido mostra igual ao checkout)
-  const fx = fxTotals ? { currency: cur, lang: input.lang ?? null, subtotal: fxTotals.subtotal, discount: fxTotals.discount, total: fxTotals.total, lines: q.lines.map((l, i) => ({ name: bumpName(checkout, l, input.lang), cents: fxTotals.items[i] })) } : null;
+  const fx = fxTotals ? { currency: cur, lang: input.lang ?? null, subtotal: fxTotals.subtotal, discount: fxTotals.discount, total: fxTotals.total, lines: q.lines.map((l, i) => ({ name: bumpName(checkout, l, input.lang), cents: fxTotals.items[i], kind: l.kind, bump_id: l.bump_id ?? null })) } : null;
   if (card && onlyDigits(input.customer.document).length !== 11 && onlyDigits(input.customer.document).length !== 14) throw new HttpError(400, 'Informe um CPF válido para pagar com cartão');
   if (card?.provider === 'efi') {
     if (!input.card) throw new HttpError(400, 'Dados do cartão incompletos. Preencha o cartão novamente.');
@@ -706,6 +706,11 @@ async function syncOrderImpl(orderId: string): Promise<string> {
         return c.status;
       }
       return 'already_paid';
+    }
+    // país de quem pagou (cobrança/cartão na Stripe): vai para a PayTracking/Meta na venda aprovada
+    if (c.status === 'paid' && c.country) {
+      const { data: cur } = await supabase.from('orders').select('tracking').eq('id', orderId).maybeSingle();
+      await supabase.from('orders').update({ tracking: { ...((cur as any)?.tracking ?? {}), pay_country: c.country } }).eq('id', orderId);
     }
     info = { status: c.status, paidAmountCents: c.paidBrlCents };
   } else {

@@ -34,6 +34,36 @@ export interface OrderForTracking {
   customer_id?: string | null;
   customer: { name: string; email: string; phone: string | null; document: string | null } | null;
   items: { kind: string; name: string; price_cents: number; product_id: string | null; bump_id: string | null; product?: { number: number | null } | null }[];
+  /** compra internacional: valores na moeda que o comprador pagou (US$/€), idioma e linhas */
+  fx?: { currency?: string; lang?: string | null; total?: number; lines?: { name: string; cents: number; kind?: string; bump_id?: string | null }[] } | null;
+}
+
+/** País pelo idioma/moeda escolhidos no checkout: só quando o IP não disse o país de uma compra internacional. */
+function countryFromChoice(fx: OrderForTracking['fx']) {
+  const cur = fx?.currency;
+  if (fx?.lang === 'es' && cur === 'eur') return 'ES';
+  if (fx?.lang === 'en' && cur === 'usd') return 'US';
+  return null;
+}
+
+/**
+ * Valores da venda na moeda que o comprador pagou: compra internacional (Stripe) vai em US$/€
+ * (a Meta converte para a moeda da conta de anúncios); Pix continua em reais.
+ * price(i) = preço de cada item na mesma moeda (linha gravada no pedido; pedidos antigos: proporcional).
+ */
+export function saleMoney(o: OrderForTracking) {
+  const brl = Number((o.total_cents / 100).toFixed(2));
+  const fx = o.provider === 'stripe' && o.fx?.currency && o.fx.currency !== 'brl' && Number(o.fx.total) > 0 ? o.fx : null;
+  if (!fx) return { foreign: false, value: brl, currency: 'BRL', price: (i: { price_cents: number }) => Number((i.price_cents / 100).toFixed(2)) };
+  const lines = fx.lines ?? [];
+  const sumBrl = o.items.reduce((s, i) => s + i.price_cents, 0) || 1;
+  const sumFx = lines.reduce((s, l) => s + (Number(l.cents) || 0), 0) || Number(fx.total);
+  const price = (i: { kind: string; bump_id: string | null; price_cents: number }) => {
+    const l = lines.find((x) => x.kind && x.kind === i.kind && (i.kind === 'main' || x.bump_id === i.bump_id));
+    const cents = l ? Number(l.cents) : Math.round((i.price_cents / sumBrl) * sumFx);
+    return Number((cents / 100).toFixed(2));
+  };
+  return { foreign: true, value: Number((Number(fx.total) / 100).toFixed(2)), currency: fx.currency!.toUpperCase(), price };
 }
 
 const code = (i?: { product?: { number: number | null } | null }) => productCode(i?.product?.number ?? null);
@@ -58,7 +88,8 @@ export function buildPayload(o: OrderForTracking, event: PayTrackingEvent) {
 
   const [first, ...rest] = (o.customer?.name ?? '').trim().split(/\s+/);
   const main = o.items.find((i) => i.kind === 'main');
-  const value = Number((o.total_cents / 100).toFixed(2));
+  const money = saleMoney(o);
+  const value = money.value;
 
   return {
     event,
@@ -69,7 +100,10 @@ export function buildPayload(o: OrderForTracking, event: PayTrackingEvent) {
     transaction_id: o.id,
     order_number: o.number,
     value,
-    currency: 'BRL',
+    currency: money.currency,
+    // compra internacional: quanto vale em reais (o que entra no caixa) e o idioma do comprador
+    value_brl: Number((o.total_cents / 100).toFixed(2)),
+    language: money.foreign ? (o.fx?.lang ?? null) : 'pt',
     event_source_url: t.page_url || (o.checkout_slug ? `${env.PUBLIC_URL}/checkout?produto_id=${o.checkout_slug}` : env.PUBLIC_URL),
     // ID do produto = o mesmo ID de 7 dígitos do painel (ex.: 8939361). É ele que a PayTracking
     // compara com "IDs de produto deste pixel" para saber em qual pixel registrar a venda.
@@ -87,7 +121,7 @@ export function buildPayload(o: OrderForTracking, event: PayTrackingEvent) {
       kind: i.kind,
       name: i.name,
       quantity: 1,
-      price: Number((i.price_cents / 100).toFixed(2)),
+      price: money.price(i),
     })),
     // padrão de e-commerce da Meta (Purchase/InitiateCheckout)
     content_ids: codes,
@@ -96,7 +130,7 @@ export function buildPayload(o: OrderForTracking, event: PayTrackingEvent) {
     content_category: t.content_category ?? null,
     audio_id: t.wa_audio_id ?? null,
     num_items: o.items.length,
-    contents: o.items.map((i) => ({ id: code(i) || i.product_id || i.bump_id || '', quantity: 1, item_price: Number((i.price_cents / 100).toFixed(2)) })),
+    contents: o.items.map((i) => ({ id: code(i) || i.product_id || i.bump_id || '', quantity: 1, item_price: money.price(i) })),
     event_time: Math.floor(Date.now() / 1000),
     created_at: o.created_at,
     customer: {
@@ -107,7 +141,9 @@ export function buildPayload(o: OrderForTracking, event: PayTrackingEvent) {
       phone, // com 55 (a Meta exige o código do país)
       phone_raw: o.customer?.phone ?? null,
       document: o.customer?.document ?? null,
-      country: (t.geo_country || 'BR').toUpperCase(),
+      // país: 1º o da Stripe (cobrança/cartão de quem pagou, só existe na venda aprovada); 2º pelo IP;
+      // sem os dois: Pix = BR, compra internacional = país do idioma/moeda escolhidos (ou nada)
+      country: (t.pay_country || t.geo_country || (money.foreign ? countryFromChoice(o.fx) : 'BR'))?.toUpperCase() ?? null,
       city: t.geo_city ?? null,
       state: t.geo_state ?? null,
       zip: t.geo_zip ?? null,

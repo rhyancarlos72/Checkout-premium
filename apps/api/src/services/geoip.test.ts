@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { geoFromIp, geoTrackingFromIp, loadGeoDb } from './geoip.js';
+import { countryFromIp, geoFromIp, geoTrackingFromIp, loadCountryDb, loadGeoDb } from './geoip.js';
 
 describe('cidade/estado pelo IP (base local, só Brasil)', () => {
   it('base carrega e tem cidades do Brasil inteiro', () => {
@@ -16,8 +16,20 @@ describe('cidade/estado pelo IP (base local, só Brasil)', () => {
   });
   it('fora do Brasil, IP interno ou inválido: nada (não inventa localização)', () => {
     for (const ip of ['8.8.8.8', '2001:4860:4860::8888', '10.0.0.1', '127.0.0.1', '::1', 'abc', '', null, '999.1.1.1', '1:2:3']) expect(geoFromIp(ip as any)).toBeNull();
-    expect(geoTrackingFromIp('8.8.8.8')).toEqual({});
+    expect(geoTrackingFromIp('10.0.0.1')).toEqual({});
     expect(geoTrackingFromIp('187.10.20.77')).toEqual({ geo_country: 'BR', geo_city: 'Maua', geo_state: 'sp' });
+  });
+  it('país pelo IP no mundo inteiro (vendas de fora): só o país, sem cidade', () => {
+    const d = loadCountryDb()!;
+    expect(d.codes.length).toBeGreaterThan(200);
+    expect(countryFromIp('8.8.8.8')).toBe('US');
+    expect(countryFromIp('2001:4860:a00::1')).toBe('US'); // IPv6
+    expect(countryFromIp('80.58.61.250')).toBe('ES'); // Telefónica (Espanha)
+    expect(countryFromIp('2a02:9130::1')).toBe('ES'); // IPv6 de operadora espanhola
+    expect(countryFromIp('187.10.20.77')).toBe('BR');
+    for (const ip of ['10.0.0.1', '127.0.0.1', '::1', 'abc', '', null]) expect(countryFromIp(ip as any)).toBeNull();
+    expect(geoTrackingFromIp('8.8.8.8')).toEqual({ geo_country: 'US' });
+    expect(geoTrackingFromIp('80.58.61.250')).toEqual({ geo_country: 'ES' });
   });
   it('consulta rápida', () => {
     const t = performance.now();

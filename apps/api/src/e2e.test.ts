@@ -103,7 +103,7 @@ const fake = http.createServer((req, res) => {
       if (req.method === 'GET' && pd && stripeIntents.has(pd[1])) {
         const p = stripeIntents.get(pd[1])!;
         const meta = Object.fromEntries([...p.form.entries()].filter(([k]) => k.startsWith('metadata[')).map(([k, v]) => [k.slice(9, -1), v]));
-        return json(200, { id: pd[1], status: p.status, amount: Number(p.form.get('amount')), amount_received: p.amount_received, currency: p.form.get('currency'), metadata: meta, last_payment_error: p.error ? { message: p.error } : null, latest_charge: { refunded: Boolean(p.refunded), disputed: Boolean(p.disputed) } });
+        return json(200, { id: pd[1], status: p.status, amount: Number(p.form.get('amount')), amount_received: p.amount_received, currency: p.form.get('currency'), metadata: meta, last_payment_error: p.error ? { message: p.error } : null, latest_charge: { refunded: Boolean(p.refunded), disputed: Boolean(p.disputed), payment_method_details: { card: { country: 'ES' } } } });
       }
       const pm = path.match(/^\/payment_intents\/pi_(.+)$/);
       if (req.method === 'GET' && pm) {
@@ -1786,6 +1786,12 @@ describe('marketplace multiusuário', () => {
     expect(await send({ type: 'payment_intent.succeeded', data: { object: { id: oEm.provider_charge_id } } }, secret3)).toBe(200);
     await settle();
     expect(oEm.status).toBe('paid');
+    // venda aprovada: país de quem pagou vem da Stripe (cartão emitido na Espanha), não do IP brasileiro do teste;
+    // valor e moeda vão como o comprador pagou (US$), com os reais em campo extra
+    expect(oEm.tracking.pay_country).toBe('ES');
+    const ptEm = ptCalls.filter((c) => c.body?.transaction_id === oEm.id);
+    expect(ptEm.find((c) => c.event === 'sale.approved')!.body).toMatchObject({ currency: 'USD', value: oEm.fx.total / 100, value_brl: oEm.total_cents / 100, language: 'en', customer: { country: 'ES' } });
+    expect(ptEm.find((c) => c.event === 'sale.pending')!.body).toMatchObject({ currency: 'USD', customer: { country: 'BR' } }); // antes de pagar: país pelo IP
     // estorno da cobrança direta → pedido estornado
     pi.refunded = true;
     expect(await send({ type: 'charge.refunded', data: { object: { id: 'ch_9', payment_intent: oEm.provider_charge_id } } }, secret3)).toBe(200);
@@ -1983,7 +1989,7 @@ describe('marketplace multiusuário', () => {
     expect(geo(await page('/checkout?produto_id=8931442'))).toEqual({ ct: 'Belo Horizonte', st: 'mg', country: 'BR' });
     expect(geo(await page('/pedido/abc'))).toMatchObject({ ct: 'Belo Horizonte' });
     expect(geo(await page('/admin'))).toBeNull();
-    expect(geo(await page('/checkout?produto_id=8931442', { 'X-Forwarded-For': '8.8.8.8' }))).toBeNull(); // fora do Brasil: nada
+    expect(geo(await page('/checkout?produto_id=8931442', { 'X-Forwarded-For': '8.8.8.8' }))).toEqual({ ct: null, st: null, country: 'US' }); // fora do Brasil: só o país
     expect(geo(await page('/checkout?produto_id=8931442', { 'cf-ipcity': 'Curitiba', 'cf-region-code': 'PR' }))).toMatchObject({ ct: 'Curitiba', st: 'PR' });
   });
   it('página do Pix aberta pelo link: pedido já vem no HTML (sem esperar a API) e o código da página baixa junto', async () => {

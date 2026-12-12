@@ -57,6 +57,7 @@ const getDb = () => (db === undefined ? (db = loadGeoDb()) : db);
 /** Carrega a base já na subida do servidor (a primeira visita não espera a leitura do arquivo). */
 export function warmGeoDb() {
   getDb();
+  getCountryDb();
 }
 
 function parseV4(ip: string): number | null {
@@ -114,10 +115,76 @@ export function geoFromIp(ip: string | null | undefined): IpGeo | null {
   return { city, state, country: 'BR' };
 }
 
-/** Campos de rastreamento (geo_*) pelo IP, no mesmo formato dos cabeçalhos da CDN. */
+// ------------------------------------------------------------------ país pelo IP (mundo inteiro)
+/**
+ * País do visitante pelo IP (data/geo-country.bin, "IP to Country Lite" da DB-IP, CC BY 4.0).
+ * Usado nas vendas de fora do Brasil: a base acima só tem cidades brasileiras.
+ */
+interface CountryDb {
+  codes: string[];
+  v4: Uint32Array;
+  v4i: Uint8Array;
+  v6: BigUint64Array;
+  v6i: Uint8Array;
+}
+let cdb: CountryDb | null | undefined;
+
+export function loadCountryDb(file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../data/geo-country.bin')): CountryDb | null {
+  try {
+    const buf = fs.readFileSync(file);
+    if (buf.toString('ascii', 0, 6) !== 'GEOCC1') return null;
+    const jl = buf.readUInt32LE(6);
+    const meta = JSON.parse(buf.toString('utf8', 10, 10 + jl)) as { codes: string[]; v4: number; v6: number };
+    let off = 10 + jl;
+    const take = (bytes: number) => {
+      const ab = new ArrayBuffer(bytes);
+      new Uint8Array(ab).set(buf.subarray(off, off + bytes));
+      off += bytes;
+      return ab;
+    };
+    const v4 = new Uint32Array(take(meta.v4 * 4));
+    const v4i = new Uint8Array(take(meta.v4));
+    const v6 = new BigUint64Array(take(meta.v6 * 8));
+    const v6i = new Uint8Array(take(meta.v6));
+    return { codes: meta.codes, v4, v4i, v6, v6i };
+  } catch {
+    return null;
+  }
+}
+const getCountryDb = () => (cdb === undefined ? (cdb = loadCountryDb()) : cdb);
+
+/** Sigla do país (ES, US, BR…) pelo IP; IP interno, inválido ou desconhecido: null. */
+export function countryFromIp(ip: string | null | undefined): string | null {
+  if (!ip) return null;
+  const d = getCountryDb();
+  if (!d) return null;
+  let addr = ip.trim().replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+  const mapped = addr.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+  if (mapped) addr = mapped[1];
+  let idx = 255;
+  const v4 = parseV4(addr);
+  if (v4 !== null) {
+    const i = search(d.v4, v4);
+    if (i >= 0) idx = d.v4i[i];
+  } else {
+    const v6 = parseV6Prefix(addr);
+    if (v6 === null) return null;
+    const i = search(d.v6, v6);
+    if (i >= 0) idx = d.v6i[i];
+  }
+  return d.codes[idx] ?? null;
+}
+
+/**
+ * Campos de rastreamento (geo_*) pelo IP, no mesmo formato dos cabeçalhos da CDN.
+ * Brasil: país + cidade + UF. Fora do Brasil: só o país.
+ */
 export function geoTrackingFromIp(ip: string | null | undefined): Record<string, string> {
   const g = geoFromIp(ip);
-  if (!g) return {};
+  if (!g) {
+    const c = countryFromIp(ip);
+    return c ? { geo_country: c } : {};
+  }
   const out: Record<string, string> = { geo_country: g.country };
   if (g.city) out.geo_city = g.city;
   if (g.state) out.geo_state = g.state;

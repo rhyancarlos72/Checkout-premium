@@ -90,3 +90,45 @@ describe('código curto do pedido', () => {
     expect(parseShortOrderCode('abc')).toBeNull();
   });
 });
+
+describe('venda internacional: moeda real e país do comprador', () => {
+  const intl = {
+    ...order,
+    provider: 'stripe',
+    total_cents: 4990 + 991,
+    tracking: { ...order.tracking, geo_city: undefined, geo_state: undefined, geo_zip: undefined, geo_country: 'ES' },
+    customer: { name: 'Ana García', email: 'ana@x.es', phone: null, document: null },
+    items: [
+      { kind: 'bump', name: 'Bônus', price_cents: 991, product_id: 'uuid-bump', bump_id: 'b1', product: { number: 1003 } },
+      { kind: 'main', name: 'Pack', price_cents: 4990, product_id: 'uuid-main', bump_id: null, product: { number: 1002 } },
+    ],
+    fx: { currency: 'eur', lang: 'es', total: 1027, lines: [{ name: 'Pack', cents: 849, kind: 'main', bump_id: null }, { name: 'Bono', cents: 178, kind: 'bump', bump_id: 'b1' }] },
+  };
+  it('valor e moeda que a pessoa pagou (€), preço de cada item na mesma moeda, reais em campo extra', () => {
+    const p = buildPayload(intl as any, 'sale.approved');
+    expect(p).toMatchObject({ value: 10.27, currency: 'EUR', value_brl: 59.81, language: 'es' });
+    expect(p.products.map((x: any) => [x.kind, x.price])).toEqual([['bump', 1.78], ['main', 8.49]]);
+    expect(p.contents.map((x: any) => x.item_price)).toEqual([1.78, 8.49]);
+    expect(p.customer).toMatchObject({ country: 'ES', city: null, state: null, phone: null });
+  });
+  it('venda aprovada: país da Stripe (cobrança/cartão) vale mais que o IP', () => {
+    const paid = { ...intl, tracking: { ...intl.tracking, geo_country: 'FR', pay_country: 'ES' } };
+    expect(buildPayload(paid as any, 'sale.approved').customer.country).toBe('ES');
+  });
+  it('sem país pelo IP: usa o idioma/moeda escolhidos (es + € = ES); nunca "BR" numa venda de fora', () => {
+    const noGeo = { ...intl, tracking: { fbp: 'x' } };
+    expect(buildPayload(noGeo as any, 'sale.approved').customer.country).toBe('ES');
+    expect(buildPayload({ ...noGeo, fx: { ...intl.fx, lang: 'en', currency: 'usd' } } as any, 'sale.approved').customer.country).toBe('US');
+    expect(buildPayload({ ...noGeo, fx: { ...intl.fx, lang: 'es', currency: 'usd' } } as any, 'sale.approved').customer.country).toBeNull();
+  });
+  it('pedido antigo sem kind nas linhas: preço proporcional; Pix continua em reais e BR', () => {
+    const old = { ...intl, fx: { currency: 'usd', lang: 'en', total: 1100, lines: [{ name: 'Pack', cents: 913 }, { name: 'Bonus', cents: 187 }] } };
+    const p = buildPayload(old as any, 'sale.approved');
+    expect(p.currency).toBe('USD');
+    expect(p.value).toBe(11);
+    expect(p.products.map((x: any) => x.price)).toEqual([1.82, 9.18]);
+    const pix = buildPayload({ ...order, tracking: {} } as any, 'sale.approved');
+    expect(pix).toMatchObject({ value: 29.9, currency: 'BRL', value_brl: 29.9, language: 'pt' });
+    expect(pix.customer.country).toBe('BR');
+  });
+});

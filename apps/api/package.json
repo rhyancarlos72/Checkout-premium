@@ -8,7 +8,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:browser": "BROWSER_E2E=1 vitest run src/browser.e2e.test.ts --silent=false",
-    "geo:build": "node scripts/build-geo-br.mjs"
+    "geo:build": "node scripts/build-geo-br.mjs",
+    "geo:country": "node scripts/build-geo-country.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",

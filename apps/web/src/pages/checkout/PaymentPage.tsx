@@ -316,7 +316,11 @@ export default function PaymentPage() {
     } catch {
       /* ignore */
     }
-    pixel('Purchase', { value: order.total_cents / 100, currency: 'BRL', content_type: 'product', content_ids: order.content_ids ?? [], num_items: order.items.length, contents: order.items.map((i, idx) => ({ id: order.content_ids?.[idx] ?? i.name, quantity: 1, item_price: i.price_cents / 100 })), ...(order.content_category ? { content_category: order.content_category, audio_id: order.audio_id ?? undefined } : {}) }, order.purchase_event_id ?? undefined);
+    // compra internacional: valor e moeda que o comprador pagou (US$/€), os mesmos enviados à PayTracking
+    const fxp = order.intl && order.intl.currency !== 'brl' && order.intl.total > 0 ? order.intl : null;
+    const brlSum = order.items.reduce((n, i) => n + i.price_cents, 0) || 1;
+    const itemPrice = (cents: number) => (fxp ? Math.round((cents / brlSum) * fxp.total) : cents) / 100;
+    pixel('Purchase', { value: (fxp ? fxp.total : order.total_cents) / 100, currency: fxp ? fxp.currency.toUpperCase() : 'BRL', content_type: 'product', content_ids: order.content_ids ?? [], num_items: order.items.length, contents: order.items.map((i, idx) => ({ id: order.content_ids?.[idx] ?? i.name, quantity: 1, item_price: itemPrice(i.price_cents) })), ...(order.content_category ? { content_category: order.content_category, audio_id: order.audio_id ?? undefined } : {}) }, order.purchase_event_id ?? undefined);
   }, [order?.status, order?.total_cents, order?.purchase_event_id, token]);
 
   async function copy() {

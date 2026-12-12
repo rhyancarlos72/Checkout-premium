@@ -114,7 +114,7 @@ export interface PixelUser {
   externalId?: string | null;
 }
 /** Cidade/estado do visitante calculados no servidor pelo IP (bloco JSON no HTML; nada é consultado fora). */
-let geoCache: { ct?: string; st?: string } | undefined;
+let geoCache: { ct?: string; st?: string; country?: string } | undefined;
 function visitorGeo() {
   if (geoCache) return geoCache;
   geoCache = {};
@@ -124,6 +124,8 @@ function visitorGeo() {
     const clean = (v: unknown) => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
     if (clean(g.ct)) geoCache.ct = clean(g.ct);
     if (clean(g.st).length === 2) geoCache.st = clean(g.st);
+    // país pelo IP (calculado no servidor): vale para compradores de qualquer país
+    if (clean(g.country).length === 2) geoCache.country = clean(g.country);
   } catch {
     /* sem localização: segue sem */
   }

@@ -352,10 +352,10 @@ export function createApp() {
           /* pedido inexistente ou banco lento: a página busca pela API como antes */
         }
       }
-      // cidade/estado do visitante para a correspondência avançada do Pixel (PageView, InitiateCheckout, Purchase)
+      // país/cidade/estado do visitante para a correspondência avançada do Pixel (PageView, InitiateCheckout, Purchase)
       if (/^\/(checkout|c\/|pedido\/|oferta\/|loja)/.test(req.path)) {
         const g = { ...geoTrackingFromIp(clientIp(req as any)), ...geoFromHeaders(req.headers as any) };
-        if (g.geo_city || g.geo_state) {
+        if (g.geo_city || g.geo_state || g.geo_country) {
           const geo = JSON.stringify({ ct: g.geo_city ?? null, st: g.geo_state ?? null, country: g.geo_country ?? null }).replace(/</g, '\\u003c');
           body = body.replace('<div id="root"></div>', `<div id="root"></div>\n    <script type="application/json" id="ck-geo">${geo}</script>`);
         }

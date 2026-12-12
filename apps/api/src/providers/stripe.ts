@@ -63,6 +63,16 @@ export function verifyStripeSignature(rawBody: Buffer | string, header: string |
 
 export type StripeChargeStatus = 'pending' | 'paid' | 'expired' | 'failed' | 'refunded' | 'chargeback' | 'unknown';
 
+/**
+ * País de quem pagou, dito pela própria Stripe: endereço de cobrança (quando a carteira/cartão informa)
+ * ou o país do banco que emitiu o cartão. Mais confiável que o IP para a venda aprovada.
+ */
+export function chargeCountry(ch: any): string | null {
+  const c = ch?.billing_details?.address?.country || ch?.payment_method_details?.card?.country || null;
+  return typeof c === 'string' && /^[A-Za-z]{2}$/.test(c) ? c.toUpperCase() : null;
+}
+type StripeChargeResult = { status: StripeChargeStatus; paidBrlCents?: number; reason?: string; country?: string | null };
+
 export class StripeProvider implements PixProvider {
   readonly name = 'stripe' as const;
 
@@ -151,7 +161,7 @@ export class StripeProvider implements PixProvider {
    * Status completo da cobrança (pago, estornado, contestado…), lido na Stripe.
    * Moeda estrangeira: confere o valor pago contra o esperado e devolve o total em reais do pedido.
    */
-  async getStripeCharge(sessionId: string): Promise<{ status: StripeChargeStatus; paidBrlCents?: number; reason?: string }> {
+  async getStripeCharge(sessionId: string): Promise<StripeChargeResult> {
     if (sessionId.startsWith('pi_')) return this.getPaymentIntentCharge(sessionId);
     const s = await this.call<any>(`/checkout/sessions/${encodeURIComponent(sessionId)}?expand[]=payment_intent.latest_charge`);
     const ch = s?.payment_intent?.latest_charge;
@@ -161,8 +171,8 @@ export class StripeProvider implements PixProvider {
       const expected = Number(s.metadata?.amount_expected);
       const brl = Number(s.metadata?.total_brl_cents);
       // pago na moeda escolhida: o valor tem que bater com o que pedimos (amount_total é o valor ANTES de conversões da Stripe)
-      if (String(s.currency) === String(s.metadata?.currency_expected) && Number(s.amount_total) >= expected) return { status: 'paid', paidBrlCents: brl };
-      return { status: 'paid', paidBrlCents: String(s.currency) === 'brl' ? Number(s.amount_total) : 0 };
+      if (String(s.currency) === String(s.metadata?.currency_expected) && Number(s.amount_total) >= expected) return { status: 'paid', paidBrlCents: brl, country: chargeCountry(ch) };
+      return { status: 'paid', paidBrlCents: String(s.currency) === 'brl' ? Number(s.amount_total) : 0, country: chargeCountry(ch) };
     }
     if (s?.status === 'expired') return { status: 'expired' };
     const lastErr = s?.payment_intent?.last_payment_error?.message;
@@ -170,7 +180,7 @@ export class StripeProvider implements PixProvider {
   }
 
   /** Checkout transparente: status lido direto na cobrança (PaymentIntent). */
-  private async getPaymentIntentCharge(id: string): Promise<{ status: StripeChargeStatus; paidBrlCents?: number; reason?: string }> {
+  private async getPaymentIntentCharge(id: string): Promise<StripeChargeResult> {
     const pi = await this.call<any>(`/payment_intents/${encodeURIComponent(id)}?expand[]=latest_charge`);
     const ch = pi?.latest_charge;
     if (pi?.status === 'succeeded') {
@@ -178,8 +188,8 @@ export class StripeProvider implements PixProvider {
       if (ch?.refunded) return { status: 'refunded' };
       const expected = Number(pi.metadata?.amount_expected);
       // valor e moeda têm que bater com o que pedimos; senão não aprova
-      if (String(pi.currency) === String(pi.metadata?.currency_expected) && Number(pi.amount_received) >= expected) return { status: 'paid', paidBrlCents: Number(pi.metadata?.total_brl_cents) };
-      return { status: 'paid', paidBrlCents: String(pi.currency) === 'brl' ? Number(pi.amount_received) : 0 };
+      if (String(pi.currency) === String(pi.metadata?.currency_expected) && Number(pi.amount_received) >= expected) return { status: 'paid', paidBrlCents: Number(pi.metadata?.total_brl_cents), country: chargeCountry(ch) };
+      return { status: 'paid', paidBrlCents: String(pi.currency) === 'brl' ? Number(pi.amount_received) : 0, country: chargeCountry(ch) };
     }
     if (pi?.status === 'canceled') return { status: 'expired' };
     return { status: 'pending', reason: pi?.last_payment_error?.message };

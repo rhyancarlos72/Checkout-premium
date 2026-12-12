@@ -330,7 +330,9 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
     startedRef.current = true;
     setPixelUser(checkout.tracking.metaPixelId, { email: values.email, phone: values.phone, name: values.name, externalId: visitorExternalId() });
     track(checkout.slug, 'initiate_checkout');
-    pixel('InitiateCheckout', { value: checkout.price_cents / 100, currency: 'BRL', content_name: checkout.product.name, content_type: 'product', content_ids: contentIds, num_items: 1 }, eventIds.ic);
+    // compra internacional: valor e moeda que o comprador vê (US$/€), iguais aos enviados à PayTracking
+    const intlPx = foreign && cur !== 'brl';
+    pixel('InitiateCheckout', { value: (intlPx ? mainShown : checkout.price_cents) / 100, currency: intlPx ? cur.toUpperCase() : 'BRL', content_name: checkout.product.name, content_type: 'product', content_ids: contentIds, num_items: 1 }, eventIds.ic);
   };
   useEffect(() => {
     if (/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(values.email ?? '')) fireInitiate();
@@ -429,7 +431,8 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
       // Pix gerado = AddPaymentInfo (mesmo event_id enviado ao servidor → a Meta deduplica)
       // valor = total cobrado (com cupom), o mesmo que o servidor envia
       const charged = (r.order as { total_cents?: number } | undefined)?.total_cents ?? total;
-      pixel('AddPaymentInfo', { value: charged / 100, currency: 'BRL', content_type: 'product', content_ids: contentIds, payment_type: byCard ? 'credit_card' : 'pix' }, eventIds.api);
+      const intlPx = method === 'stripe' && cur !== 'brl';
+      pixel('AddPaymentInfo', { value: (intlPx ? totalShown : charged) / 100, currency: intlPx ? cur.toUpperCase() : 'BRL', content_type: 'product', content_ids: contentIds, payment_type: byCard ? 'credit_card' : 'pix' }, eventIds.api);
       navigate(`/pedido/${r.token}`);
       // cartão: segue para a página segura do gateway (o "voltar" do navegador cai na página do pedido)
       const cardUrl = (r.order as { card_url?: string | null } | undefined)?.card_url;
@@ -487,7 +490,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
       qc.setQueryData(['order', done.token], order);
       const o = order as { customer?: { name: string; email: string; phone: string | null }; external_id?: string | null; total_cents?: number };
       setPixelUser(checkout.tracking.metaPixelId, { email: o.customer?.email, phone: o.customer?.phone, name: o.customer?.name, externalId: o.external_id });
-      pixel('AddPaymentInfo', { value: (o.total_cents ?? total) / 100, currency: 'BRL', content_type: 'product', content_ids: contentIds, payment_type: 'credit_card' }, eventIds.api);
+      pixel('AddPaymentInfo', { value: (cur !== 'brl' ? totalShown : (o.total_cents ?? total)) / 100, currency: cur !== 'brl' ? cur.toUpperCase() : 'BRL', content_type: 'product', content_ids: contentIds, payment_type: 'credit_card' }, eventIds.api);
       navigate(`/pedido/${done.token}`);
     } catch (e) {
       setServerError(foreign ? tr.errPay : e instanceof ApiError ? e.message : (e as Error).message || tr.errPay);
