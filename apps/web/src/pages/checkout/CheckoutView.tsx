@@ -11,7 +11,7 @@ import { imageDims } from '@/lib/image';
 import { brl, contrastText, digits, maskDocument, maskPhone, nationalPhone, productCode } from '@/lib/format';
 import { DIAL_COUNTRIES, defaultDialCountry, fullPhone, splitPhone } from './phoneCountries';
 import { thumbProps } from '@/lib/img';
-import { collectTracking, ensureMetaCookies, initMetaPixel, pixel, setPixelUser, track, visitorCountry, visitorExternalId } from '@/lib/tracking';
+import { collectTracking, ensureMetaCookies, initMetaPixel, pixel, sessionId, setPixelUser, track, visitorCountry, visitorExternalId } from '@/lib/tracking';
 import { themeDefaults, themeStyle, usePrefersDark, type PublicCheckout } from './theme';
 import { ExitOffer } from './ExitOffer';
 import { useStripeCard } from './stripeElements';
@@ -357,6 +357,34 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   useEffect(() => {
     if (/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(values.email ?? '')) fireInitiate();
   }, [values.email]); // eslint-disable-line react-hooks/exhaustive-deps
+  // checkout internacional: guarda nome + e-mail desta visita. No cartão o pedido só nasce no clique em "Pagar";
+  // quem sair antes recebe 1 lembrete por e-mail (no idioma e na moeda dele) 1 hora depois.
+  const leadRef = useRef(''); // último enviado
+  const leadPending = useRef(''); // esperando a pessoa parar de digitar
+  const leadUrl = `/api/public/checkouts/${encodeURIComponent(checkout.slug)}/lead`;
+  const sendLead = (beacon = false) => {
+    const body = leadPending.current;
+    leadPending.current = '';
+    if (!body || body === leadRef.current) return;
+    leadRef.current = body;
+    // saindo da página: beacon (o navegador entrega mesmo com a aba fechando)
+    if (beacon && navigator.sendBeacon?.(leadUrl, new Blob([body], { type: 'application/json' }))) return;
+    fetch(leadUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {});
+  };
+  useEffect(() => {
+    if (preview || !foreign || cur === 'brl' || !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(values.email ?? '')) return;
+    leadPending.current = JSON.stringify({ session_id: sessionId(), name: (values.name ?? '').trim().slice(0, 80), email: values.email.trim(), lang, currency: cur });
+    const t = setTimeout(() => sendLead(), 1000);
+    return () => clearTimeout(t);
+  }, [values.email, values.name, cur, lang, foreign, preview]); // eslint-disable-line react-hooks/exhaustive-deps
+  // fechou a aba, trocou de app ou foi para a página do pedido antes do envio: manda na hora
+  useEffect(() => {
+    const flush = () => document.visibilityState === 'hidden' && sendLead(true);
+    const leave = () => sendLead(true);
+    document.addEventListener('visibilitychange', flush);
+    window.addEventListener('pagehide', leave);
+    return () => (document.removeEventListener('visibilitychange', flush), window.removeEventListener('pagehide', leave), sendLead(true));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const selectedBumps = checkout.bumps.filter((b) => bumps.includes(b.id));
   const subtotal = checkout.price_cents + selectedBumps.reduce((s, b) => s + b.price_cents, 0);
@@ -389,6 +417,8 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
       fireInitiate();
       void payWithStripe(getValues(), ev);
     },
+    // onde a pessoa trava no cartão (painel: funil do checkout); nunca vai dado do cartão
+    onEvent: (type, data) => !preview && track(checkout.slug, type, data ?? {}),
     // campos da Stripe não carregaram numa moeda local (conta sem essa moeda): passa para dólar e monta de novo
     onLoadError: () => {
       if (cur === 'usd' || cur === 'eur' || cur === 'brl' || !currencies.includes('usd')) return false;

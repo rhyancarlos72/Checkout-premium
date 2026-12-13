@@ -998,6 +998,13 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
     expect(order.status).toBe('paid');
     expect((await calls()).filter((c: any[]) => c[0] === 'confirm').map((c: any[]) => c[2])).toEqual(['john.card@usa.com', 'john.card@usa.com']);
     expect(errors).toEqual([]);
+    // estatística de onde trava: campos vistos, 2 cliques em pagar, 1 recusa; lead guardado para o lembrete
+    await new Promise((r) => setTimeout(r, 300));
+    const types = db.events.filter((e) => e.checkout_id === order.checkout_id && e.created_at >= order.created_at.slice(0, 10)).map((e) => e.type);
+    expect(types).toContain('card_view');
+    expect(types.filter((t) => t === 'pay_click').length).toBeGreaterThanOrEqual(2);
+    expect(db.events.some((e) => e.type === 'pay_error' && e.data.stage === 'confirm')).toBe(true);
+    expect(db.events.some((e) => e.type === 'intl_lead' && e.data.email === 'john.card@usa.com' && e.data.lang === 'en')).toBe(true);
     await ctx.close();
     delete g.value.stripe.publishableKey;
     await (await import('./services/gateways.js')).refreshGateways(true);

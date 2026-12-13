@@ -111,7 +111,7 @@ export async function marketingRoom(now = Date.now()) {
   return Math.max(0, perHour - (count ?? 0));
 }
 
-async function send(toRaw: string, subject: string, html: string, orderId: string, event: string, extras: SendExtras = {}) {
+async function send(toRaw: string, subject: string, html: string, orderId: string | null, event: string, extras: SendExtras = {}) {
   // domínio digitado errado pelo cliente (gmail.con, g.mail.com, hormail.com…): envia para o endereço certo
   const { fixEmailDomain } = await import('./emailContacts.js');
   const to = fixEmailDomain(toRaw);
@@ -373,7 +373,10 @@ export async function sendDeliveryEmail(p: DeliveryEmailInput) {
 }
 
 export interface RecoveryEmailInput {
-  orderId: string;
+  /** null = quem preencheu o checkout internacional e saiu sem clicar em pagar (não há pedido) */
+  orderId: string | null;
+  /** nome do registro no log (padrão: recovery) */
+  event?: string;
   to: string;
   name: string;
   productName: string;
@@ -470,7 +473,7 @@ ${para(`Um abraço,<br>${escapeHtml(storeName)}`)}
     headers: {
       'List-Unsubscribe': `<${unsub}>${from ? `, <mailto:${from}?subject=descadastrar>` : ''}`,
       'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-      'X-Entity-Ref-ID': p.orderId, // evita que o Gmail agrupe/oculte e-mails diferentes
+      'X-Entity-Ref-ID': p.orderId ?? crypto.randomUUID(), // evita que o Gmail agrupe/oculte e-mails diferentes
     },
   });
 }
@@ -524,14 +527,14 @@ ${para(`${t.bye}<br>${escapeHtml(c.storeName)}`)}
   ].join('\n');
 
   const from = mailConfig().from;
-  return send(p.to, t.subject(p.attempt ?? 1, c.firstRaw, p.productName), html, p.orderId, p.attempt && p.attempt > 1 ? `recovery_${p.attempt}` : 'recovery', {
+  return send(p.to, t.subject(p.attempt ?? 1, c.firstRaw, p.productName), html, p.orderId, p.event ?? (p.attempt && p.attempt > 1 ? `recovery_${p.attempt}` : 'recovery'), {
     text,
     fromName: c.storeName,
     replyTo: c.supportEmail || undefined,
     headers: {
       'List-Unsubscribe': `<${c.unsub}>${from ? `, <mailto:${from}?subject=descadastrar>` : ''}`,
       'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-      'X-Entity-Ref-ID': p.orderId,
+      'X-Entity-Ref-ID': p.orderId ?? crypto.randomUUID(),
     },
   });
 }

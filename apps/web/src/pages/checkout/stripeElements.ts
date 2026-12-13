@@ -53,6 +53,11 @@ export interface StripeCardOptions {
    * a moeda (para dólar): os campos são montados de novo; false = mostra o aviso de erro.
    */
   onLoadError?: () => boolean;
+  /**
+   * Estatística de onde a pessoa trava (campos apareceram, começou a digitar, completou, clicou em pagar, erro).
+   * Nunca leva dado do cartão: só a etapa e o código do erro da Stripe.
+   */
+  onEvent?: (type: 'card_view' | 'card_started' | 'card_complete' | 'pay_click' | 'pay_error' | 'wallet_click' | 'card_load_error', data?: Record<string, unknown>) => void;
 }
 
 /**
@@ -92,9 +97,27 @@ export function useStripeCard(o: StripeCardOptions) {
         // nome e e-mail já vêm do nosso formulário: a Stripe não pede de novo.
         // Apple Pay / Google Pay ficam no botão de 1 toque acima (não repetem aqui dentro).
         const pe = elements.create('payment', { layout: 'tabs', fields: { billingDetails: { email: 'never', name: 'never' } }, wallets: { applePay: 'never', googlePay: 'never' } });
-        pe.on('ready', () => !dead && setState('ready'));
-        pe.on('loaderror', () => {
+        const ev = (type: Parameters<NonNullable<StripeCardOptions['onEvent']>>[0], data?: Record<string, unknown>) => {
+          try {
+            cb.current.onEvent?.(type, data);
+          } catch {
+            /* estatística nunca atrapalha o pagamento */
+          }
+        };
+        let started = false;
+        let completed = false;
+        pe.on('ready', () => {
           if (dead) return;
+          setState('ready');
+          ev('card_view', { currency: o.currency });
+        });
+        pe.on('change', (e: any) => {
+          if (!started && e && !e.empty) (started = true), ev('card_started', { method: e.value?.type ?? null });
+          if (!completed && e?.complete) (completed = true), ev('card_complete', { method: e.value?.type ?? null });
+        });
+        pe.on('loaderror', (e: any) => {
+          if (dead) return;
+          ev('card_load_error', { currency: o.currency, code: e?.error?.code ?? e?.error?.type ?? null });
           if (cb.current.onLoadError?.()) setMountKey((k) => k + 1); // trocou a moeda: tenta de novo
           else setState('error');
         });
@@ -111,7 +134,10 @@ export function useStripeCard(o: StripeCardOptions) {
             const m = ev?.availablePaymentMethods ?? {};
             setWallets(Object.keys(m).filter((k) => m[k]));
           });
-          ec.on('click', (ev: any) => (cb.current.onWalletClick ? cb.current.onWalletClick(ev) : ev.resolve()));
+          ec.on('click', (x: any) => {
+            ev('wallet_click', { wallet: x?.expressPaymentType ?? null });
+            return cb.current.onWalletClick ? cb.current.onWalletClick(x) : x.resolve();
+          });
           ec.on('confirm', (ev: any) => cb.current.onWalletConfirm?.(ev));
           ec.mount(walletRef.current);
         }
@@ -143,8 +169,22 @@ export function useStripeCard(o: StripeCardOptions) {
   async function pay(getSecret: () => Promise<{ clientSecret: string; returnUrl: string; currency?: string; amount?: number }>, billing: { name: string; email: string }, walletEvent?: any): Promise<{ ok: true } | { error: string }> {
     const a = api.current;
     if (!a) return { error: '' };
+    // estatística: só a etapa e os códigos da Stripe (nada do cartão)
+    const fail = (stage: string, err?: any) => {
+      try {
+        cb.current.onEvent?.('pay_error', { stage, code: err?.code ?? null, decline_code: err?.decline_code ?? null, type: err?.type ?? null, wallet: Boolean(walletEvent) });
+      } catch {
+        /* nunca atrapalha o pagamento */
+      }
+    };
+    try {
+      cb.current.onEvent?.('pay_click', { wallet: Boolean(walletEvent), currency: o.currency });
+    } catch {
+      /* idem */
+    }
     const { error: fieldsError } = await a.elements.submit(); // campos incompletos/errados: nada é criado
     if (fieldsError) {
+      fail('fields', fieldsError);
       walletEvent?.paymentFailed?.({ reason: 'fail' });
       return { error: fieldsError.message ?? '' };
     }
@@ -152,6 +192,7 @@ export function useStripeCard(o: StripeCardOptions) {
     try {
       secret = await getSecret();
     } catch (e) {
+      fail('order');
       walletEvent?.paymentFailed?.({ reason: 'fail' }); // fecha a janela da Apple Pay / Google Pay
       throw e;
     }
@@ -160,7 +201,7 @@ export function useStripeCard(o: StripeCardOptions) {
     if (secret.currency && secret.amount && (secret.currency !== o.currency || secret.amount !== o.amount)) {
       a.elements.update({ currency: secret.currency, amount: Math.max(1, stripeUnits(secret.currency, secret.amount)) });
       const { error: again } = await a.elements.submit();
-      if (again) return { error: again.message ?? '' };
+      if (again) return fail('fields', again), { error: again.message ?? '' };
     }
     const { error, paymentIntent } = await a.stripe.confirmPayment({
       elements: a.elements,
@@ -168,7 +209,8 @@ export function useStripeCard(o: StripeCardOptions) {
       confirmParams: { return_url: returnUrl, payment_method_data: { billing_details: { name: billing.name, email: billing.email } } },
       redirect: 'if_required', // cartão aprovado volta aqui mesmo (sem sair da página)
     });
-    if (error) return { error: error.message ?? '' };
+    if (error) return fail('confirm', error), { error: error.message ?? '' };
+    if (!(paymentIntent?.status === 'succeeded' || paymentIntent?.status === 'processing' || paymentIntent?.status === 'requires_capture')) fail('confirm', { code: paymentIntent?.status ?? null });
     return paymentIntent?.status === 'succeeded' || paymentIntent?.status === 'processing' || paymentIntent?.status === 'requires_capture' ? { ok: true } : { error: '' };
   }
 

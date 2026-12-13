@@ -1782,6 +1782,33 @@ describe('marketplace multiusuário', () => {
     expect((await api('GET', '/api/public/precios?c=naoexiste')).status).toBe(404);
     p1.intl_currency = 'eur';
     (await import('./services/orders.js')).clearCheckoutCache();
+    // checkout internacional: quem preencheu e saiu sem clicar em pagar recebe 1 lembrete (idioma e moeda dele) 1 h depois
+    {
+      const lr = await import('./services/leadRecovery.js');
+      const lead = (b: Record<string, unknown>) => api('POST', '/api/public/checkouts/8931442/lead', b);
+      expect((await lead({ session_id: 'sess-lead-0001', name: 'Ana', email: 'Ana.Lead@Mx.com', lang: 'es', currency: 'mxn' })).status).toBe(204);
+      await lead({ session_id: 'sess-lead-0001', name: 'Ana Pérez', email: 'Ana.Lead@Mx.com', lang: 'es', currency: 'mxn' }); // corrigiu o nome: atualiza
+      const ev = db.events.filter((e) => e.type === 'intl_lead' && e.session_id === 'sess-lead-0001');
+      expect(ev).toHaveLength(1);
+      expect(ev[0].data).toEqual({ email: 'ana.lead@mx.com', name: 'Ana Pérez', lang: 'es', currency: 'mxn' });
+      await lead({ session_id: 'sess-lead-0002', name: 'Zé', email: 'ze.lead@x.com', lang: 'pt', currency: 'brl' }); // Brasil: não guarda
+      expect(db.events.some((e) => e.type === 'intl_lead' && e.session_id === 'sess-lead-0002')).toBe(false);
+      expect((await lead({ session_id: 'sess-lead-0003', email: 'nao-e-email', lang: 'es', currency: 'mxn' })).status).toBe(204); // inválido: ignora
+      // outra pessoa preencheu e depois clicou em pagar (o pedido pendente tem a recuperação dele): não recebe este
+      await lead({ session_id: 'sess-lead-0004', name: 'Luis', email: 'luis.lead@mx.com', lang: 'es', currency: 'mxn' });
+      expect((await intl('8931442', 'luis.lead@mx.com', { currency: 'mxn', lang: 'es' })).status).toBe(201);
+      expect(await lr.sendLeadRecoveries(Date.now())).toBe(0); // antes de 1 hora: espera
+      const later = Date.now() + 61 * 60_000;
+      await lr.sendLeadRecoveries(later);
+      // 1 e-mail (o teste não tem SMTP: fica registrada a tentativa, sem pedido)
+      expect(db.integration_logs.filter((l) => l.integration === 'email' && l.event === 'lead_recovery')).toEqual([expect.objectContaining({ order_id: null })]);
+      expect(db.events.find((e) => e.type === 'intl_lead_email' && e.session_id === 'sess-lead-0001')!.data).toMatchObject({ lang: 'es', currency: 'mxn' });
+      expect(db.events.find((e) => e.type === 'intl_lead_email' && e.session_id === 'sess-lead-0004')!.data.skipped).toBe('comprou');
+      expect(await lr.sendLeadRecoveries(later)).toBe(0); // nunca repete
+      // estatística do cartão: etapas aceitas (sem dado do cartão)
+      expect((await api('POST', '/api/public/events', { checkout_slug: '8931442', type: 'pay_error', session_id: 'sess-lead-0001', data: { stage: 'confirm', code: 'card_declined', decline_code: 'insufficient_funds' } })).status).toBe(204);
+      expect(db.events.some((e) => e.type === 'pay_error' && e.data.decline_code === 'insufficient_funds')).toBe(true);
+    }
     // conta Stripe sem peso mexicano: o pedido é refeito em dólar na hora (o comprador segue pagando)
     stripeRejectCurrencies.add('mxn');
     const mx2 = await intl('8931442', 'mx2@mx.com', { currency: 'mxn', lang: 'es' });

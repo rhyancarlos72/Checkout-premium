@@ -153,6 +153,8 @@ export async function runCoreJobs() {
     await reconcilePending();
     await expireOrders();
     await sendRecoveries();
+    // checkout internacional: quem preencheu e saiu sem clicar em pagar (1 e-mail no idioma dele)
+    await import('./leadRecovery.js').then((m) => m.sendLeadRecoveries()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'Recuperação do checkout internacional falhou'));
     await sendWhatsAppRecoveries();
     await retryDeliveries();
     await retryFailedTracking().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Reenvio de eventos falhou'));
