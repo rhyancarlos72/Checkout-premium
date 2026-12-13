@@ -17,8 +17,8 @@ export function landingCurrency(country: string | null, def: string, available: 
 }
 
 /**
- * Preço de lista (sem a "tarifa de conversión", como a linha do produto no checkout) de cada checkout, em
- * unidades da moeda (ex.: 8.69). Checkout que não vende para fora fica de fora.
+ * Preço de cada checkout igual ao do checkout (margem de conversão já embutida), em unidades da moeda
+ * (ex.: 9.13). Checkout que não vende para fora fica de fora.
  */
 export async function landingPrices(slugs: string[], country: string | null) {
   const list: { slug: string; checkout: any; opt: NonNullable<Awaited<ReturnType<typeof stripeOptionFor>>> }[] = [];
@@ -31,7 +31,7 @@ export async function landingPrices(slugs: string[], country: string | null) {
   const { opt } = list[0];
   const available = ['usd', 'eur', ...opt.local].filter((c) => c !== 'eur' || Number(opt.rates.eur) > 0);
   const cur = landingCurrency(country, String(opt.default), available);
-  const fx = { rates: opt.rates, margin: 0 };
+  const fx = { rates: opt.rates, margin: opt.margin };
   const key = cur === 'usd' ? 'price_usd_cents' : cur === 'eur' ? 'price_eur_cents' : null;
   const prices: Record<string, number> = {};
   for (const { slug, checkout } of list) {

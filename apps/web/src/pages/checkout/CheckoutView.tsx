@@ -246,11 +246,9 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const px = (brlCents: number, fixed?: number | null) => (foreign ? (toForeign(brlCents, cur, fx, fixed) ?? brlCents) : brlCents);
   const mainShown = px(checkout.price_cents, fixedKey ? stripeOption?.prices?.[fixedKey] : null);
   const bumpShown = (b: { price_cents: number; prices?: { usd?: number | null; eur?: number | null } }) => px(b.price_cents, fixedKey ? b.prices?.[fixedKey] : null);
-  // preço de tabela (sem a margem de conversão): é o que aparece em cada produto; a margem vira a linha
-  // "Tarifa de conversión de moneda" no resumo. O total cobrado continua exatamente o mesmo.
-  const pxList = (brlCents: number, fixed?: number | null) => (foreign ? (toForeign(brlCents, cur, { ...fx, margin: 0 }, fixed) ?? brlCents) : brlCents);
-  const mainList = pxList(checkout.price_cents, fixedKey ? stripeOption?.prices?.[fixedKey] : null);
-  const bumpList = (b: { price_cents: number; prices?: { usd?: number | null; eur?: number | null } }) => pxList(b.price_cents, fixedKey ? b.prices?.[fixedKey] : null);
+  // preço único (como a Hotmart): a margem de conversão já vem embutida no preço de cada produto, sem linha de taxa
+  const mainList = mainShown;
+  const bumpList = bumpShown;
   // preço "De" riscado: mantém a mesma porcentagem de desconto na outra moeda
   const cmpShown = (brlCompare: number, brlPrice: number, shownPrice: number) => (foreign && brlPrice > 0 ? Math.round((brlCompare * shownPrice) / brlPrice) : brlCompare);
   // order bump no idioma do comprador (traduzido no painel); sem tradução, o texto em português
@@ -368,9 +366,6 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const subtotalShown = mainShown + selectedBumps.reduce((s, b) => s + bumpShown(b), 0);
   const discountShown = foreign ? (discount > 0 ? Math.min(subtotalShown - 1, Math.round((subtotalShown * discount) / subtotal)) : 0) : discount;
   const totalShown = subtotalShown - discountShown;
-  // resumo internacional: subtotal pelo preço de tabela + tarifa de conversão = subtotal cobrado
-  const subtotalList = mainList + selectedBumps.reduce((s, b) => s + bumpList(b), 0);
-  const convFee = foreign ? Math.max(0, subtotalShown - subtotalList) : 0;
   // Stripe transparente: campos do cartão da Stripe dentro do checkout (com a chave publicável salva)
   const stripeCard = useStripeCard({
     pk: stripeOption?.pk,
@@ -606,13 +601,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
 
   const totals = (
     <div className="space-y-2 border-t border-ck-border pt-4 text-sm">
-      <div className="flex justify-between text-ck-muted"><span>{tr.subtotal}</span><span className="tabular-nums">{money(convFee > 0 ? subtotalList : subtotalShown)}</span></div>
-      {convFee > 0 && (
-        <div className="flex justify-between text-ck-muted" data-testid="conv-fee">
-          <span>{tr.convFee(fx.margin)}</span>
-          <span className="tabular-nums">{money(convFee)}</span>
-        </div>
-      )}
+      <div className="flex justify-between text-ck-muted"><span>{tr.subtotal}</span><span className="tabular-nums">{money(subtotalShown)}</span></div>
       {discount > 0 && <div className="flex justify-between font-medium text-emerald-600"><span>{tr.discount}</span><span className="tabular-nums">−{money(discountShown)}</span></div>}
       <div className="flex items-end justify-between pt-1">
         <span className="font-semibold">{tr.total}</span>

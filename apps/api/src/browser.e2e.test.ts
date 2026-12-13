@@ -924,7 +924,7 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
     ok('[es-MX] Stripe sem peso mexicano: campos do cartão remontados em dólar sozinhos');
   });
 
-  it('margem de conversão aparece como "Tarifa de conversión de moneda" no resumo; produto com o preço de tabela', async () => {
+  it('margem de conversão embutida no preço (sem linha de tarifa), como na Hotmart', async () => {
     const g = db.settings.find((x) => x.key === 'gateways')!;
     g.value = { ...g.value, stripe: { ...g.value.stripe, margin: 5 } };
     await (await import('./services/gateways.js')).refreshGateways(true);
@@ -933,18 +933,18 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
     const p = await ctx.newPage();
     await p.goto(`${base}/checkout?produto_id=8931442&lang=es&moeda=usd`);
     await p.getByPlaceholder('Tu nombre completo').waitFor();
-    // 19,99 ÷ 5,40 = US$ 3,71 (tabela); com 5%: US$ 3,89 → tarifa US$ 0,18
-    const fee = p.getByTestId('conv-fee').first();
-    expect(await fee.innerText()).toMatch(/Tarifa de conversión de moneda \(5%\)[\s\S]*0,18/);
+    // 19,99 ÷ 5,40 × 1,05 = US$ 3,89 no produto e no total; nenhuma linha de tarifa
+    expect(await p.getByTestId('conv-fee').count()).toBe(0);
     const body = await p.locator('body').innerText();
-    expect(body).toMatch(/3,71/);
+    expect(body).not.toMatch(/Tarifa de conversi/);
+    expect(body).not.toMatch(/3,71/);
     expect(body).toMatch(/3,89/);
     if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/tarifa-conversao.png`, fullPage: true });
     await ctx.close();
     g.value.stripe.margin = 0;
     await (await import('./services/gateways.js')).refreshGateways(true);
     (await import('./services/orders.js')).clearCheckoutCache();
-    ok('[es-MX] tarifa de conversión de moneda (5%) separada no resumo; total igual ao cobrado');
+    ok('[es-MX] margem embutida no preço do produto; sem linha de tarifa');
   });
 
   it('checkout transparente: cartão digitado no próprio checkout (campos da Stripe em inglês, US$), recusado → outro cartão → aprovado', async () => {
