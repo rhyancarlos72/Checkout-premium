@@ -120,6 +120,7 @@ export function useStripeCard(o: StripeCardOptions) {
         pe.on('ready', () => {
           if (dead) return;
           setState('ready');
+          mountWallet(); // cartão pronto: só agora carrega o botão Apple Pay / Google Pay
           // ms = tempo desde que a página abriu até o cartão ficar pronto; net = tipo de internet (4g, 3g…)
           ev('card_view', { currency: o.currency, ms: Math.round(performance.now()), net: (navigator as any).connection?.effectiveType ?? null });
         });
@@ -134,8 +135,15 @@ export function useStripeCard(o: StripeCardOptions) {
           else setState('error');
         });
         pe.mount(mountRef.current);
-        // botão Apple Pay / Google Pay: a Stripe só mostra se o aparelho tiver a carteira com cartão
-        if (walletRef.current) {
+        /**
+         * Botão Apple Pay / Google Pay: a Stripe só mostra se o aparelho tiver a carteira com cartão.
+         * Monta DEPOIS do cartão: ele baixa vários arquivos (Google, Apple, antifraude) que, em internet lenta,
+         * disputavam a conexão com os campos do cartão e atrasavam o cartão aparecer.
+         */
+        let walletOn = false;
+        function mountWallet() {
+          if (walletOn || dead || !walletRef.current) return;
+          walletOn = true;
           const ec = elements.create('expressCheckout', {
             buttonType: { applePay: 'buy', googlePay: 'buy' },
             buttonHeight: 48,

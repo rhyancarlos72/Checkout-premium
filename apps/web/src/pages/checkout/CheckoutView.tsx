@@ -879,8 +879,10 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                     {stripeCard.state === 'error' ? tr.cardLoadError : <><span className="h-4 w-4 animate-spin rounded-full border-2 border-brand border-t-transparent" /> {tr.cardLoading}</>}
                   </p>
                 )}
-                {/* Apple Pay / Google Pay: só aparece no aparelho que tem a carteira com cartão */}
-                <div ref={stripeCard.walletRef} data-testid="stripe-wallet" className={stripeCard.wallets.length ? 'mb-3' : ''} />
+                {/* Apple Pay / Google Pay: só aparece no aparelho que tem a carteira com cartão.
+                    Fica escondido até a Stripe confirmar a carteira (senão mostra 2 quadros cinza "carregando"
+                    que somem sozinhos no computador sem carteira e parecem checkout travado) */}
+                <div ref={stripeCard.walletRef} data-testid="stripe-wallet" className={stripeCard.wallets.length ? 'mb-3' : 'invisible h-0 overflow-hidden'} />
                 {stripeCard.wallets.length > 0 && (
                   <p className="mb-3 flex items-center gap-3 text-[12.5px] font-medium text-ck-muted">
                     <span className="h-px flex-1 bg-ck-border" />
