@@ -235,6 +235,7 @@ const pt = {
   errEmail: 'Digite um e-mail válido',
   errPhoneIntl: 'Número incompleto',
   errPay: 'Não foi possível iniciar o pagamento. Tente novamente.',
+  declineTip: 'Alguns bancos bloqueiam compras internacionais. Libere no app do seu banco ou tente outro cartão (cartão de crédito costuma funcionar melhor).',
   previewOnly: 'Pré-visualização: o pagamento funciona no link publicado.',
   // página do pedido
   steps: ['Dados', 'Pagamento', 'Acesso'],
@@ -323,6 +324,7 @@ const en: Dict = {
   errEmail: 'Enter a valid email',
   errPhoneIntl: 'Incomplete number',
   errPay: 'We could not start the payment. Please try again.',
+  declineTip: 'Some banks block international purchases. Enable them in your bank app or try another card (credit cards usually work best).',
   previewOnly: 'Preview: payment works on the published link.',
   steps: ['Details', 'Payment', 'Access'],
   orderId: 'Order ID',
@@ -409,6 +411,7 @@ const es: Dict = {
   errEmail: 'Escribe un correo válido',
   errPhoneIntl: 'Número incompleto',
   errPay: 'No pudimos iniciar el pago. Inténtalo de nuevo.',
+  declineTip: 'Algunos bancos bloquean las compras internacionales. Habilítalas en la app de tu banco o prueba con otra tarjeta (de crédito funciona mejor).',
   previewOnly: 'Vista previa: el pago funciona en el enlace publicado.',
   steps: ['Datos', 'Pago', 'Acceso'],
   orderId: 'Pedido ID',

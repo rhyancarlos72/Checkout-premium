@@ -542,7 +542,8 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
         const oi = (cur0.order as { intl?: { currency?: string; total?: number } } | undefined)?.intl;
         return { clientSecret: cur0.clientSecret, returnUrl: `${location.origin}/pedido/${cur0.token}`, currency: oi?.currency, amount: oi?.total };
       }, { name: v.name, email: v.email }, walletEvent);
-      if ('error' in r) return setServerError(r.error || tr.errPay); // mensagem da Stripe no idioma do comprador
+      // mensagem da Stripe no idioma do comprador; banco recusou: + dica de liberar compra internacional / outro cartão
+      if ('error' in r) return setServerError(r.declined ? `${r.error || tr.errPay} ${tr.declineTip}` : r.error || tr.errPay);
       const done = stripeOrderRef.current!;
       const order = { ...(done.order as Record<string, unknown>), stripe_client_secret: null };
       qc.setQueryData(['order', done.token], order);

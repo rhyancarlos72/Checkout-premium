@@ -29,6 +29,17 @@ function loadStripeJs(): Promise<any> {
 /** Idioma dos campos da Stripe = idioma escolhido no checkout. */
 const stripeLocale = (lang: Lang) => (lang === 'pt' ? 'pt-BR' : lang);
 
+/**
+ * Recusa do banco em que vale a dica "libere compras internacionais / tente outro cartão".
+ * Fica de fora o que a pessoa resolve sozinha no próprio cartão (saldo, validade, código, número errado).
+ */
+const OWN_FIX = new Set(['insufficient_funds', 'expired_card', 'incorrect_cvc', 'invalid_cvc', 'incorrect_number', 'invalid_number', 'invalid_expiry_month', 'invalid_expiry_year', 'incorrect_zip', 'lost_card', 'stolen_card', 'pickup_card']);
+export function bankDeclined(err: any) {
+  if (!err || err.type !== 'card_error') return false;
+  const code = String(err.decline_code || err.code || '');
+  return (err.code === 'card_declined' || Boolean(err.decline_code)) && !OWN_FIX.has(code);
+}
+
 export interface StripeCardOptions {
   /** chave publicável (pk_…); sem ela o checkout usa a página da Stripe */
   pk: string | null | undefined;
@@ -166,7 +177,7 @@ export function useStripeCard(o: StripeCardOptions) {
    * Paga: devolve { ok: true } (aprovado ou em análise) ou { error } com a mensagem da Stripe já no idioma do comprador.
    * getSecret cria (ou reaproveita) o pedido e devolve o segredo da cobrança.
    */
-  async function pay(getSecret: () => Promise<{ clientSecret: string; returnUrl: string; currency?: string; amount?: number }>, billing: { name: string; email: string }, walletEvent?: any): Promise<{ ok: true } | { error: string }> {
+  async function pay(getSecret: () => Promise<{ clientSecret: string; returnUrl: string; currency?: string; amount?: number }>, billing: { name: string; email: string }, walletEvent?: any): Promise<{ ok: true } | { error: string; declined?: boolean }> {
     const a = api.current;
     if (!a) return { error: '' };
     // estatística: só a etapa e os códigos da Stripe (nada do cartão)
@@ -209,7 +220,7 @@ export function useStripeCard(o: StripeCardOptions) {
       confirmParams: { return_url: returnUrl, payment_method_data: { billing_details: { name: billing.name, email: billing.email } } },
       redirect: 'if_required', // cartão aprovado volta aqui mesmo (sem sair da página)
     });
-    if (error) return fail('confirm', error), { error: error.message ?? '' };
+    if (error) return fail('confirm', error), { error: error.message ?? '', declined: bankDeclined(error) };
     if (!(paymentIntent?.status === 'succeeded' || paymentIntent?.status === 'processing' || paymentIntent?.status === 'requires_capture')) fail('confirm', { code: paymentIntent?.status ?? null });
     return paymentIntent?.status === 'succeeded' || paymentIntent?.status === 'processing' || paymentIntent?.status === 'requires_capture' ? { ok: true } : { error: '' };
   }

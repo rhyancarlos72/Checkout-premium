@@ -785,7 +785,8 @@ const FAKE_STRIPE_JS = `
       elements: function (e) { cardCur = e.currency; window.__stripe.push(['elements', e.amount, e.currency, e.locale]); return { create: function (t, opt) { window.__stripe.push(['create', t, t === 'payment' ? opt.wallets.applePay : opt.paymentMethods.applePay]); return t === 'payment' ? card : wallet; }, getElement: function (t) { return t === 'payment' ? card : wallet; }, update: function (u) { window.__stripe.push(['update', u.amount, u.currency]); }, submit: async function () { return via === 'applePay' || input.value ? {} : { error: { message: 'Your card number is incomplete.' } }; } }; },
       confirmPayment: async function (c) {
         window.__stripe.push(['confirm', c.clientSecret, c.confirmParams.payment_method_data.billing_details.email, via]);
-        if (via === 'card' && input.value === '4000000000000002') return { error: { message: 'Your card was declined.' } };
+        if (via === 'card' && input.value === '4000000000000002') return { error: { type: 'card_error', code: 'card_declined', decline_code: 'card_not_supported', message: 'Your card was declined.' } };
+        if (via === 'card' && input.value === '4000000000009995') return { error: { type: 'card_error', code: 'card_declined', decline_code: 'insufficient_funds', message: 'Your card has insufficient funds.' } };
         await window.__approve(c.clientSecret.split('_secret')[0]);
         return { paymentIntent: { status: 'succeeded' } };
       }
@@ -984,11 +985,18 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
     await card.fill('4000000000000002');
     await buy();
     await p.getByText('Your card was declined.').waitFor();
+    // banco recusou: dica de liberar compra internacional / outro cartão, no idioma do comprador
+    await p.getByText('Some banks block international purchases').waitFor();
     expect(db.orders.length).toBe(before + 1);
     const order = db.orders.at(-1)!;
     expect(order).toMatchObject({ provider: 'stripe', status: 'pending', fx: { currency: 'usd', total: 371, lang: 'en' } });
     expect(db.customers.find((c) => c.email === 'john.card@usa.com')!.phone).toBe('+12125551234'); // completo, com o +1
     if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/transparente-recusado.png`, fullPage: true });
+    // saldo insuficiente: a pessoa resolve no próprio cartão → sem a dica do banco
+    await card.fill('4000000000009995');
+    await buy();
+    await p.getByText('Your card has insufficient funds.').waitFor();
+    expect(await p.getByText('Some banks block international purchases').count()).toBe(0);
     // outro cartão: MESMO pedido, aprovado sem sair da página → página do pedido "aprovado" em inglês
     await card.fill('4242424242424242');
     await buy();
@@ -996,13 +1004,13 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
     await p.getByText('Payment approved!').waitFor({ timeout: 15_000 });
     expect(db.orders.length).toBe(before + 1);
     expect(order.status).toBe('paid');
-    expect((await calls()).filter((c: any[]) => c[0] === 'confirm').map((c: any[]) => c[2])).toEqual(['john.card@usa.com', 'john.card@usa.com']);
+    expect((await calls()).filter((c: any[]) => c[0] === 'confirm').map((c: any[]) => c[2])).toEqual(['john.card@usa.com', 'john.card@usa.com', 'john.card@usa.com']); // recusado, sem saldo, aprovado
     expect(errors).toEqual([]);
     // estatística de onde trava: campos vistos, 2 cliques em pagar, 1 recusa; lead guardado para o lembrete
     await new Promise((r) => setTimeout(r, 300));
     const types = db.events.filter((e) => e.checkout_id === order.checkout_id && e.created_at >= order.created_at.slice(0, 10)).map((e) => e.type);
     expect(types).toContain('card_view');
-    expect(types.filter((t) => t === 'pay_click').length).toBeGreaterThanOrEqual(2);
+    expect(types.filter((t) => t === 'pay_click').length).toBeGreaterThanOrEqual(3);
     expect(db.events.some((e) => e.type === 'pay_error' && e.data.stage === 'confirm')).toBe(true);
     expect(db.events.some((e) => e.type === 'intl_lead' && e.data.email === 'john.card@usa.com' && e.data.lang === 'en')).toBe(true);
     await ctx.close();
