@@ -259,8 +259,35 @@ async function scheduleCobr(sub: any, now: number) {
 }
 
 // ------------------------------------------------------------------ renovação pelo link
+/**
+ * Cliques simultâneos no link (toque duplo, prévia do link no WhatsApp…) chegam juntos: o segundo espera o
+ * primeiro e recebe o MESMO Pix, em vez de gerar outra cobrança.
+ */
+const renewInflight = new Map<string, Promise<string>>();
+
 /** Abre (ou reaproveita) o Pix de renovação da assinatura. Também pede a autorização do Pix Automático. */
-export async function renewalOrderFor(subId: string): Promise<string> {
+export function renewalOrderFor(subId: string): Promise<string> {
+  const running = renewInflight.get(subId);
+  if (running) return running;
+  const p = renewalOrderOnce(subId).finally(() => renewInflight.delete(subId));
+  renewInflight.set(subId, p);
+  return p;
+}
+
+/** Outro servidor criou a renovação ao mesmo tempo: espera o Pix dele ficar pronto (até ~15 s). */
+async function waitRenewalPix(orderId: string) {
+  for (let i = 0; i < 30; i++) {
+    const { data } = await supabase.from('orders').select('public_token, pix_code, status').eq('id', orderId).maybeSingle();
+    const o: any = data;
+    if (!o) return null;
+    if (o.pix_code || o.status !== 'pending') return o.public_token as string;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return null;
+}
+
+/** Exportada só para o teste dos dois servidores (sem a trava em memória). */
+export async function renewalOrderOnce(subId: string): Promise<string> {
   const { data } = await supabase.from('subscriptions').select('*, customer:customers(name, email, phone, document)').eq('id', subId).maybeSingle();
   const sub: any = data;
   if (!sub) throw new HttpError(404, 'Assinatura não encontrada');
@@ -294,14 +321,33 @@ export async function renewalOrderFor(subId: string): Promise<string> {
         .select('id, number, public_token')
         .single(),
     ) as { id: string; number: number; public_token: string };
+    // trava no banco (vale entre servidores): se outra renovação desta assinatura nasceu junto, fica só a primeira.
+    // Ainda não há Pix nesta, então apagar não deixa cobrança nenhuma solta na Efí.
+    const { data: twins } = await supabase
+      .from('orders')
+      .select('id, created_at')
+      .eq('subscription_id', sub.id)
+      .eq('kind', 'renewal')
+      .eq('status', 'pending')
+      .is('pix_code', null)
+      .gte('created_at', new Date(Date.now() - 2 * 60_000).toISOString());
+    const first = ((twins ?? []) as any[]).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id)))[0];
+    if (first && first.id !== order.id) {
+      await supabase.from('orders').delete().eq('id', order.id);
+      const token = await waitRenewalPix(first.id);
+      if (token) return token;
+      throw new HttpError(409, 'Seu Pix está sendo gerado. Abra o link de novo em alguns segundos.');
+    }
     await supabase.from('order_items').insert(lines.map((l) => ({ ...l, order_id: order.id })));
     const c = sub.customer ?? {};
     // autorização ainda válida: só o Pix do mês; sem autorização: o mesmo QR já pede a autorização de novo
     const needsAuth = pixAutoConfig().enabled && sub.rec_status !== 'APROVADA' && (isValidCpf(onlyDigits(c.document)) || isValidCnpj(onlyDigits(c.document))); // CPF inválido: Pix normal, sem falhar
     const base = sub.paid_until && new Date(sub.paid_until).getTime() + GRACE_DAYS * DAY > Date.now() ? new Date(sub.paid_until) : new Date();
+    // Pix não saiu (gateway fora do ar): marca como falho para não travar o próximo clique na espera acima
+    const fail = (e: unknown) => supabase.from('orders').update({ status: 'failed' }).eq('id', order.id).then(() => Promise.reject(e));
     const charge = needsAuth
-      ? await issueAutoCharge({ orderId: order.id, orderNumber: order.number, totalCents: sub.price_cents, description: `Mensalidade #${order.number} - ${namesOf(sub.items)}`, customer: c, monthlyCents: sub.price_cents, items: sub.items, firstDue: addMonths(base, 1) })
-      : { ...(await pixProvider.createCharge({ orderId: order.id, amountCents: sub.price_cents, description: `Mensalidade #${order.number} - ${namesOf(sub.items)}`, expiresInSeconds: pixExpiresMinutes() * 60, customer: c })), recId: null };
+      ? await issueAutoCharge({ orderId: order.id, orderNumber: order.number, totalCents: sub.price_cents, description: `Mensalidade #${order.number} - ${namesOf(sub.items)}`, customer: c, monthlyCents: sub.price_cents, items: sub.items, firstDue: addMonths(base, 1) }).catch(fail)
+      : { ...(await pixProvider.createCharge({ orderId: order.id, amountCents: sub.price_cents, description: `Mensalidade #${order.number} - ${namesOf(sub.items)}`, expiresInSeconds: pixExpiresMinutes() * 60, customer: c }).catch(fail)), recId: null };
     const qr = (await pixQrDataUrl(charge.pixCode)) ?? charge.qrImage;
     await Promise.all([
       supabase.from('orders').update({ provider_charge_id: charge.chargeId, pix_code: charge.pixCode, pix_qr_image: qr, expires_at: charge.expiresAt.toISOString(), ...(charge.recId ? { rec_id: charge.recId } : {}) }).eq('id', order.id),

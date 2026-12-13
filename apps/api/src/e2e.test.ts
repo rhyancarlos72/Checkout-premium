@@ -2320,8 +2320,23 @@ describe('marketplace multiusuário', () => {
       // renovação pelo link: link adulterado não abre; o certo gera o Pix (que pede a autorização de novo)
       expect((await fetch(`${base}/assinatura/${sub.id}?s=errado`, { redirect: 'manual' })).headers.get('location')).toBe('/');
       const link = new URL(subs.renewUrl(sub.id));
-      const go = await fetch(`${base}${link.pathname}${link.search}`, { redirect: 'manual' });
+      // dois cliques juntos (toque duplo / prévia do WhatsApp): um Pix só, os dois vão para ele
+      const renewalsBefore = db.orders.filter((x) => x.subscription_id === sub.id && x.kind === 'renewal').length;
+      const [go, go2] = await Promise.all([fetch(`${base}${link.pathname}${link.search}`, { redirect: 'manual' }), fetch(`${base}${link.pathname}${link.search}`, { redirect: 'manual' })]);
       expect(go.status).toBe(302);
+      expect(go2.headers.get('location')).toBe(go.headers.get('location'));
+      expect(db.orders.filter((x) => x.subscription_id === sub.id && x.kind === 'renewal').length).toBe(renewalsBefore + 1);
+      // dois servidores ao mesmo tempo (sem a trava em memória): a trava do banco deixa só um Pix
+      const firstRenewal = db.orders.find((x) => x.public_token === go.headers.get('location')!.split('/pedido/')[1])!;
+      const keepExp = firstRenewal.expires_at;
+      const keepRec = { rec_id: sub.rec_id, rec_status: sub.rec_status };
+      firstRenewal.expires_at = new Date(Date.now() - 60_000).toISOString(); // venceu: o próximo clique gera outro
+      const [t1, t2] = await Promise.all([subs.renewalOrderOnce(sub.id), subs.renewalOrderOnce(sub.id)]);
+      expect(t2).toBe(t1);
+      expect(db.orders.filter((x) => x.subscription_id === sub.id && x.kind === 'renewal').length).toBe(renewalsBefore + 2);
+      firstRenewal.expires_at = keepExp;
+      Object.assign(sub, keepRec, { renewal_order_id: firstRenewal.id }); // o resto do teste segue com o primeiro Pix
+      db.orders = db.orders.filter((x) => x.public_token !== t1);
       const rtoken = go.headers.get('location')!.split('/pedido/')[1];
       const ro = db.orders.find((x) => x.public_token === rtoken)!;
       expect(ro).toMatchObject({ kind: 'renewal', status: 'pending', total_cents: 990, subscription_id: sub.id, rec_id: 'RR2' });
