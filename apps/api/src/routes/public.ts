@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import express, { Router } from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { z } from 'zod';
-import { geoTrackingFromIp } from '../services/geoip.js';
+import { countryFromIp, geoTrackingFromIp } from '../services/geoip.js';
+import { landingPrices } from '../services/landingPrices.js';
 import { thumbHandler } from '../services/thumbs.js';
 import { bumpIsRecurring, bumpMonthlyCents, subscriptionsAvailable } from '../services/subscriptions.js';
 import { storeBuy, storeHome, storeProduct } from '../services/store.js';
@@ -169,6 +170,22 @@ publicRouter.post('/offers/:slug/buy', orderIpLimiter, orderLimiter, async (req,
     .parse(req.body ?? {});
   const ip = clientIp(req as any);
   res.status(201).json(await buyOffer(String(req.params.slug), body, { ip, userAgent: req.get('user-agent') ?? null, geo: { ...geoTrackingFromIp(ip), ...geoFromHeaders(req.headers as any) } }));
+});
+
+/**
+ * Preços para a página de vendas (outro site): moeda do país do visitante pelo IP, mesma conta do checkout.
+ * GET /api/public/precios?c=9366987,9359068 (&pais=MX só para testar). Dados públicos: libera para qualquer site.
+ */
+publicRouter.get('/precios', async (req, res) => {
+  res.set('Access-Control-Allow-Origin', '*');
+  const slugs = String(req.query.c ?? '').split(',').map((s) => s.trim()).filter((s) => /^[\w-]{1,40}$/.test(s)).slice(0, 5);
+  const test = String(req.query.pais ?? '').toUpperCase();
+  const country = /^[A-Z]{2}$/.test(test) ? test : countryFromIp(clientIp(req as any));
+  const data = slugs.length ? await landingPrices(slugs, country) : null;
+  // cache só no navegador do visitante (cada país tem a sua moeda)
+  res.set('Cache-Control', 'private, max-age=300');
+  if (!data) return res.status(404).json({ error: 'Sem preço internacional' });
+  res.json(data);
 });
 
 publicRouter.get('/checkouts/:slug', async (req, res) => {

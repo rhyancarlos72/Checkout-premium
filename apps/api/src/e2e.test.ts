@@ -1765,6 +1765,23 @@ describe('marketplace multiusuário', () => {
     // R$ 19,99 × 170 × 1,05 = CLP 3.568,2 → CLP 3.570; a Stripe recebe sem centavos
     expect(oCl.fx).toMatchObject({ currency: 'clp', total: 357000 });
     expect(stripeSessions.get(oCl.provider_charge_id)!.form.get('line_items[0][price_data][unit_amount]')).toBe('3570');
+    // página de vendas: preço de lista (sem a tarifa) na moeda do país do visitante, liberado para outro site
+    const lp = async (pais: string) => api('GET', `/api/public/precios?c=8931442,naoexiste&pais=${pais}`);
+    // produto com moeda fixa (euro) no painel: todos veem em euro, como no checkout
+    expect((await lp('MX')).body).toMatchObject({ currency: 'eur', prices: { '8931442': 9 } });
+    const p1 = db.products.find((x) => x.id === P1)!;
+    p1.intl_currency = 'auto'; // automático: moeda do país
+    (await import('./services/orders.js')).clearCheckoutCache();
+    const pMx = await lp('MX');
+    expect((await fetch(`${base}/api/public/precios?c=8931442`, { headers: { Origin: 'https://etiquetas.exemplo.com' } })).headers.get('access-control-allow-origin')).toBe('*');
+    expect(pMx.body).toMatchObject({ currency: 'mxn', decimals: 0, locale: 'es-MX', prices: { '8931442': 68 } }); // R$ 19,99 × 3,4 = 67,97 → 68
+    expect((await lp('CL')).body).toMatchObject({ currency: 'clp', decimals: 0, step: 10, prices: { '8931442': 3400 } });
+    expect((await lp('ES')).body).toMatchObject({ currency: 'eur', prices: { '8931442': 9 } }); // Espanha: euro (preço fixo)
+    expect((await lp('US')).body).toMatchObject({ currency: 'usd', perUsd: 1, prices: { '8931442': 3.71 } }); // 19,99 ÷ 5,40
+    expect((await lp('AR')).body.currency).toBe('usd'); // peso argentino sem cotação: dólar, como no checkout
+    expect((await api('GET', '/api/public/precios?c=naoexiste')).status).toBe(404);
+    p1.intl_currency = 'eur';
+    (await import('./services/orders.js')).clearCheckoutCache();
     // conta Stripe sem peso mexicano: o pedido é refeito em dólar na hora (o comprador segue pagando)
     stripeRejectCurrencies.add('mxn');
     const mx2 = await intl('8931442', 'mx2@mx.com', { currency: 'mxn', lang: 'es' });
