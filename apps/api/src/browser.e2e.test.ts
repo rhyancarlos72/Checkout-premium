@@ -764,7 +764,8 @@ const FAKE_STRIPE_JS = `
     window.__stripe.push(['init', pk, o.locale]);
     var input, via = 'card';
     var handlers = {};
-    var card = { on: function (ev, fn) { if (ev === 'ready') setTimeout(fn, 10); }, mount: function (n) { input = document.createElement('input'); input.placeholder = 'Card number (Stripe)'; n.appendChild(input); }, destroy: function () { input && input.remove(); } };
+    var cardCur = '';
+    var card = { on: function (ev, fn) { if (ev === 'ready' && cardCur !== window.__rejectCur) setTimeout(fn, 10); if (ev === 'loaderror' && cardCur === window.__rejectCur) setTimeout(fn, 10); }, mount: function (n) { input = document.createElement('input'); input.placeholder = 'Card number (Stripe)'; n.appendChild(input); }, destroy: function () { input && input.remove(); } };
     var btn;
     var wallet = {
       on: function (ev, fn) { handlers[ev] = fn; if (ev === 'ready') setTimeout(function () { fn({ availablePaymentMethods: window.__wallet ? { applePay: true } : undefined }); }, 10); },
@@ -781,7 +782,7 @@ const FAKE_STRIPE_JS = `
       destroy: function () { btn && btn.remove(); }
     };
     return {
-      elements: function (e) { window.__stripe.push(['elements', e.amount, e.currency, e.locale]); return { create: function (t, opt) { window.__stripe.push(['create', t, t === 'payment' ? opt.wallets.applePay : opt.paymentMethods.applePay]); return t === 'payment' ? card : wallet; }, getElement: function (t) { return t === 'payment' ? card : wallet; }, update: function (u) { window.__stripe.push(['update', u.amount, u.currency]); }, submit: async function () { return via === 'applePay' || input.value ? {} : { error: { message: 'Your card number is incomplete.' } }; } }; },
+      elements: function (e) { cardCur = e.currency; window.__stripe.push(['elements', e.amount, e.currency, e.locale]); return { create: function (t, opt) { window.__stripe.push(['create', t, t === 'payment' ? opt.wallets.applePay : opt.paymentMethods.applePay]); return t === 'payment' ? card : wallet; }, getElement: function (t) { return t === 'payment' ? card : wallet; }, update: function (u) { window.__stripe.push(['update', u.amount, u.currency]); }, submit: async function () { return via === 'applePay' || input.value ? {} : { error: { message: 'Your card number is incomplete.' } }; } }; },
       confirmPayment: async function (c) {
         window.__stripe.push(['confirm', c.clientSecret, c.confirmParams.payment_method_data.billing_details.email, via]);
         if (via === 'card' && input.value === '4000000000000002') return { error: { message: 'Your card was declined.' } };
@@ -895,6 +896,32 @@ describe.skipIf(!RUN)('produto internacional: idioma e moeda do comprador', () =
     await (await import('./services/gateways.js')).refreshGateways(true);
     (await import('./services/orders.js')).clearCheckoutCache();
     ok('[es-MX] peso mexicano redondo no checkout, seletor com MX$ MXN, telefone +52');
+  });
+
+  it('conta Stripe sem a moeda local: os campos não carregam em peso mexicano → troca sozinho para dólar', async () => {
+    const g = db.settings.find((x) => x.key === 'gateways')!;
+    g.value = { ...g.value, stripe: { ...g.value.stripe, publishableKey: 'pk_test_Publica1234567890', rates: { ...g.value.stripe.rates, mxn: 1 / 3.4 } } };
+    await (await import('./services/gateways.js')).refreshGateways(true);
+    (await import('./services/orders.js')).clearCheckoutCache();
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'es-MX' });
+    const p = await ctx.newPage();
+    const errors: string[] = [];
+    p.on('pageerror', (e: Error) => errors.push(e.message));
+    await p.addInitScript(() => ((window as any).__rejectCur = 'mxn'));
+    await p.route('https://js.stripe.com/**', (r: any) => r.fulfill({ contentType: 'application/javascript', body: FAKE_STRIPE_JS }));
+    await p.goto(`${base}/checkout?produto_id=8931442&lang=es&moeda=mxn`);
+    await p.getByPlaceholder('Card number (Stripe)').last().waitFor();
+    expect(await p.getByLabel('Moneda').inputValue()).toBe('usd');
+    const els = (await p.evaluate(() => (window as any).__stripe)).filter((c: any[]) => c[0] === 'elements').map((c: any[]) => c[2]);
+    expect(els).toEqual(['mxn', 'usd']); // tentou peso mexicano, montou de novo em dólar
+    expect(await p.getByText('No se pudo cargar').count()).toBe(0);
+    expect(errors).toEqual([]);
+    await ctx.close();
+    delete g.value.stripe.publishableKey;
+    delete g.value.stripe.rates.mxn;
+    await (await import('./services/gateways.js')).refreshGateways(true);
+    (await import('./services/orders.js')).clearCheckoutCache();
+    ok('[es-MX] Stripe sem peso mexicano: campos do cartão remontados em dólar sozinhos');
   });
 
   it('margem de conversão aparece como "Tarifa de conversión de moneda" no resumo; produto com o preço de tabela', async () => {

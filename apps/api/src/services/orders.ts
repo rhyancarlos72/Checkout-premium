@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 import { HttpError, isValidCnpj, isValidCpf, logger, must, onlyDigits, productCode, storedPhone, supabase } from '../lib/core.js';
 import { getProvider, stripe as stripeProvider, type ProviderName } from '../providers/index.js';
+import { stripeCurrencyRejected } from '../providers/stripe.js';
 import { cardConfig, globalProvider, pixAutoConfig, pixExpiresMinutes, stripeConfig } from './gateways.js';
 import { pixQrDataUrl } from '../lib/qr.js';
 import { emitInvoice } from './invoices.js';
@@ -315,7 +316,7 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
   const fxTotals = intl ? orderFx(checkout, q.lines, q.discountCents, cur) : null;
   if (intl && !fxTotals) throw new HttpError(400, 'Moeda indisponível no momento. Escolha outra moeda.');
   // lines = cada item com o valor na moeda (a página do pedido mostra igual ao checkout)
-  const fx = fxTotals ? { currency: cur, lang: input.lang ?? null, subtotal: fxTotals.subtotal, discount: fxTotals.discount, total: fxTotals.total, lines: q.lines.map((l, i) => ({ name: bumpName(checkout, l, input.lang), cents: fxTotals.items[i], kind: l.kind, bump_id: l.bump_id ?? null })) } : null;
+  let fx = fxTotals ? { currency: cur, lang: input.lang ?? null, subtotal: fxTotals.subtotal, discount: fxTotals.discount, total: fxTotals.total, lines: q.lines.map((l, i) => ({ name: bumpName(checkout, l, input.lang), cents: fxTotals.items[i], kind: l.kind, bump_id: l.bump_id ?? null })) } : null;
   if (card && onlyDigits(input.customer.document).length !== 11 && onlyDigits(input.customer.document).length !== 14) throw new HttpError(400, 'Informe um CPF válido para pagar com cartão');
   if (card?.provider === 'efi') {
     if (!input.card) throw new HttpError(400, 'Dados do cartão incompletos. Preencha o cartão novamente.');
@@ -447,7 +448,9 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
           items: subLines,
           firstDue: addMonths(Date.now(), 1),
         })
-      : await chargeWithFallback(provider!, {
+      : await (async () => {
+          const split = ownerSale ? null : await splitFor(order.id); // venda de produtor: a parte dele vai direto para o recebedor dele
+          const chargeInput = (): CreateChargeInput => ({
           orderId: order.id,
           amountCents: q.totalCents,
           description: `Pedido #${order.number} - ${checkout.product.name}`,
@@ -457,9 +460,24 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
           cardInstallments: card?.maxInstallments,
           // Stripe: depois de pagar (ou desistir) o cliente volta para a página do pedido
           // transparente só com a chave publicável salva (senão, página da Stripe como antes)
-          ...(intl ? { returnUrl: `${env.PUBLIC_URL}/pedido/${order.public_token}`, foreign: { currency: cur, amountCents: fx!.total }, lang: input.lang ?? null, embedded: Boolean(input.embedded && intl.publishableKey) } : {}),
-          split: ownerSale ? null : await splitFor(order.id), // venda de produtor: a parte dele vai direto para o recebedor dele
+          ...(intl ? { returnUrl: `${env.PUBLIC_URL}/pedido/${order.public_token}`, foreign: { currency: fx!.currency, amountCents: fx!.total }, lang: input.lang ?? null, embedded: Boolean(input.embedded && intl.publishableKey) } : {}),
+          split,
         });
+          try {
+            return await chargeWithFallback(provider!, chargeInput());
+          } catch (e) {
+            // Stripe recusou a moeda local (peso mexicano…): refaz o mesmo pedido em dólar e o comprador segue pagando
+            if (!intl || !fx || fx.currency === 'usd' || !stripeCurrencyRejected(e)) throw e;
+            const usd = orderFx(checkout, q.lines, q.discountCents, 'usd');
+            if (!usd) throw e;
+            const from = fx.currency;
+            fx = { ...fx, currency: 'usd', subtotal: usd.subtotal, discount: usd.discount, total: usd.total, lines: fx.lines.map((l, i) => ({ ...l, cents: usd.items[i] })) };
+            await supabase.from('orders').update({ fx }).eq('id', order.id);
+            logger.warn({ orderId: order.id, from, err: (e as Error)?.message }, 'Stripe recusou a moeda: pedido refeito em dólar');
+            void supabase.from('integration_logs').insert({ integration: 'stripe', order_id: order.id, event: 'currency_fallback', ok: true, message: `Stripe recusou ${from.toUpperCase()} (${String((e as Error)?.message ?? '').slice(0, 200)}): cobrado em USD` }).then(() => {}, () => {});
+            return await chargeWithFallback(provider!, chargeInput());
+          }
+        })();
     if (subLines.length) await createSubscriptionForOrder({ orderId: order.id, orgId: checkout.org_id ?? null, customerId: customer.id, lines: q.lines, recId: (charge as any).recId ?? null, plan: checkout.club_plan ?? null });
     // QR Code gerado aqui mesmo a partir do copia e cola: sai na hora, sem baixar imagem do gateway
     const qrImage = charge.pixCode ? ((await pixQrDataUrl(charge.pixCode)) ?? charge.qrImage) : null;

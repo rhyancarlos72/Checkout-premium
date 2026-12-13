@@ -394,6 +394,12 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
       fireInitiate();
       void payWithStripe(getValues(), ev);
     },
+    // campos da Stripe não carregaram numa moeda local (conta sem essa moeda): passa para dólar e monta de novo
+    onLoadError: () => {
+      if (cur === 'usd' || cur === 'eur' || cur === 'brl' || !currencies.includes('usd')) return false;
+      changeCur('usd');
+      return true;
+    },
   });
   // pedido já criado para este cartão (cartão recusado → tenta outro sem gerar pedido novo, se nada mudou)
   const stripeOrderRef = useRef<{ key: string; token: string; clientSecret: string; order: unknown } | null>(null);
@@ -507,7 +513,9 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
           stripeOrderRef.current = { key, token: res.token, clientSecret: secret, order: res.order };
         }
         const cur0 = stripeOrderRef.current!;
-        return { clientSecret: cur0.clientSecret, returnUrl: `${location.origin}/pedido/${cur0.token}` };
+        // moeda/valor do pedido (se a Stripe recusou a moeda local, o servidor já refez em dólar)
+        const oi = (cur0.order as { intl?: { currency?: string; total?: number } } | undefined)?.intl;
+        return { clientSecret: cur0.clientSecret, returnUrl: `${location.origin}/pedido/${cur0.token}`, currency: oi?.currency, amount: oi?.total };
       }, { name: v.name, email: v.email }, walletEvent);
       if ('error' in r) return setServerError(r.error || tr.errPay); // mensagem da Stripe no idioma do comprador
       const done = stripeOrderRef.current!;
@@ -515,7 +523,8 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
       qc.setQueryData(['order', done.token], order);
       const o = order as { customer?: { name: string; email: string; phone: string | null }; external_id?: string | null; total_cents?: number };
       setPixelUser(checkout.tracking.metaPixelId, { email: o.customer?.email, phone: o.customer?.phone, name: o.customer?.name, externalId: o.external_id });
-      pixel('AddPaymentInfo', { value: (cur !== 'brl' ? totalShown : (o.total_cents ?? total)) / 100, currency: cur !== 'brl' ? cur.toUpperCase() : 'BRL', content_type: 'product', content_ids: contentIds, payment_type: 'credit_card' }, eventIds.api);
+      const paidIntl = (done.order as { intl?: { currency?: string; total?: number } } | undefined)?.intl; // moeda real do pedido (pode ter virado dólar)
+      pixel('AddPaymentInfo', { value: (paidIntl?.total && paidIntl.currency !== 'brl' ? paidIntl.total : cur !== 'brl' ? totalShown : (o.total_cents ?? total)) / 100, currency: paidIntl?.currency && paidIntl.currency !== 'brl' ? paidIntl.currency.toUpperCase() : cur !== 'brl' ? cur.toUpperCase() : 'BRL', content_type: 'product', content_ids: contentIds, payment_type: 'credit_card' }, eventIds.api);
       navigate(`/pedido/${done.token}`);
     } catch (e) {
       setServerError(foreign ? tr.errPay : e instanceof ApiError ? e.message : (e as Error).message || tr.errPay);

@@ -33,6 +33,7 @@ const stripeIdem = new Map<string, string>();
 // checkout transparente: cobranças diretas (PaymentIntent)
 const stripeIntents = new Map<string, { form: URLSearchParams; status: string; amount_received: number; refunded?: boolean; disputed?: boolean; error?: string }>();
 let stripeSeq = 0;
+const stripeRejectCurrencies = new Set<string>(); // simula a conta Stripe sem uma moeda (ex.: mxn)
 // domínios cadastrados para Apple Pay / Google Pay (o 1º pedido de conferência ainda volta pendente)
 const stripeDomains: Array<{ id: string; domain_name: string; checks: number }> = [];
 const fake = http.createServer((req, res) => {
@@ -66,6 +67,8 @@ const fake = http.createServer((req, res) => {
         return json(200, { ...h, enabled_events: form!.getAll('enabled_events[0]') });
       }
       if (req.method === 'POST' && path === '/checkout/sessions') {
+        const sc = form!.get('line_items[0][price_data][currency]') ?? '';
+        if (stripeRejectCurrencies.has(sc)) return json(400, { error: { type: 'invalid_request_error', param: 'currency', message: `The currency provided (${sc}) is invalid. Payments with ${sc} are not supported for this account.` } });
         const idem = String(req.headers['idempotency-key'] ?? '');
         const id = stripeIdem.get(idem) ?? `cs_test_${++stripeSeq}`;
         stripeIdem.set(idem, id);
@@ -95,6 +98,7 @@ const fake = http.createServer((req, res) => {
         return json(200, { id: d.id, domain_name: d.domain_name, enabled: true, apple_pay: { status: 'active' }, google_pay: { status: 'active' } });
       }
       if (req.method === 'POST' && path === '/payment_intents') {
+        if (stripeRejectCurrencies.has(form!.get('currency') ?? '')) return json(400, { error: { type: 'invalid_request_error', param: 'currency', message: `Invalid currency: ${form!.get('currency')}` } });
         const idem = String(req.headers['idempotency-key'] ?? '');
         const id = stripeIdem.get(idem) ?? `pi_direct_${++stripeSeq}`;
         stripeIdem.set(idem, id);
@@ -1752,6 +1756,16 @@ describe('marketplace multiusuário', () => {
     // R$ 19,99 × 170 × 1,05 = CLP 3.568,2 → CLP 3.570; a Stripe recebe sem centavos
     expect(oCl.fx).toMatchObject({ currency: 'clp', total: 357000 });
     expect(stripeSessions.get(oCl.provider_charge_id)!.form.get('line_items[0][price_data][unit_amount]')).toBe('3570');
+    // conta Stripe sem peso mexicano: o pedido é refeito em dólar na hora (o comprador segue pagando)
+    stripeRejectCurrencies.add('mxn');
+    const mx2 = await intl('8931442', 'mx2@mx.com', { currency: 'mxn', lang: 'es' });
+    expect(mx2.status).toBe(201);
+    const oMx2 = db.orders.find((x) => x.public_token === mx2.body.token)!;
+    expect(oMx2.fx).toMatchObject({ currency: 'usd', total: 389 }); // R$ 19,99 ÷ 5,40 × 1,05
+    expect(mx2.body.order.intl).toMatchObject({ currency: 'usd', total: 389 });
+    expect(stripeSessions.get(oMx2.provider_charge_id)!.form.get('line_items[0][price_data][currency]')).toBe('usd');
+    expect(db.integration_logs.some((l) => l.order_id === oMx2.id && l.event === 'currency_fallback' && /MXN/.test(l.message))).toBe(true);
+    stripeRejectCurrencies.clear();
     // moeda sem cotação (peso argentino) ou inventada: recusa
     expect((await intl('8931442', 'ar@ar.com', { currency: 'ars', lang: 'es' })).body.error).toMatch(/Moeda indisponível/);
     expect((await intl('8931442', 'xx@xx.com', { currency: 'xyz', lang: 'es' })).status).toBe(400);

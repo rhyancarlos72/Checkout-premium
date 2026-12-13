@@ -48,6 +48,11 @@ export interface StripeCardOptions {
   onWalletClick?: (ev: any) => void;
   /** carteira autorizada pelo comprador: crie o pedido e chame pay(..., ev) */
   onWalletConfirm?: (ev: any) => void;
+  /**
+   * Os campos da Stripe não carregaram (ex.: a conta não aceita a moeda local). Devolva true depois de trocar
+   * a moeda (para dólar): os campos são montados de novo; false = mostra o aviso de erro.
+   */
+  onLoadError?: () => boolean;
 }
 
 /**
@@ -62,6 +67,8 @@ export function useStripeCard(o: StripeCardOptions) {
   const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   /** carteiras disponíveis neste aparelho (ex.: ['applePay']); vazio = botão escondido */
   const [wallets, setWallets] = useState<string[]>([]);
+  // muda = campos montados de novo (depois de trocar para dólar quando a moeda local não carregou)
+  const [mountKey, setMountKey] = useState(0);
   // as funções do checkout mudam a cada tela; o botão usa sempre a versão mais nova
   const cb = useRef(o);
   cb.current = o;
@@ -86,6 +93,11 @@ export function useStripeCard(o: StripeCardOptions) {
         // Apple Pay / Google Pay ficam no botão de 1 toque acima (não repetem aqui dentro).
         const pe = elements.create('payment', { layout: 'tabs', fields: { billingDetails: { email: 'never', name: 'never' } }, wallets: { applePay: 'never', googlePay: 'never' } });
         pe.on('ready', () => !dead && setState('ready'));
+        pe.on('loaderror', () => {
+          if (dead) return;
+          if (cb.current.onLoadError?.()) setMountKey((k) => k + 1); // trocou a moeda: tenta de novo
+          else setState('error');
+        });
         pe.mount(mountRef.current);
         // botão Apple Pay / Google Pay: a Stripe só mostra se o aparelho tiver a carteira com cartão
         if (walletRef.current) {
@@ -118,7 +130,7 @@ export function useStripeCard(o: StripeCardOptions) {
       setWallets([]);
     };
     // idioma novo = campos recriados no idioma; valor/moeda só atualizam (efeito abaixo)
-  }, [enabled, o.pk, o.lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [enabled, o.pk, o.lang, mountKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     api.current?.elements?.update({ amount: Math.max(1, stripeUnits(o.currency, o.amount)), currency: o.currency });
@@ -128,7 +140,7 @@ export function useStripeCard(o: StripeCardOptions) {
    * Paga: devolve { ok: true } (aprovado ou em análise) ou { error } com a mensagem da Stripe já no idioma do comprador.
    * getSecret cria (ou reaproveita) o pedido e devolve o segredo da cobrança.
    */
-  async function pay(getSecret: () => Promise<{ clientSecret: string; returnUrl: string }>, billing: { name: string; email: string }, walletEvent?: any): Promise<{ ok: true } | { error: string }> {
+  async function pay(getSecret: () => Promise<{ clientSecret: string; returnUrl: string; currency?: string; amount?: number }>, billing: { name: string; email: string }, walletEvent?: any): Promise<{ ok: true } | { error: string }> {
     const a = api.current;
     if (!a) return { error: '' };
     const { error: fieldsError } = await a.elements.submit(); // campos incompletos/errados: nada é criado
@@ -136,7 +148,7 @@ export function useStripeCard(o: StripeCardOptions) {
       walletEvent?.paymentFailed?.({ reason: 'fail' });
       return { error: fieldsError.message ?? '' };
     }
-    let secret: { clientSecret: string; returnUrl: string };
+    let secret: { clientSecret: string; returnUrl: string; currency?: string; amount?: number };
     try {
       secret = await getSecret();
     } catch (e) {
@@ -144,6 +156,12 @@ export function useStripeCard(o: StripeCardOptions) {
       throw e;
     }
     const { clientSecret, returnUrl } = secret;
+    // o servidor trocou a moeda (Stripe recusou a moeda local → dólar): os campos passam a cobrar igual ao pedido
+    if (secret.currency && secret.amount && (secret.currency !== o.currency || secret.amount !== o.amount)) {
+      a.elements.update({ currency: secret.currency, amount: Math.max(1, stripeUnits(secret.currency, secret.amount)) });
+      const { error: again } = await a.elements.submit();
+      if (again) return { error: again.message ?? '' };
+    }
     const { error, paymentIntent } = await a.stripe.confirmPayment({
       elements: a.elements,
       clientSecret,

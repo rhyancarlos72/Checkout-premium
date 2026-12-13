@@ -93,6 +93,15 @@ export function stripePaidMoney(ch: any, fallback: { currency?: unknown; amount?
   return /^[A-Z]{3}$/.test(cur) && amt > 0 ? { currency: cur, amountMinor: Math.round(amt) } : null;
 }
 
+/**
+ * A Stripe recusou a MOEDA (conta sem essa moeda, moeda não aceita ou valor pequeno demais nela)?
+ * Aí o pedido é refeito em dólar na hora (services/orders.ts), em vez de o comprador ficar sem pagar.
+ */
+export function stripeCurrencyRejected(e: unknown): boolean {
+  const m = String((e as any)?.message ?? '');
+  return /Stripe respondeu 400/.test(m) && /currenc|amount must convert|amount_too_small|too small|minimum/i.test(m);
+}
+
 type StripeChargeResult = {
   status: StripeChargeStatus; paidBrlCents?: number; reason?: string; country?: string | null;
   /** moeda e valor que o cliente pagou (vai para a PayTracking/Meta) */
@@ -139,7 +148,7 @@ export class StripeProvider implements PixProvider {
     const meta = { order_id: input.orderId, total_brl_cents: input.amountCents, amount_expected: amount, currency_expected: currency };
     const s = await this.call<any>('/checkout/sessions', {
       method: 'POST',
-      idempotencyKey: `order-${input.orderId}`, // reenviar o mesmo pedido não cria duas cobranças
+      idempotencyKey: `order-${input.orderId}-${currency}`, // reenviar o mesmo pedido não cria duas cobranças (moeda junto: a troca para dólar é outra cobrança)
       form: {
         mode: 'payment',
         locale: stripeLocale(input.lang), // página no mesmo idioma do checkout
@@ -167,7 +176,7 @@ export class StripeProvider implements PixProvider {
     const meta = { order_id: input.orderId, total_brl_cents: input.amountCents, amount_expected: amount, currency_expected: currency };
     const pi = await this.call<any>('/payment_intents', {
       method: 'POST',
-      idempotencyKey: `order-${input.orderId}-pi`, // reenviar o mesmo pedido não cria duas cobranças
+      idempotencyKey: `order-${input.orderId}-pi-${currency}`, // reenviar o mesmo pedido não cria duas cobranças
       form: {
         amount,
         currency,
