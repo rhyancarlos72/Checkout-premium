@@ -366,7 +366,7 @@ const eventSchema = z.object({
   type: z.enum([
     'page_view', 'initiate_checkout', 'add_bump', 'remove_bump', 'coupon_applied', 'pix_copied', 'payment_page_view', 'offer_view', 'offer_click', 'exit_offer_shown',
     // cartão internacional (Stripe): onde a pessoa trava — sem nenhum dado do cartão, só a etapa e o código do erro
-    'card_view', 'card_started', 'card_complete', 'pay_click', 'pay_error', 'wallet_click', 'card_load_error',
+    'card_view', 'card_started', 'card_complete', 'pay_click', 'pay_error', 'wallet_click', 'wallet_view', 'card_load_error',
   ]),
   session_id: z.string().max(64).optional(),
   data: z.record(z.string(), z.unknown()).optional().default({}),

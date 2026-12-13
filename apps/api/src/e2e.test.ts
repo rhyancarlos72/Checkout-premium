@@ -1870,6 +1870,14 @@ describe('marketplace multiusuário', () => {
     expect(secret3).not.toBe(secret2);
     expect((await as('owner', 'GET', '/api/admin/gateways')).body.stripe.publishableKey).toBe('pk_test_Publica1234567890');
     expect((await api('GET', '/api/public/checkouts/8931442')).body.payment.stripe.pk).toBe('pk_test_Publica1234567890');
+    // estrangeiro: o HTML já manda o navegador baixar o cartão da Stripe junto com a página; brasileiro não
+    const fsx = await import('node:fs');
+    const pathx = await import('node:path');
+    if (fsx.existsSync(pathx.resolve(__dirname, '../../web/dist/index.html'))) {
+      const htmlFrom = (ip: string) => fetch(`${base}/checkout?produto_id=8931442`, { headers: { 'X-Forwarded-For': ip } }).then((r) => r.text());
+      expect(await htmlFrom('8.8.8.8')).toContain('<link rel="preload" as="script" href="https://js.stripe.com/v3/" />');
+      expect(await htmlFrom('2804:14c:5b81:8b1c::1')).not.toContain('js.stripe.com');
+    }
     // telefone opcional do estrangeiro: chega completo com o país (+1)
     const em = await intl('8931442', 'direct@usa.com', { currency: 'usd', lang: 'en', embedded: true, customer: { ...buyer, email: 'direct@usa.com', phone: '+1 212 555 1234' } });
     expect(em.status).toBe(201);

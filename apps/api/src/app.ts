@@ -268,6 +268,9 @@ export function createApp() {
         res.setHeader('X-Robots-Tag', 'noindex');
         return res.status(404).type('html').send(body.replace('</head>', '    <meta name="robots" content="noindex" />\n  </head>'));
       }
+      // país/cidade/estado do visitante (calculado uma vez só por visita)
+      let geoCache: Record<string, string | undefined> | null = null;
+      const visitorGeo = () => (geoCache ??= { ...geoTrackingFromIp(clientIp(req as any)), ...geoFromHeaders(req.headers as any) });
       const seo = await seoFor(req);
       if (seo && 'noindex' in seo) {
         res.setHeader('X-Robots-Tag', 'noindex, nofollow');
@@ -288,6 +291,12 @@ export function createApp() {
         // abre uma conexão que as imagens não usam
         const preload = [`<link rel="preconnect" href="${supabaseHost}" />`];
         if (seo.banner) preload.push(`<link rel="preload" as="image" href="${escapeHtml(seo.banner)}" fetchpriority="high" />`);
+        // estrangeiro num checkout internacional: o cartão da Stripe começa a baixar junto com a página
+        // (antes só começava depois do nosso código carregar; em internet lenta isso somava segundos)
+        const country = visitorGeo().geo_country;
+        if (seo.data.international && seo.data.payment?.stripe?.pk && country && country !== 'BR') {
+          preload.push('<link rel="preconnect" href="https://js.stripe.com" />', '<link rel="preconnect" href="https://api.stripe.com" />', '<link rel="preload" as="script" href="https://js.stripe.com/v3/" />');
+        }
         body = body.replace('<head>', `<head>\n    ${preload.join('\n    ')}`);
         // dados do checkout já no HTML (bloco JSON, não executável): a página monta sem esperar a API
         const json = JSON.stringify({ slug: seo.data.slug, data: seo.data }).replace(/</g, '\\u003c');
@@ -354,7 +363,7 @@ export function createApp() {
       }
       // país/cidade/estado do visitante para a correspondência avançada do Pixel (PageView, InitiateCheckout, Purchase)
       if (/^\/(checkout|c\/|pedido\/|oferta\/|loja)/.test(req.path)) {
-        const g = { ...geoTrackingFromIp(clientIp(req as any)), ...geoFromHeaders(req.headers as any) };
+        const g = visitorGeo();
         if (g.geo_city || g.geo_state || g.geo_country) {
           const geo = JSON.stringify({ ct: g.geo_city ?? null, st: g.geo_state ?? null, country: g.geo_country ?? null }).replace(/</g, '\\u003c');
           body = body.replace('<div id="root"></div>', `<div id="root"></div>\n    <script type="application/json" id="ck-geo">${geo}</script>`);

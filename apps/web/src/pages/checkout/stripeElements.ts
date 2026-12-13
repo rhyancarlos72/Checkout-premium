@@ -68,7 +68,7 @@ export interface StripeCardOptions {
    * Estatística de onde a pessoa trava (campos apareceram, começou a digitar, completou, clicou em pagar, erro).
    * Nunca leva dado do cartão: só a etapa e o código do erro da Stripe.
    */
-  onEvent?: (type: 'card_view' | 'card_started' | 'card_complete' | 'pay_click' | 'pay_error' | 'wallet_click' | 'card_load_error', data?: Record<string, unknown>) => void;
+  onEvent?: (type: 'card_view' | 'card_started' | 'card_complete' | 'pay_click' | 'pay_error' | 'wallet_click' | 'wallet_view' | 'card_load_error', data?: Record<string, unknown>) => void;
 }
 
 /**
@@ -120,7 +120,8 @@ export function useStripeCard(o: StripeCardOptions) {
         pe.on('ready', () => {
           if (dead) return;
           setState('ready');
-          ev('card_view', { currency: o.currency });
+          // ms = tempo desde que a página abriu até o cartão ficar pronto; net = tipo de internet (4g, 3g…)
+          ev('card_view', { currency: o.currency, ms: Math.round(performance.now()), net: (navigator as any).connection?.effectiveType ?? null });
         });
         pe.on('change', (e: any) => {
           if (!started && e && !e.empty) (started = true), ev('card_started', { method: e.value?.type ?? null });
@@ -140,10 +141,13 @@ export function useStripeCard(o: StripeCardOptions) {
             buttonHeight: 48,
             paymentMethods: { applePay: 'auto', googlePay: 'auto', link: 'never', paypal: 'never', amazonPay: 'never', klarna: 'never' },
           });
-          ec.on('ready', (ev: any) => {
+          ec.on('ready', (r: any) => {
             if (dead) return;
-            const m = ev?.availablePaymentMethods ?? {};
-            setWallets(Object.keys(m).filter((k) => m[k]));
+            const m = r?.availablePaymentMethods ?? {};
+            const list = Object.keys(m).filter((k) => m[k]);
+            setWallets(list);
+            // estatística: o botão Apple Pay / Google Pay apareceu para esta pessoa? (vazio = não tem carteira)
+            ev('wallet_view', { wallets: list, ms: Math.round(performance.now()) });
           });
           ec.on('click', (x: any) => {
             ev('wallet_click', { wallet: x?.expressPaymentType ?? null });
