@@ -300,7 +300,7 @@ export async function sendClubOfferEmails(now = Date.now()) {
   const from = new Date(now - (cfg.emailDelayHours + 48) * 3600_000).toISOString();
   let q = supabase
     .from('orders')
-    .select('id, customer_id, paid_at, org_id, tracking, customer:customers(name, email), items:order_items(kind, name, product_id)')
+    .select('id, customer_id, paid_at, org_id, provider, tracking, customer:customers(name, email), items:order_items(kind, name, product_id)')
     .eq('status', 'paid')
     .gte('paid_at', from)
     .lte('paid_at', to)
@@ -314,6 +314,7 @@ export async function sendClubOfferEmails(now = Date.now()) {
   let sent = 0;
   for (const o of (orders ?? []) as any[]) {
     if (sent >= 30) break;
+    if (o.provider === 'stripe') continue; // compra internacional: o Clube é em português e no Pix, não oferece
     const cid = o.customer_id as string | null;
     if (!cid || done.has(cid) || !o.customer?.email) continue;
     done.add(cid);

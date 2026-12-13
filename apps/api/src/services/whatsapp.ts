@@ -967,9 +967,10 @@ export async function sendWhatsAppApproved(orderId: string, items: { name: strin
     if (!cfg.enabled || !cfg.approved.enabled) return;
     // os números da Evolution são da Prime: vendas de produtores não usam o WhatsApp da plataforma
     if (!(await isOwnerOrg(await orgOfOrder(orderId)))) return;
-    const { data: o } = await supabase.from('orders').select('id, number, checkout_id, total_cents, public_token, customer:customers(name, phone)').eq('id', orderId).maybeSingle();
+    const { data: o } = await supabase.from('orders').select('id, number, checkout_id, total_cents, public_token, provider, customer:customers(name, phone)').eq('id', orderId).maybeSingle();
     const order: any = o;
     if (!order?.customer?.phone) return;
+    if (order.provider === 'stripe') return; // compra internacional: só o e-mail de entrega (no idioma do comprador)
     const { count } = await supabase.from('events').select('id', { count: 'exact', head: true }).eq('order_id', orderId).eq('type', 'wa_approved');
     if ((count ?? 0) > 0) return;
     await supabase.from('events').insert({ order_id: orderId, checkout_id: order.checkout_id, type: 'wa_approved', data: {} });
@@ -1006,7 +1007,7 @@ export async function recoveryEmailFallback(orderId: string, customerId: string,
   }
 }
 
-export const WA_RECOVERY_SELECT = 'id, number, checkout_id, status, created_at, public_token, pix_code, expires_at, customer_id, total_cents, tracking, customer:customers(name, phone), checkout:checkouts(slug), items:order_items(kind, name, product_id)';
+export const WA_RECOVERY_SELECT = 'id, number, checkout_id, status, provider, created_at, public_token, pix_code, expires_at, customer_id, total_cents, tracking, customer:customers(name, phone), checkout:checkouts(slug), items:order_items(kind, name, product_id)';
 
 /** Minutos de espera para o lembrete `n`: o 1º conta da hora do Pix; os seguintes, do lembrete anterior (automático ou manual). */
 function recoveryGapMinutes(cfg: WhatsAppConfig, n: number) {
@@ -1067,6 +1068,7 @@ export async function sendWhatsAppRecoveryNow(orderId: string): Promise<{ ok: bo
   const o: any = data;
   if (!o) return { ok: false, message: 'pedido não encontrado' };
   if (!o.customer?.phone) return { ok: false, message: 'cliente sem telefone' };
+  if (o.provider === 'stripe') return { ok: false, message: 'compra internacional: a recuperação vai só por e-mail' };
   const owner = await ownerOrgId();
   if (owner && (await orgOfOrder(o.id)) !== owner) return { ok: false, message: 'o WhatsApp da plataforma é só para as vendas da Prime' };
   const { count } = await supabase.from('events').select('id', { count: 'exact', head: true }).eq('order_id', o.id).eq('type', 'wa_recovery');
@@ -1087,7 +1089,7 @@ export async function sendWhatsAppRecoveries(max = 10) {
     .gte('created_at', since)
     .order('created_at', { ascending: true })
     .limit(200);
-  const all = ((data ?? []) as any[]).filter((o) => o.customer?.phone && o.checkout?.slug);
+  const all = ((data ?? []) as any[]).filter((o) => o.customer?.phone && o.checkout?.slug && o.provider !== 'stripe'); // internacional: só o e-mail de recuperação
   // várias cobranças pendentes da mesma pessoa (valores diferentes): lembra só da mais recente
   const latest = new Map<string, any>();
   for (const o of all) if (!latest.has(o.customer_id) || latest.get(o.customer_id).created_at < o.created_at) latest.set(o.customer_id, o);

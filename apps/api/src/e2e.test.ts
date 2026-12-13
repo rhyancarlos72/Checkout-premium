@@ -474,6 +474,10 @@ describe('venda completa', () => {
     const fe = await import('./services/funnelEmails.js');
     try {
       expect(await fe.sendFunnelEmails(Date.UTC(2027, 0, 15, 3, 0, 0))).toBe(0); // meia-noite em Brasília: não envia
+      const prov = (o as any).provider;
+      (o as any).provider = 'stripe'; // compra internacional: o funil (português, Pix) não vai
+      expect(await fe.sendFunnelEmails(noon)).toBe(0);
+      (o as any).provider = prov;
       expect(await fe.sendFunnelEmails(noon)).toBe(1); // só o upsell (3 h) venceu
       expect(await fe.sendFunnelEmails(noon)).toBe(0); // não repete
       expect(await fe.sendFunnelEmails(noon + 24 * 3600_000)).toBe(1); // 28 h depois: o downsell
@@ -1357,6 +1361,11 @@ describe('marketplace multiusuário', () => {
       expect(await sendClubOfferEmails(Date.now())).toBe(0);
       o.paid_at = new Date(Date.now() - 3 * 3600_000).toISOString();
       db.events = db.events.filter((e) => e.type !== 'club_offer_email');
+      const prov = o.provider;
+      o.provider = 'stripe'; // compra internacional: não oferece o Clube (português, Pix)
+      await sendClubOfferEmails(Date.now());
+      expect(db.events.filter((e) => e.type === 'club_offer_email' && e.session_id === o.customer_id)).toHaveLength(0);
+      o.provider = prov;
       await sendClubOfferEmails(Date.now());
       expect(db.events.filter((e) => e.type === 'club_offer_email' && e.session_id === o.customer_id)).toHaveLength(1);
       expect(db.integration_logs.some((l) => l.event === 'club_offer' && l.order_id === o.id)).toBe(true);

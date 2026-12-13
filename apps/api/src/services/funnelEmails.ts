@@ -104,13 +104,13 @@ export async function sendFunnelEmails(now = Date.now()) {
     const from = new Date(now - (st.hours + 48) * 3600_000).toISOString();
     const { data: ords } = await supabase
       .from('orders')
-      .select('id, public_token, customer_id, checkout_id, tracking, customer:customers(name, email), items:order_items(kind, product_id, name)')
+      .select('id, public_token, customer_id, checkout_id, provider, tracking, customer:customers(name, email), items:order_items(kind, product_id, name)')
       .eq('status', 'paid')
       .gte('paid_at', from)
       .lt('paid_at', to)
       .order('paid_at', { ascending: true })
       .limit(300);
-    const list = ((ords ?? []) as any[]).filter((o) => !o.tracking?.upsell_of && o.customer?.email);
+    const list = ((ords ?? []) as any[]).filter((o) => !o.tracking?.upsell_of && o.customer?.email && o.provider !== 'stripe'); // compra internacional: o funil é em português e no Pix
     if (!list.length) continue;
     const { data: done } = await supabase.from('events').select('order_id, data').eq('type', 'funnel_email').in('order_id', list.map((o) => o.id));
     const already = new Set(((done ?? []) as any[]).filter((e) => e.data?.step === step).map((e) => e.order_id));

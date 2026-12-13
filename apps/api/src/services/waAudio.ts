@@ -607,9 +607,10 @@ export async function upsellBlocked(p: { customerId: string | null; phone: strin
 export async function scheduleUpsell(orderId: string) {
   const [cfg, wa] = await Promise.all([getWaAudioConfig(), getWhatsAppConfig()]);
   if (!cfg.enabled || !cfg.upsell.enabled || (!cfg.upsell.checkout_slug && !cfg.upsell.page_slug) || !cfg.upsell.product_ids.length || !wa.enabled) return null;
-  const { data: o } = await supabase.from('orders').select('id, kind, status, checkout_id, customer_id, tracking, paid_at, customer:customers(phone), items:order_items(product_id)').eq('id', orderId).maybeSingle();
+  const { data: o } = await supabase.from('orders').select('id, kind, status, checkout_id, customer_id, provider, tracking, paid_at, customer:customers(phone), items:order_items(product_id)').eq('id', orderId).maybeSingle();
   const order = o as any;
   if (!order || order.status !== 'paid' || order.kind === 'renewal' || order.tracking?.upsell_of || order.tracking?.renewed_from) return null;
+  if (order.provider === 'stripe') return null; // compra internacional: o upsell é em português e no Pix
   // só quem pagou um dos produtos escolhidos no painel (produto principal ou order bump)
   if (!(order.items ?? []).some((i: any) => cfg.upsell.product_ids.includes(i.product_id))) return null;
   const phone = normalizePhoneBR(order.customer?.phone);
