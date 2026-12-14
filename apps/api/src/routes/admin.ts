@@ -902,6 +902,52 @@ const TZ = 'America/Sao_Paulo';
 const hourFmt = new Intl.DateTimeFormat('pt-BR', { timeZone: TZ, hour: '2-digit', hourCycle: 'h23' });
 const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
 
+/**
+ * Faturamento total da empresa (cartão da dashboard): histórico de antes do checkout (loja antiga, listas,
+ * só totais por mês na tabela revenue_history) + tudo o que já foi aprovado no checkout, desde o início.
+ * Só para a organização proprietária (os outros produtores não têm histórico importado).
+ */
+adminRouter.get('/dashboard/total', async (req, res) => {
+  const owner = await ownerOrgId();
+  if (owner && req.orgId !== owner) return res.json({ enabled: false });
+  const { data: hist, error } = await supabase.from('revenue_history').select('month, source, orders, gross_cents, estimated').order('month').limit(5000);
+  if (error) throw new HttpError(500, error.message);
+  // pedidos aprovados no checkout, de 1.000 em 1.000 (o banco devolve no máximo 1.000 por consulta)
+  const paid: { paid_at: string | null; created_at: string; total_cents: number }[] = [];
+  for (let from = 0; ; from += 1000) {
+    const r = await supabase.from('orders').select('paid_at, created_at, total_cents').eq('status', 'paid').order('created_at').range(from, from + 999);
+    if (r.error) throw new HttpError(500, r.error.message);
+    paid.push(...((r.data ?? []) as any[]));
+    if ((r.data ?? []).length < 1000) break;
+  }
+  const CHECKOUT = 'Checkout próprio';
+  const sources = new Map<string, { source: string; orders: number; gross_cents: number; estimated: boolean }>();
+  const months = new Map<string, { month: string; history_cents: number; checkout_cents: number }>();
+  const monthRow = (m: string) => months.get(m) ?? (months.set(m, { month: m, history_cents: 0, checkout_cents: 0 }), months.get(m)!);
+  for (const h of (hist ?? []) as any[]) {
+    const s = sources.get(h.source) ?? { source: h.source, orders: 0, gross_cents: 0, estimated: false };
+    s.orders += h.orders;
+    s.gross_cents += Number(h.gross_cents);
+    s.estimated ||= Boolean(h.estimated);
+    sources.set(h.source, s);
+    monthRow(String(h.month).slice(0, 7)).history_cents += Number(h.gross_cents);
+  }
+  const own = { source: CHECKOUT, orders: paid.length, gross_cents: 0, estimated: false };
+  for (const o of paid) {
+    own.gross_cents += o.total_cents;
+    monthRow(dayFmt.format(new Date(o.paid_at ?? o.created_at)).slice(0, 7)).checkout_cents += o.total_cents;
+  }
+  const list = [...[...sources.values()].sort((a, b) => b.gross_cents - a.gross_cents), own];
+  res.json({
+    enabled: true,
+    total_cents: list.reduce((s, x) => s + x.gross_cents, 0),
+    orders: list.reduce((s, x) => s + x.orders, 0),
+    estimated: list.some((x) => x.estimated),
+    sources: list,
+    months: [...months.values()].sort((a, b) => a.month.localeCompare(b.month)),
+  });
+});
+
 adminRouter.get('/dashboard', async (req, res) => {
   const q = z
     .object({

@@ -33,6 +33,81 @@ interface Dashboard {
   top_products: { name: string; kind: string; number?: number | null; count: number; revenue_cents: number }[];
 }
 
+/** faturamento total da empresa: histórico importado (loja antiga, listas) + checkout próprio, desde o início */
+interface TotalRevenue {
+  enabled: boolean;
+  total_cents?: number;
+  orders?: number;
+  estimated?: boolean;
+  sources?: { source: string; orders: number; gross_cents: number; estimated: boolean }[];
+  months?: { month: string; history_cents: number; checkout_cents: number }[];
+}
+
+const monthLabel = (m: string) => {
+  const [y, mo] = m.split('-').map(Number);
+  return new Date(y, mo - 1, 1).toLocaleDateString('pt-BR', { month: 'short', year: '2-digit' }).replace(/\./g, '').replace(' de ', '/');
+};
+
+/** Cartão "Faturamento total da empresa": não depende do período escolhido no topo (é sempre o acumulado). */
+function TotalRevenueCard() {
+  const [open, setOpen] = useState(false);
+  const { data } = useQuery({ queryKey: ['dashboard-total'], queryFn: () => adminApi.get<TotalRevenue>('/dashboard/total'), staleTime: 5 * 60_000 });
+  if (!data?.enabled) return null;
+  const months = (data.months ?? []).map((m) => ({ ...m, label: monthLabel(m.month), history: m.history_cents / 100, checkout: m.checkout_cents / 100 }));
+  const best = months.reduce<(typeof months)[number] | null>((b, m) => (!b || m.history + m.checkout > b.history + b.checkout ? m : b), null);
+  return (
+    <section className="mt-5 rounded-3xl border border-zinc-200 bg-white p-6 sm:p-7">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <p className="flex items-center gap-2 text-sm font-medium text-zinc-600"><span className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-100 text-indigo-600"><Trophy className="h-4 w-4" /></span> Faturamento total da empresa · desde o início</p>
+          <p className="pv mt-3 font-display text-[34px] font-bold leading-none tracking-tight text-zinc-900 tabular-nums">{brl(data.total_cents ?? 0)}</p>
+          <p className="pv mt-2 text-[13px] text-zinc-600">
+            {(data.orders ?? 0).toLocaleString('pt-BR')} pedidos{best ? ` · melhor mês: ${best.label} (${brl(Math.round((best.history + best.checkout) * 100))})` : ''}
+          </p>
+        </div>
+        <button type="button" onClick={() => setOpen((v) => !v)} className="inline-flex items-center gap-1 self-start rounded-xl border border-zinc-200 px-3 py-2 text-sm font-semibold text-zinc-700 hover:bg-zinc-50 sm:self-auto">
+          {open ? 'Esconder detalhes' : 'Ver por mês e por origem'} <ChevronDown className={cn('h-4 w-4 transition', open && 'rotate-180')} />
+        </button>
+      </div>
+      {open && (
+        <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-3">
+          <div className="pv-chart h-64 xl:col-span-2">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={months} margin={{ top: 4, right: 0, left: 0, bottom: 0 }}>
+                <CartesianGrid vertical={false} stroke="currentColor" className="text-zinc-200" />
+                <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#94a3b8' }} tickLine={false} axisLine={false} interval="preserveStartEnd" />
+                <YAxis tick={{ fontSize: 11, fill: '#94a3b8' }} tickLine={false} axisLine={false} width={56} tickFormatter={(v) => (v >= 1000 ? `${Math.round(v / 1000)} mil` : String(v))} />
+                <Tooltip
+                  cursor={{ fill: 'rgba(99,102,241,.08)' }}
+                  contentStyle={{ background: '#0f172a', border: '1px solid #1e293b', borderRadius: 12, color: '#fff', fontSize: 13 }}
+                  labelStyle={{ color: '#94a3b8' }}
+                  formatter={(v, n) => [brl(Math.round(Number(v) * 100)), n === 'history' ? 'Antes do checkout' : 'Checkout próprio']}
+                />
+                <Bar dataKey="history" stackId="t" fill="#a5b4fc" radius={[0, 0, 0, 0]} />
+                <Bar dataKey="checkout" stackId="t" fill="#4f46e5" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+            <p className="mt-2 flex gap-4 text-xs text-zinc-600">
+              <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-indigo-300" /> Antes do checkout</span>
+              <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-indigo-600" /> Checkout próprio</span>
+            </p>
+          </div>
+          <ul className="space-y-3">
+            {(data.sources ?? []).map((s) => (
+              <li key={s.source} className="rounded-2xl bg-zinc-50 px-4 py-3">
+                <p className="text-[13px] font-medium text-zinc-600">{s.source}{s.estimated && <span className="ml-1.5 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">estimado</span>}</p>
+                <p className="pv mt-1 font-display text-lg font-bold text-zinc-900 tabular-nums">{brl(s.gross_cents)}</p>
+                <p className="pv text-xs text-zinc-500">{s.orders.toLocaleString('pt-BR')} pedidos</p>
+              </li>
+            ))}
+            {data.estimated && <p className="text-xs text-zinc-500">"Estimado": a lista trazia o total gasto por cliente; o valor entra no mês da última compra dele.</p>}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
+
 // ------------------------------------------------------------------ período
 type Range = { from: Date; to: Date; label: string; key: string };
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
@@ -292,6 +367,9 @@ export default function DashboardPage({ name }: { name?: string }) {
         <Tile tone="emerald" label="Valor recuperado" value={brl(k?.recovered_cents ?? 0)} sub={`${k?.recovered_count ?? 0} vendas após a recuperação`} icon={<RotateCcw className="h-5 w-5" />} bar={k?.paid_cents ? (k.recovered_cents ?? 0) / k.paid_cents : 0} />
         <Tile tone="cyan" label="Pedidos gerados" value={(k?.orders_count ?? 0).toLocaleString('pt-BR')} sub={`${(k?.page_views ?? 0).toLocaleString('pt-BR')} visitas ao checkout`} icon={<ShoppingBag className="h-5 w-5" />} bar={k?.orders_count ? (k.paid_count ?? 0) / k.orders_count : 0} />
       </div>
+
+      {/* Faturamento total da empresa (histórico + checkout, desde o início) */}
+      <TotalRevenueCard />
 
       {/* Upsell */}
       {data?.upsell && <UpsellCard u={data.upsell} totalCents={k?.paid_cents ?? 0} />}

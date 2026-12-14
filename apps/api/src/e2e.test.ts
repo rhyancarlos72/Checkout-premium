@@ -1076,6 +1076,36 @@ describe('marketplace multiusuário', () => {
     }
   });
 
+  it('dashboard: faturamento total da empresa = histórico importado (por mês) + pedidos aprovados no checkout; só para a Prime', async () => {
+    db.revenue_history = [
+      { id: 'rh1', org_id: OWNER_ORG, month: '2025-07-01', source: 'Loja WooCommerce', orders: 10, gross_cents: 100000, estimated: false },
+      { id: 'rh2', org_id: OWNER_ORG, month: '2025-08-01', source: 'Loja WooCommerce', orders: 5, gross_cents: 50000, estimated: false },
+      { id: 'rh3', org_id: OWNER_ORG, month: '2026-01-01', source: 'Lista de compradores', orders: 2, gross_cents: 3000, estimated: true },
+      { id: 'rh4', org_id: B_ORG, month: '2025-07-01', source: 'Loja do outro', orders: 99, gross_cents: 999999, estimated: false },
+    ];
+    db.orders ??= [];
+    db.orders.push({ id: 'ord-total-1', org_id: OWNER_ORG, status: 'paid', total_cents: 1990, paid_at: '2026-11-20T15:00:00.000Z', created_at: '2026-11-20T14:59:00.000Z' });
+    try {
+      const paid = db.orders.filter((o) => o.org_id === OWNER_ORG && o.status === 'paid');
+      expect(paid.length).toBeGreaterThan(0);
+      const paidSum = paid.reduce((s, o) => s + o.total_cents, 0);
+      const r = await as('owner', 'GET', '/api/admin/dashboard/total');
+      expect(r.status).toBe(200);
+      expect(r.body.enabled).toBe(true);
+      expect(r.body.total_cents).toBe(153000 + paidSum); // histórico do outro produtor não entra
+      expect(r.body.orders).toBe(17 + paid.length);
+      expect(r.body.estimated).toBe(true);
+      expect(r.body.sources.map((x: any) => [x.source, x.gross_cents])).toEqual([['Loja WooCommerce', 150000], ['Lista de compradores', 3000], ['Checkout próprio', paidSum]]);
+      expect(r.body.months.slice(0, 2)).toEqual([{ month: '2025-07', history_cents: 100000, checkout_cents: 0 }, { month: '2025-08', history_cents: 50000, checkout_cents: 0 }]);
+      expect(r.body.months.reduce((s: number, m: any) => s + m.history_cents + m.checkout_cents, 0)).toBe(r.body.total_cents);
+      // outro produtor: o cartão não aparece
+      expect((await as('b', 'GET', '/api/admin/dashboard/total')).body).toEqual({ enabled: false });
+      expect(r.body.months.find((m: any) => m.month === '2026-11').checkout_cents).toBeGreaterThanOrEqual(1990);
+    } finally {
+      db.revenue_history = [];
+      db.orders = db.orders.filter((o) => o.id !== 'ord-total-1');
+    }
+  });
   it('área de membros: PDF da aula (link do Drive vira cópia guardada; cada produtor só usa os próprios arquivos)', async () => {
     const { driveCfg } = await import('./services/memberFiles.js');
     driveCfg.base = `${ext}/drive`;

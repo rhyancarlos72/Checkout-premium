@@ -9,7 +9,7 @@ import { HttpError, supabase } from './core.js';
  */
 export const TENANT_TABLES = new Set([
   'products', 'checkouts', 'order_bumps', 'checkout_bumps', 'coupons', 'orders', 'events', 'upsells', 'invoices',
-  'member_sections', 'member_modules', 'member_lessons',
+  'member_sections', 'member_modules', 'member_lessons', 'revenue_history',
 ]);
 
 export const tenantCtx = new AsyncLocalStorage<{ orgId: string | null }>();
