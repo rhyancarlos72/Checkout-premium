@@ -477,6 +477,33 @@ adminRouter.post('/products/:id/duplicate', async (req, res) => {
   const checkout = await createDefaultCheckout(copy, tpl);
   res.status(201).json({ ...copy, checkout });
 });
+/**
+ * Excluir produto. O banco não deixa apagar um produto que ainda tem checkout (todo produto ganha um ao ser
+ * criado), então antes ele apaga os checkouts do produto. Os pedidos antigos continuam (só perdem o vínculo).
+ * Bloqueia só quando apagar quebraria algo: página de vendas usando o checkout, ou área de membros com compradores.
+ */
+adminRouter.delete('/products/:id', async (req, res) => {
+  const id = uuid.parse(req.params.id);
+  const product = must(await supabase.from('products').select('id, name, members_enabled, checkouts(id)').eq('id', id).maybeSingle(), 'Produto não encontrado') as any;
+  const checkoutIds: string[] = (product.checkouts ?? []).map((c: any) => c.id);
+  if (checkoutIds.length) {
+    const { data: pages } = await rawDb.from('upsell_pages').select('title, slug').in('checkout_id', checkoutIds).limit(3);
+    if (pages?.length) throw new HttpError(409, `Este produto está em uma página de vendas (${pages.map((p: any) => p.title || p.slug).join(', ')}). Troque o checkout da página ou exclua a página antes.`);
+  }
+  if (product.members_enabled) {
+    const { count } = await supabase.from('order_items').select('id', { count: 'exact', head: true }).eq('product_id', id);
+    if (count) throw new HttpError(409, `Este produto tem área de membros com ${count} compra(s): excluir apagaria as aulas e o acesso dos compradores. Desative o produto em vez de excluir.`);
+  }
+  if (checkoutIds.length) {
+    const { error } = await supabase.from('checkouts').delete().in('id', checkoutIds);
+    if (error) throw new HttpError(409, error.message);
+  }
+  const { error } = await supabase.from('products').delete().eq('id', id);
+  if (error) throw new HttpError(409, error.code === '23503' ? 'Produto em uso por outro registro (desative em vez de excluir)' : error.message);
+  clearCheckoutCache();
+  await audit(req, 'product.delete', product.name, { id }).catch(() => {});
+  res.status(204).end();
+});
 crud('products', 'products', productSchema, '*, checkouts(id, slug, name, active, created_at, checkout_bumps(sort, bump:order_bumps(id, product_id, title, price_cents)))', 'created_at');
 
 const bumpSchema = z.object({

@@ -195,7 +195,7 @@ export default function ProductsPage() {
                 <Button size="sm" variant="ghost" onClick={() => navigate('/admin/checkouts')}><Palette className="h-3.5 w-3.5" /> Personalizar</Button>
                 <Button size="sm" variant="ghost" loading={duplicate.isPending && duplicate.variables === p.id} onClick={() => duplicate.mutate(p.id)} title="Duplicar produto e checkout"><CopyPlus className="h-3.5 w-3.5" /> Duplicar</Button>
                 <span className="flex-1" />
-                <Button size="sm" variant="ghost" aria-label="Excluir" onClick={() => confirm(`Excluir "${p.name}"?`) && remove.mutate(p.id, { onError: (e) => toast.err(e.message) })}>
+                <Button size="sm" variant="ghost" aria-label="Excluir" onClick={() => confirm(`Excluir "${p.name}"?\n\nO link do checkout deste produto para de funcionar. Os pedidos antigos continuam no painel.`) && remove.mutate(p.id, { onError: (e) => toast.err(e.message) })}>
                   <Trash2 className="h-4 w-4" />
                 </Button>
               </div>

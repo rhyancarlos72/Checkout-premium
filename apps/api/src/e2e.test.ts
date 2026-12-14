@@ -1106,6 +1106,52 @@ describe('marketplace multiusuário', () => {
       db.orders = db.orders.filter((o) => o.id !== 'ord-total-1');
     }
   });
+  it('excluir produto (mesmo com checkout e vendas): apaga o checkout junto, pedidos ficam; bloqueia página de vendas e área de membros com compradores', async () => {
+    const now = new Date().toISOString();
+    const mk = (n: string, extra: Record<string, unknown> = {}) => {
+      const pid = `00000000-0000-4000-8000-0000000de1${n}`;
+      const cid = `00000000-0000-4000-8000-0000000dc1${n}`;
+      db.products.push({ id: pid, org_id: OWNER_ORG, name: `Apagar ${n}`, price_cents: 990, active: false, created_at: now, ...extra });
+      db.checkouts.push({ id: cid, org_id: OWNER_ORG, product_id: pid, slug: `apagar-${n}`, name: `Apagar ${n}`, active: false, fields: {}, theme: {}, created_at: now });
+      return { pid, cid };
+    };
+    const a = mk('01');
+    const b = mk('02');
+    const c = mk('03', { members_enabled: true });
+    db.orders ??= [];
+    db.order_items ??= [];
+    db.upsell_pages ??= [];
+    db.orders.push({ id: 'ord-del-1', org_id: OWNER_ORG, checkout_id: a.cid, status: 'paid', total_cents: 990, created_at: now });
+    db.order_items.push({ id: 'oi-del-3', order_id: 'ord-del-1', product_id: c.pid, kind: 'main', name: 'Apagar 03', price_cents: 990 });
+    db.upsell_pages.push({ id: 'up-del-2', checkout_id: b.cid, title: 'Página Oferta', slug: 'oferta-x', created_at: now });
+    try {
+      // outro produtor não apaga produto da Prime
+      expect((await as('b', 'DELETE', `/api/admin/products/${a.pid}`)).status).not.toBe(204);
+      expect(db.products.some((x) => x.id === a.pid)).toBe(true);
+      // produto com checkout e venda: sai o produto e o checkout; o pedido continua
+      expect((await as('owner', 'DELETE', `/api/admin/products/${a.pid}`)).status).toBe(204);
+      expect(db.products.some((x) => x.id === a.pid)).toBe(false);
+      expect(db.checkouts.some((x) => x.id === a.cid)).toBe(false);
+      expect(db.orders.some((x) => x.id === 'ord-del-1')).toBe(true);
+      // checkout usado em página de vendas: avisa e não apaga nada
+      const pg = await as('owner', 'DELETE', `/api/admin/products/${b.pid}`);
+      expect(pg.status).toBe(409);
+      expect(pg.body.error).toMatch(/página de vendas \(Página Oferta\)/);
+      expect(db.checkouts.some((x) => x.id === b.cid)).toBe(true);
+      // área de membros com compradores: avisa para desativar
+      const mb = await as('owner', 'DELETE', `/api/admin/products/${c.pid}`);
+      expect(mb.status).toBe(409);
+      expect(mb.body.error).toMatch(/área de membros com 1 compra/);
+      expect(db.products.some((x) => x.id === c.pid)).toBe(true);
+    } finally {
+      const ids = [a, b, c];
+      db.products = db.products.filter((x) => !ids.some((i) => i.pid === x.id));
+      db.checkouts = db.checkouts.filter((x) => !ids.some((i) => i.cid === x.id));
+      db.orders = db.orders.filter((x) => x.id !== 'ord-del-1');
+      db.order_items = db.order_items.filter((x) => x.id !== 'oi-del-3');
+      db.upsell_pages = db.upsell_pages.filter((x) => x.id !== 'up-del-2');
+    }
+  });
   it('área de membros: PDF da aula (link do Drive vira cópia guardada; cada produtor só usa os próprios arquivos)', async () => {
     const { driveCfg } = await import('./services/memberFiles.js');
     driveCfg.base = `${ext}/drive`;
