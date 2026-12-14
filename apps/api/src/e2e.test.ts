@@ -2047,6 +2047,7 @@ describe('marketplace multiusuário', () => {
     const net = await import('node:net');
     const auths: string[] = [];
     let accept = true;
+    let dropMail = 0; // >0: derruba a conexão no próximo envio (como a Hostinger fazendo "Connection closed")
     const smtp = net.createServer((sock) => {
       sock.write('220 fake ESMTP\r\n');
       let buf = '';
@@ -2060,6 +2061,10 @@ describe('marketplace multiusuário', () => {
           else if (/^AUTH PLAIN/i.test(line)) {
             auths.push(Buffer.from(line.split(' ')[2] ?? '', 'base64').toString().split('\0').pop()!);
             sock.write(accept ? '235 ok\r\n' : '535 senha incorreta\r\n');
+          } else if (/^MAIL FROM/i.test(line) && dropMail > 0) {
+            dropMail--;
+            sock.destroy();
+            return;
           } else if (/^QUIT/i.test(line)) sock.end('221 bye\r\n');
           else sock.write('250 ok\r\n');
         }
@@ -2088,6 +2093,20 @@ describe('marketplace multiusuário', () => {
       expect((await as('owner', 'PUT', '/api/admin/integrations/email/smtp', { ...cfg, pass: '', fromName: 'Loja Nova' })).status).toBe(200);
       expect(auths.slice(-1)[0]).toBe('senha-1');
       expect((await as('owner', 'GET', '/api/admin/integrations/email/smtp')).body.fromName).toBe('Loja Nova');
+
+      // conexão caiu no meio do envio: tenta de novo na hora (conexão nova) e o cliente recebe, sem esperar o reenvio
+      const { sendSubscriptionEmail } = await import('./services/email.js');
+      const mail = { to: 'cai@x.com', name: 'Ana', orderId: null, subject: 'Teste', title: 'Teste', paragraphs: ['oi'] };
+      // (dependendo de quando cai, a biblioteca devolve "Connection closed unexpectedly" na hora, igual na produção)
+      dropMail = 1;
+      expect(await sendSubscriptionEmail({ ...mail, event: 'teste_conexao_1' })).toBe(true);
+      expect(dropMail).toBe(0);
+      expect(db.integration_logs.filter((l) => l.event === 'teste_conexao_1').map((l) => l.ok)).toEqual([true]);
+      // caiu de novo na 2ª tentativa: registra a falha (o reenvio automático de sempre cuida depois)
+      dropMail = 99;
+      expect(await sendSubscriptionEmail({ ...mail, event: 'teste_conexao_2' })).toBe(false);
+      dropMail = 0;
+      expect(db.integration_logs.filter((l) => l.event === 'teste_conexao_2').map((l) => l.ok)).toEqual([false]);
 
       expect((await as('owner', 'DELETE', '/api/admin/integrations/email/smtp')).status).toBe(200);
       expect((await as('owner', 'GET', '/api/admin/integrations/email/smtp')).body.source).not.toBe('painel');

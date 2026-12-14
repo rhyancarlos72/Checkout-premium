@@ -93,6 +93,10 @@ async function refreshCooldown(now = Date.now()) {
   const hit = ((data ?? []) as any[]).find((l) => isRateLimitError(String(l.message ?? '')));
   if (hit) coolUntil = Math.max(coolUntil, new Date(hit.created_at).getTime() + 60 * 60_000);
 }
+/** Conexão com o servidor de e-mail caiu ou não respondeu (vale tentar de novo na hora, numa conexão nova). */
+export const isConnectionError = (e: any) =>
+  ['ECONNECTION', 'ESOCKET', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE'].includes(String(e?.code ?? '')) ||
+  /connection closed|connection timeout|greeting never received|socket hang up|econnreset/i.test(String(e?.message ?? ''));
 export const isRateLimitError = (msg: string) => /ratelimit|rate limit|4\.7\.1|too many (messages|recipients|connections)|sending limit|quota/i.test(msg);
 /** Marketing em pausa por causa do limite do servidor? (até quando, ou null) */
 export function marketingCooldown(now = Date.now()) {
@@ -126,6 +130,10 @@ async function send(toRaw: string, subject: string, html: string, orderId: strin
     if (marketingCooldown()) return false;
     await waitMarketingTurn();
   }
+  const logSent = async () => {
+    await supabase.from('integration_logs').insert({ integration: 'email', order_id: orderId, event, ok: true, message: 'enviado' });
+    return true;
+  };
   try {
     const fromAddr = mailConfig().from;
     const mail = {
@@ -143,14 +151,20 @@ async function send(toRaw: string, subject: string, html: string, orderId: strin
     try {
       await t.sendMail(mail);
     } catch (e: any) {
+      // conexão caiu (a Hostinger fecha a conexão reaproveitada): tenta de novo em 2 s numa conexão nova,
+      // em vez de esperar o reenvio automático (que levava de 3 a 11 minutos para o cliente receber o acesso)
+      if (isConnectionError(e)) {
+        await new Promise((r) => setTimeout(r, env.NODE_ENV === 'test' ? 0 : 2_000));
+        await t.sendMail({ ...mail, messageId: `<${crypto.randomUUID()}@${fromAddr.split('@')[1] ?? 'localhost'}>` });
+        return logSent();
+      }
       // e-mail importante bateu no limite: o marketing para na hora e ele tenta de novo uma vez, 20 s depois
       if (marketing || !isRateLimitError(String(e?.message ?? ''))) throw e;
       coolUntil = Date.now() + 60 * 60_000;
       await new Promise((r) => setTimeout(r, env.NODE_ENV === 'test' ? 0 : 20_000));
       await t.sendMail({ ...mail, messageId: `<${crypto.randomUUID()}@${fromAddr.split('@')[1] ?? 'localhost'}>` });
     }
-    await supabase.from('integration_logs').insert({ integration: 'email', order_id: orderId, event, ok: true, message: 'enviado' });
-    return true;
+    return logSent();
   } catch (e: any) {
     logger.error({ err: e?.message, orderId }, 'Falha ao enviar e-mail');
     // limite do servidor: segura o marketing por 1 hora (o e-mail de acesso continua tentando)
