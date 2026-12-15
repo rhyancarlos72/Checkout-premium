@@ -39,6 +39,7 @@ export class HttpError extends Error {
     public status: number,
     message: string,
     public code?: string,
+    public detail?: string, // motivo técnico: fica no pedido/log, não vai para o cliente
   ) {
     super(message);
   }

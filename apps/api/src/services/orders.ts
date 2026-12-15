@@ -33,6 +33,13 @@ const trackingKeys = [
   'wa', // link do áudio no WhatsApp (/r/TOKEN): de qual áudio veio a venda
 ] as const;
 
+/** Mensagem do checkout quando o cartão da Efí está fora do ar ou lento: o Pix segue funcionando. */
+export const CARD_UNAVAILABLE_MSG = 'O pagamento com cartão está instável agora. Pague com Pix: é aprovado na hora e o acesso chega no seu e-mail.';
+/** Efí sem resposta (tempo esgotado) ou com erro do lado dela (5xx → 502 aqui). Recusa do banco NÃO entra aqui. */
+export function isEfiCardOutage(e: any) {
+  return e?.name === 'AbortError' || /aborted|timeout|fetch failed|ECONNRESET|ETIMEDOUT/i.test(String(e?.message ?? '')) || (e instanceof HttpError && e.status >= 500);
+}
+
 export const createOrderSchema = z.object({
   checkout_slug: z.string().regex(/^[a-z0-9-]{3,60}$/),
   customer: z.object({
@@ -395,6 +402,10 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
         customer: { name: input.customer.name, cpf, email: input.customer.email, phone: input.customer.phone },
         // produtor com cartão liberado: a parte dele vai direto para a conta Efí dele (payee_code)
         repasse: sp ? { payeeCode: String((await orgInfo(checkout.org_id))?.recipient?.payee_code ?? ''), fixedCents: sp.producerCents } : null,
+      }).catch((e: any) => {
+        // Efí fora do ar ou lenta (erro 5xx ou sem resposta em 20 s): não é recusa do banco → oferece o Pix
+        if (isEfiCardOutage(e)) throw new HttpError(503, CARD_UNAVAILABLE_MSG, 'card_unavailable', `Cartão Efí indisponível: ${String(e?.message ?? e).slice(0, 200)}`);
+        throw e;
       });
       await Promise.all([
         itemsSaved,
@@ -536,8 +547,8 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
       },
     };
   } catch (e: any) {
-    await supabase.from('orders').update({ status: 'failed', error: String(e?.message ?? e).slice(0, 500) }).eq('id', order.id);
-    logger.error({ orderId: order.id, err: e?.message }, 'Falha ao gerar PIX');
+    await supabase.from('orders').update({ status: 'failed', error: String(e?.detail ?? e?.message ?? e).slice(0, 500) }).eq('id', order.id);
+    logger.error({ orderId: order.id, err: e?.detail ?? e?.message }, card ? 'Falha no pagamento com cartão' : 'Falha ao gerar PIX');
     throw e instanceof HttpError ? e : new HttpError(502, 'Não foi possível gerar o PIX. Tente novamente.');
   }
 }

@@ -2,7 +2,7 @@
 const sb = () => import('./supabase').then((m) => m.supabase);
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string, public issues?: { path: string; message: string }[]) {
+  constructor(public status: number, message: string, public issues?: { path: string; message: string }[], public code?: string) {
     super(message);
   }
 }
@@ -19,7 +19,7 @@ async function request<T>(method: string, path: string, body?: unknown, auth = f
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (auth && res.status === 401 && json.code !== 'MFA_REQUIRED') await (await sb()).auth.signOut();
-    throw new ApiError(res.status, json.error ?? 'Erro inesperado', json.issues);
+    throw new ApiError(res.status, json.error ?? 'Erro inesperado', json.issues, json.code);
   }
   return json as T;
 }

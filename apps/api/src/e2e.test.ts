@@ -177,6 +177,8 @@ const fake = http.createServer((req, res) => {
       if (req.headers.authorization !== 'Bearer efi-tok') return json(401, {});
       const id = String(++efiSeq);
       const tok = String(body.payment_token);
+      // Efí fora do ar: erro interno dela (500)
+      if (tok.includes('efi500')) return json(500, { error_description: 'Não conseguimos completar sua requisição, entre em contato com o suporte' });
       const status = tok.includes('refuse') ? 'unpaid' : tok.includes('challenge') ? 'waiting' : 'approved';
       efiCharges.set(id, { status, body, total: body.items[0].value });
       return json(200, {
@@ -2057,6 +2059,14 @@ describe('marketplace multiusuário', () => {
     expect(no.status).toBe(402);
     expect(no.body.error).toMatch(/G4 - Transação não autorizada/);
     expect(db.orders.filter((x) => db.customers.find((c) => c.id === x.customer_id)?.email === 'b-no@x.com').every((x) => x.status === 'failed')).toBe(true);
+
+    // Efí fora do ar → aviso claro com código card_unavailable (o checkout oferece o Pix); o motivo técnico fica no pedido
+    const down = await buy('b-down@x.com', 'tok-efi500-1234567890');
+    expect(down.status).toBe(503);
+    expect(down.body).toMatchObject({ code: 'card_unavailable', error: expect.stringMatching(/Pague com Pix/) });
+    expect(down.body.error).not.toMatch(/Efí|aborted/);
+    const oDown = db.orders.find((x) => db.customers.find((c) => c.id === x.customer_id)?.email === 'b-down@x.com')!;
+    expect(oDown).toMatchObject({ status: 'failed', error: expect.stringMatching(/Cartão Efí indisponível: Efí: Não conseguimos/) });
 
     // banco pede verificação (3DS) → pendente com os dados do desafio; a notificação da Efí aprova
     const ch = await buy('b-3ds@x.com', 'tok-challenge-1234567890');

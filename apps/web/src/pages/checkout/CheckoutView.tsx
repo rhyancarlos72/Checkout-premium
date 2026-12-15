@@ -209,6 +209,9 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const [couponOpen, setCouponOpen] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  // cartão da Efí fora do ar/lento: mostra o botão "Pagar com Pix" junto com o aviso
+  const [pixFallback, setPixFallback] = useState(false);
+  const payPixNow = useRef(false);
   const [ctaVisible, setCtaVisible] = useState(true);
   const ctaRef = useRef<HTMLButtonElement>(null);
   const footerRef = useRef<HTMLElement>(null);
@@ -497,12 +500,16 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
       const challenge = (r.order as { tds_challenge?: { action_url: string; creq: string; threeDSSessionData: string } | null } | undefined)?.tds_challenge;
       if (challenge) submitThreeDS(challenge);
     },
-    onError: (e) => setServerError(foreign ? tr.errPay : e instanceof ApiError ? e.message : 'Não foi possível gerar o Pix. Tente novamente.'),
+    onError: (e) => {
+      setPixFallback(!foreign && e instanceof ApiError && e.code === 'card_unavailable');
+      setServerError(foreign ? tr.errPay : e instanceof ApiError ? e.message : byCard ? 'Não foi possível concluir o pagamento com cartão. Tente de novo ou pague com Pix.' : 'Não foi possível gerar o Pix. Tente novamente.');
+    },
   });
 
   const onSubmit = handleSubmit(
     async (v) => {
       setServerError(null);
+      setPixFallback(false);
       if (preview) return setServerError(tr.previewOnly);
       if (efiCard) {
         const ce = validateCard(cardData);
@@ -568,6 +575,12 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const compareAt = t.compareAtCents ?? 0;
   const productImage = checkout.product.image_url || t.mockupUrl;
   const busy = submit.isPending || tokenizing;
+  // "Pagar com Pix agora": depois que a forma de pagamento virou Pix, gera o Pix com os dados já preenchidos
+  useEffect(() => {
+    if (!payPixNow.current || method !== 'pix') return;
+    payPixNow.current = false;
+    document.querySelector<HTMLFormElement>('#ck-form')?.requestSubmit();
+  }, [method]);
   const showSticky = !ctaVisible && !footerVisible;
 
   // ---------- blocos reutilizados (desktop lateral / mobile empilhado)
@@ -1087,7 +1100,28 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
             {totals}
           </section>
 
-          {serverError && <div className="animate-fade-in rounded-[calc(var(--ck-r)*.75)] border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm font-medium text-red-600">{serverError}</div>}
+          {serverError && (
+            <div className="animate-fade-in rounded-[calc(var(--ck-r)*.75)] border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm font-medium text-red-600">
+              {serverError}
+              {pixFallback && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  // troca para Pix e já gera o Pix com os mesmos dados (o efeito abaixo envia o formulário)
+                  onClick={() => {
+                    setPixFallback(false);
+                    setServerError(null);
+                    if (method === 'pix') return document.querySelector<HTMLFormElement>('#ck-form')?.requestSubmit();
+                    payPixNow.current = true;
+                    setMethod('pix');
+                  }}
+                  className="ck-cta mt-3 flex h-12 w-full items-center justify-center gap-2 text-[15px] font-bold disabled:opacity-70"
+                >
+                  Pagar com Pix agora
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="space-y-4">
             <button ref={ctaRef} type="submit" disabled={busy} className="ck-cta flex h-[60px] w-full items-center justify-center gap-2.5 text-[17px] font-bold disabled:opacity-70">
