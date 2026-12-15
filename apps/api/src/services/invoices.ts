@@ -220,11 +220,14 @@ const numberOf = (j: any) => {
 async function loadOrder(orderId: string) {
   const { data } = await supabase
     .from('orders')
-    .select('id, number, status, total_cents, customer:customers(name, email, phone, document), items:order_items(kind, name, price_cents)')
+    .select('id, number, status, total_cents, provider, customer:customers(name, email, phone, document), items:order_items(kind, name, price_cents)')
     .eq('id', orderId)
     .maybeSingle();
-  return data as (InvoiceOrder & { status: string }) | null;
+  return data as (InvoiceOrder & { status: string; provider?: string | null }) | null;
 }
+
+/** Venda internacional = paga pela Stripe (US$/€, cliente de fora): não leva nota fiscal automática. */
+export const isInternationalSale = (o: { provider?: string | null }) => o.provider === 'stripe';
 
 /**
  * Emite a nota de um pedido pago. Seguro para chamar várias vezes:
@@ -242,6 +245,8 @@ async function emitInvoiceImpl(orderId: string, opts: { retry?: boolean; manual?
   const o = await loadOrder(orderId);
   if (!o) return { ok: false, message: 'Pedido não encontrado' };
   if (o.status !== 'paid') return { ok: false, message: 'Só pedidos pagos recebem nota fiscal' };
+  // vendas internacionais ficam sem nota automática (o botão manual do pedido ainda emite, se precisar)
+  if (!opts.manual && isInternationalSale(o)) return { ok: false, message: 'Venda internacional: sem nota fiscal automática' };
 
   const amount = invoiceAmountCents(o, s);
   // trava: cria a linha; se já existir, só segue quando for nova tentativa de uma nota com erro

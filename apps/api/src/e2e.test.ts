@@ -1911,6 +1911,8 @@ describe('marketplace multiusuário', () => {
     await settle();
     expect(oEu.status).toBe('paid');
     expect(oEu.tracking).toMatchObject({ paid_currency: 'EUR', paid_amount_minor: 1074 });
+    // venda internacional paga: sem nota fiscal automática
+    expect((db.invoices ?? []).filter((i) => i.order_id === oEu.id || i.order_id === oCl.id)).toHaveLength(0);
     // preço local da Stripe (Adaptive Pricing): pedido em US$ 5,88, cliente do México pagou MX$ 105,00 → aprova
     // (o valor original vem em currency_conversion) e a venda vai para a PayTracking/Meta na moeda paga (MXN)
     const sUs = stripeSessions.get(oUs.provider_charge_id)!;

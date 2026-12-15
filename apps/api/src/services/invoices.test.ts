@@ -36,6 +36,12 @@ describe('Spedy: uma nota por venda', () => {
     expect(p.payments[0]).toEqual({ type: 'pix', value: 29.9 });
     expect(p.integrationId).toBe(order.id);
   });
+  it('venda internacional (Stripe) fica sem nota automática; Pix e cartão BR seguem com nota', () => {
+    expect(inv.isInternationalSale({ provider: 'stripe' })).toBe(true);
+    expect(inv.isInternationalSale({ provider: 'efi' })).toBe(false);
+    expect(inv.isInternationalSale({ provider: 'woovi' })).toBe(false);
+    expect(inv.isInternationalSale({})).toBe(false);
+  });
   it('mapeia status da Spedy', () => {
     expect(inv.mapSpedyStatus('authorized')).toBe('issued');
     expect(inv.mapSpedyStatus('enqueued')).toBe('processing');
