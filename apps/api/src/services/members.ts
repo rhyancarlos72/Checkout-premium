@@ -472,7 +472,7 @@ const PASS_ALPHABET = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 /** Senha aleatória fácil de digitar no celular (ex.: "Kp7m-x3Qa"). */
 export function randomPassword() {
   const pick = (n: number) => Array.from({ length: n }, () => PASS_ALPHABET[crypto.randomInt(PASS_ALPHABET.length)]).join('');
-  return `${pick(4)}-${pick(4)}`;
+  return pick(8); // 8 caracteres seguidos, sem traço (fácil de copiar e digitar no celular)
 }
 export function hashPassword(password: string) {
   const salt = crypto.randomBytes(16);

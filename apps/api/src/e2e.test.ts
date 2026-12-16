@@ -913,7 +913,7 @@ describe('área de membros', () => {
 
       // conta do aluno criada na hora: login (e-mail) + senha aleatória no WhatsApp de entrega
       const wa = waSent.map((w) => String(w.body?.text ?? '')).find((t) => t.includes('lia@x.com'))!;
-      expect(wa).toMatch(/Senha: \*[A-Za-z2-9]{4}-[A-Za-z2-9]{4}\*/);
+      expect(wa).toMatch(/Senha: \*[A-Za-z2-9]{8}\*/); // 8 caracteres, sem traço
       expect(wa).toContain('https://checkout.loja.com/membros/login');
       const senha = wa.match(/Senha: \*([^*]+)\*/)![1];
       expect(db.member_accounts.filter((a) => a.customer_id === o.customer_id)).toHaveLength(1);
