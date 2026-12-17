@@ -96,6 +96,16 @@ describe('telefone e texto', () => {
     expect(wa.phoneVariants('595981123456')).toEqual(['595981123456']);
     expect(wa.optOutWord('Salir')).toBe('SALIR');
   });
+  it('recuperação internacional nos 3 tons, sem Pix', () => {
+    for (const attempt of [1, 2, 3]) {
+      const es = wa.buildRecoveryMessageIntl({ phone: '5491123456789', lang: 'es', name: 'Juan', link: 'https://x.com/c/1?lang=es', attempt, product: 'Pack', amount: '$229 MXN' });
+      expect(es).toMatch(/Juan/);
+      expect(es).toMatch(/https:\/\/x\.com\/c\/1\?lang=es/);
+      expect(es).toMatch(/SALIR/);
+      expect(es).not.toMatch(/Pix|Olá/);
+      expect(wa.buildRecoveryMessageIntl({ phone: '12125551234', lang: 'en', name: 'Ann', link: 'https://x.com', attempt, product: 'Pack' })).toMatch(/STOP/);
+    }
+  });
   it('acesso em espanhol e inglês, sem textos do Brasil', () => {
     const items = [{ name: 'Pack Etiquetas', url: 'https://x.com/a', kind: 'main' }];
     const es = wa.buildApprovedMessageIntl({ phone: '525512345678', lang: 'es', name: 'maría lópez', amount: '$229 MXN', items, members: { loginUrl: 'https://m.x', email: 'a@b.c', password: 'Abc23456' } });

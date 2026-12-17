@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 import { fetchWithTimeout, isForeignPhone, logger, shortOrderCode, sleep, supabase } from '../lib/core.js';
 import { RECOVERY_ORDER_SELECT, sendRecoveryForOrder } from './email.js';
-import { foreignMoney, mailLangOf } from './emailText.js';
+import { checkoutReturnUrl, foreignMoney, mailLangOf } from './emailText.js';
 import { ensureMemberAccess } from './members.js';
 import { isOwnerOrg, orgOfOrder, ownerOrgId } from '../lib/tenant.js';
 
@@ -610,14 +610,14 @@ export function optOutWord(text: string): string | null {
 }
 /** Telefones (normalizados) que pediram para sair, dentre os informados. Sem a tabela (SQL não rodado): ninguém. */
 export async function optedOut(phones: string[]): Promise<Set<string>> {
-  const all = [...new Set(phones.map(normalizePhoneBR).filter(Boolean).flatMap(phoneVariants))];
+  const all = [...new Set(phones.map(normalizePhoneAny).filter(Boolean).flatMap(phoneVariants))];
   if (!all.length) return new Set();
   const { data, error } = await supabase.from('wa_optouts').select('phone').in('phone', all);
   if (error) return new Set();
   const out = new Set<string>();
   const hit = new Set((data ?? []).map((r: any) => r.phone));
   for (const p of phones) {
-    const n = normalizePhoneBR(p);
+    const n = normalizePhoneAny(p);
     if (n && phoneVariants(n).some((v) => hit.has(v))) out.add(n);
   }
   return out;
@@ -971,6 +971,35 @@ export function buildApprovedMessageIntl(p: { phone: string; lang: 'es' | 'en' |
   return `${partes.filter(Boolean).join('\n\n')}\n\n${pick(t.optout, 'optout')}`;
 }
 
+/** Lembrete de compra internacional não finalizada (espanhol/inglês), 3 tons: gentil → ajuda → último aviso. */
+export function buildRecoveryMessageIntl(p: { phone: string; lang: 'es' | 'en' | 'pt'; name: string; link: string; attempt: number; product?: string | null; amount?: string | null }) {
+  if (p.lang === 'pt') return buildRecoveryMessage({ phone: p.phone, name: p.name, link: p.link, attempt: p.attempt, product: p.product });
+  const es = p.lang === 'es';
+  const n = firstName(p.name, es ? 'hola' : 'there');
+  const P = `*${(p.product || (es ? 'tu producto' : 'your product')).trim()}*`;
+  const valor = p.amount ? (es ? ` por ${p.amount}` : ` for ${p.amount}`) : '';
+  const t = p.attempt >= 3 ? 3 : p.attempt === 2 ? 2 : 1;
+  const pick = (pool: string[], key: string) => pickFresh(pool, p.phone, `${p.lang}_r${t}_${key}`);
+  const pools = es
+    ? {
+        1: [`¡Hola, ${n}! Vimos que no terminaste tu compra de ${P}${valor}. ¿Tuviste algún problema con el pago?`, `Hola, ${n} 🙂 Tu pedido de ${P} quedó pendiente. Puedes terminarlo en un minuto.`, `¡Hola, ${n}! Guardamos tu pedido de ${P}${valor}. Falta solo el pago.`],
+        2: [`${n}, ¿te ayudo a terminar tu compra de ${P}? Si la tarjeta falló, prueba de nuevo o con otra tarjeta.`, `Hola, ${n}. Tu acceso a ${P} sigue esperando: si tuviste un error con la tarjeta, aquí puedes intentarlo otra vez.`],
+        3: [`${n}, último aviso: tu pedido de ${P}${valor} vence pronto.`, `Hola, ${n}. Es el último recordatorio de tu compra de ${P}. Después de esto no volvemos a escribir.`],
+        link: ['👉 Termina aquí:', '👉 Completa tu compra:', '🔗 Tu enlace:'],
+        oi: ['Si el enlace está gris, responde *hola* y se pone azul.', 'Responde *hola* para que el enlace quede azul 😉'],
+        optout: ['— Si no quieres recibir más mensajes, responde SALIR.', '— Para no recibir más avisos, responde SALIR.'],
+      }
+    : {
+        1: [`Hi, ${n}! We noticed you didn't finish buying ${P}${valor}. Did you have any trouble with the payment?`, `Hi, ${n} 🙂 Your order for ${P} is still pending. You can finish it in a minute.`],
+        2: [`${n}, can I help you finish your purchase of ${P}? If the card failed, try again or use another card.`, `Hi, ${n}. Your access to ${P} is still waiting: if the card failed, you can try again here.`],
+        3: [`${n}, last reminder: your order for ${P}${valor} expires soon.`, `Hi, ${n}. This is the last reminder about ${P}. We won't message again after this.`],
+        link: ['👉 Finish here:', '👉 Complete your purchase:', '🔗 Your link:'],
+        oi: ['If the link looks grey, reply *hi* and it turns blue.', 'Reply *hi* so the link turns blue 😉'],
+        optout: ['— If you don\'t want more messages, reply STOP.', '— To stop these reminders, reply STOP.'],
+      };
+  return `${pick(pools[t], 'abre')}\n\n${pick(pools.link, 'link')}\n${p.link}\n\n${pick(pools.oi, 'oi')}\n\n${pick(pools.optout, 'optout')}`;
+}
+
 export function buildRecoveryMessage(p: { phone: string; name: string; link: string; attempt: number; pixCode?: string | null; product?: string | null; totalCents?: number | null }) {
   const n = firstName(p.name, 'tudo bem');
   const prod = (p.product || 'seu produto').trim();
@@ -1130,7 +1159,7 @@ export async function recoveryEmailFallback(orderId: string, customerId: string,
   }
 }
 
-export const WA_RECOVERY_SELECT = 'id, number, checkout_id, status, provider, created_at, public_token, pix_code, expires_at, customer_id, total_cents, tracking, customer:customers(name, phone), checkout:checkouts(slug), items:order_items(kind, name, product_id)';
+export const WA_RECOVERY_SELECT = 'id, number, checkout_id, status, provider, fx, created_at, public_token, pix_code, expires_at, customer_id, total_cents, tracking, customer:customers(name, phone), checkout:checkouts(slug), items:order_items(kind, name, product_id)';
 
 /** Minutos de espera para o lembrete `n`: o 1º conta da hora do Pix; os seguintes, do lembrete anterior (automático ou manual). */
 function recoveryGapMinutes(cfg: WhatsAppConfig, n: number) {
@@ -1145,6 +1174,7 @@ function recoveryGapMinutes(cfg: WhatsAppConfig, n: number) {
  * link: outro link no lugar do curto do pedido (ex.: o rastreável do áudio); instance: continua no mesmo número.
  */
 export async function sendRecoveryText(o: any, attempt: number, cfg: WhatsAppConfig, opts: { link?: string; instance?: string } = {}): Promise<SendResult> {
+  if (o.provider === 'stripe') return sendRecoveryTextIntl(o, attempt, cfg);
   const phone = normalizePhoneBR(o.customer.phone);
   const pixValid = cfg.recovery.includePix && o.status === 'pending' && o.pix_code && (!o.expires_at || new Date(o.expires_at) > new Date());
   // link direto para o Pix pendente (se vencer, a página gera outro com um toque, sem preencher nada)
@@ -1157,6 +1187,16 @@ export async function sendRecoveryText(o: any, attempt: number, cfg: WhatsAppCon
   return r;
 }
 
+/** Lembrete da compra internacional (cartão): idioma e moeda do comprador, link de volta ao checkout dele, sem Pix. */
+async function sendRecoveryTextIntl(o: any, attempt: number, cfg: WhatsAppConfig): Promise<SendResult> {
+  const lang = mailLangOf(o);
+  const fx = o.fx?.currency && o.fx.currency !== 'brl' ? o.fx : null;
+  const link = o.checkout?.slug && fx ? checkoutReturnUrl(env.PUBLIC_URL, o.checkout.slug, lang, fx.currency).replace('utm_medium=email', 'utm_medium=whatsapp') : `${env.PUBLIC_URL}/r/${shortOrderCode(o.number)}`;
+  const product = (fx?.lines ?? []).find((l: any) => l.kind === 'main')?.name ?? (o.items ?? []).find((i: any) => i.kind === 'main')?.name ?? null;
+  const text = buildRecoveryMessageIntl({ phone: normalizePhoneAny(o.customer.phone), lang, name: o.customer.name ?? '', link, attempt: Math.min(attempt, 3), product, amount: fx ? foreignMoney(fx.total, fx.currency, lang) : null });
+  return sendWhatsAppText(o.customer.phone, text, cfg);
+}
+
 /**
  * Envia UM lembrete de recuperação no WhatsApp (link curto + código Pix numa mensagem separada).
  * Reserva a tentativa ANTES de enviar (nunca duplica). Automático: se o WhatsApp falhar, vai por e-mail no lugar.
@@ -1165,7 +1205,8 @@ async function sendOneWaRecovery(o: any, attempt: number, cfg: WhatsAppConfig, o
   const { error } = await supabase.from('events').insert({ order_id: o.id, checkout_id: o.checkout_id, type: 'wa_recovery', data: { attempt, ...(opts.manual ? { manual: true } : {}) } });
   if (error) return { ok: false, error: 'tentativa já registrada', viaEmail: false } as SendResult & { viaEmail: boolean };
   // lembretes automáticos marcados no painel (ex.: 1º e 3º): texto curto → áudio → link + Pix, pela fila (no horário)
-  if (!opts.manual && !opts.waDown) {
+  if (!opts.manual && !opts.waDown && o.provider !== 'stripe') {
+    // (compra internacional: sem áudio, que é em português)
     const { queueRecoveryAudio } = await import('./waAudio.js');
     if (await queueRecoveryAudio(o, attempt).catch(() => false)) {
       await logWa(o.id, `recovery_${attempt}`, { ok: true, instance: 'áudio na fila' });
@@ -1175,7 +1216,8 @@ async function sendOneWaRecovery(o: any, attempt: number, cfg: WhatsAppConfig, o
   // Evolution fora do ar nesta rodada? não espera o tempo esgotar de novo: vai direto para o e-mail
   const r: SendResult = opts.waDown ? { ok: false, error: opts.waDown } : await sendRecoveryText(o, attempt, cfg);
   let viaEmail = false;
-  if (!r.ok && !opts.manual) viaEmail = await recoveryEmailFallback(o.id, o.customer_id, attempt); // manual já manda o e-mail junto
+  // internacional já tem a própria sequência de e-mails no idioma do comprador: não duplica
+  if (!r.ok && !opts.manual && o.provider !== 'stripe') viaEmail = await recoveryEmailFallback(o.id, o.customer_id, attempt); // manual já manda o e-mail junto
   await logWa(o.id, `recovery_${attempt}${opts.manual ? '_manual' : ''}`, viaEmail ? { ...r, hint: `${r.hint ? `${r.hint} ` : ''}Lembrete enviado por e-mail no lugar.` } : r);
   return { ...r, viaEmail };
 }
@@ -1191,7 +1233,6 @@ export async function sendWhatsAppRecoveryNow(orderId: string): Promise<{ ok: bo
   const o: any = data;
   if (!o) return { ok: false, message: 'pedido não encontrado' };
   if (!o.customer?.phone) return { ok: false, message: 'cliente sem telefone' };
-  if (o.provider === 'stripe') return { ok: false, message: 'compra internacional: a recuperação vai só por e-mail' };
   const owner = await ownerOrgId();
   if (owner && (await orgOfOrder(o.id)) !== owner) return { ok: false, message: 'o WhatsApp da plataforma é só para as vendas da Prime' };
   const { count } = await supabase.from('events').select('id', { count: 'exact', head: true }).eq('order_id', o.id).eq('type', 'wa_recovery');
@@ -1212,7 +1253,7 @@ export async function sendWhatsAppRecoveries(max = 10) {
     .gte('created_at', since)
     .order('created_at', { ascending: true })
     .limit(200);
-  const all = ((data ?? []) as any[]).filter((o) => o.customer?.phone && o.checkout?.slug && o.provider !== 'stripe'); // internacional: só o e-mail de recuperação
+  const all = ((data ?? []) as any[]).filter((o) => o.customer?.phone && o.checkout?.slug); // internacional também (no idioma do comprador)
   // várias cobranças pendentes da mesma pessoa (valores diferentes): lembra só da mais recente
   const latest = new Map<string, any>();
   for (const o of all) if (!latest.has(o.customer_id) || latest.get(o.customer_id).created_at < o.created_at) latest.set(o.customer_id, o);
@@ -1247,7 +1288,7 @@ export async function sendWhatsAppRecoveries(max = 10) {
     if ((Date.now() - from) / 60000 < recoveryGapMinutes(cfg, next)) continue;
     if (o.tracking?.upsell_of || o.tracking?.renewed_from) continue; // upsell e Pix renovado não entram nos lembretes
     if (buyers.has(o.customer_id)) continue; // já comprou depois? não incomoda
-    if (optouts.has(normalizePhoneBR(o.customer.phone))) continue;
+    if (optouts.has(normalizePhoneAny(o.customer.phone))) continue;
     const r = await sendOneWaRecovery(o, next, cfg, { waDown });
     if (r.error === 'tentativa já registrada') continue;
     if (!r.ok && !waDown && isWaUnavailable(r.error)) waDown = r.error ?? 'WhatsApp indisponível';

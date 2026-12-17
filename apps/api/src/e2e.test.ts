@@ -1914,6 +1914,19 @@ describe('marketplace multiusuário', () => {
     expect(waCl[0].body.text).toMatch(/SALIR/);
     expect(waCl[0].body.text).toMatch(/\*hola\*/);
     expect(waCl[0].body.text).not.toMatch(/Pix|Olá|Oi,|R\$/);
+    // recuperação da compra internacional pendente: WhatsApp em espanhol, link de volta ao checkout dele, sem Pix
+    {
+      const mxp = await intl('8931442', 'mxrec@mx.com', { currency: 'mxn', lang: 'es', customer: { ...buyer, email: 'mxrec@mx.com', phone: '+52 55 1234 9876' } });
+      const oMxp = db.orders.find((x) => x.public_token === mxp.body.token)!;
+      const rec = await as('owner', 'POST', `/api/admin/orders/${oMxp.id}/recovery-email`);
+      expect(rec.body.message).toMatch(/WhatsApp enviado \(1º lembrete\)/);
+      const m = waSent.filter((w) => w.body?.number === '525512349876');
+      expect(m).toHaveLength(1); // só o lembrete (sem mensagem de código Pix)
+      expect(m[0].body.text).toMatch(/\/c\/8931442\?lang=es&moeda=mxn&utm_source=recovery&utm_medium=whatsapp/);
+      expect(m[0].body.text).toMatch(/MXN/);
+      expect(m[0].body.text).toMatch(/SALIR/);
+      expect(m[0].body.text).not.toMatch(/Pix|Olá|Oi,|R\$/);
+    }
     // pago na moeda certa: aprova e registra o total em reais
     Object.assign(sEu, { status: 'complete', payment_status: 'paid', amount_total: 1074 });
     await send({ type: 'checkout.session.completed', data: { object: { id: oEu.provider_charge_id } } }, secret2);
