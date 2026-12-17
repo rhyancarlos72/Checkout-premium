@@ -73,4 +73,15 @@ describe('páginas para agentes', () => {
     const r = await fetch(`${url}/about`, { redirect: 'manual' });
     expect([r.status, r.headers.get('location')]).toEqual([301, '/sobre']);
   });
+
+  it('términos y privacidad en español para la landing internacional', async () => {
+    for (const [path, h1] of [['/es/terminos', 'Términos de uso'], ['/es/privacidad', 'Política de privacidad']]) {
+      const r = await fetch(`${url}${path}`);
+      expect(r.status).toBe(200);
+      const html = await r.text();
+      expect(html).toContain('<html lang="es">');
+      expect(html).toContain(`<h1>${h1}</h1>`);
+      expect(html).not.toMatch(/Pix|Termos de uso/);
+    }
+  });
 });

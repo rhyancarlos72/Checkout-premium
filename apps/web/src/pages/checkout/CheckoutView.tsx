@@ -15,7 +15,7 @@ import { collectTracking, ensureMetaCookies, initMetaPixel, pixel, sessionId, se
 import { themeDefaults, themeStyle, usePrefersDark, type PublicCheckout } from './theme';
 import { ExitOffer } from './ExitOffer';
 import { useStripeCard } from './stripeElements';
-import { availableCurrencies, curLabel, detectCurrency, detectLang, dict, langOptions, locales, moneyFormatter, saveCur, saveLang, toForeign, type Cur, type Lang } from './i18n';
+import { availableCurrencies, curLabel, currencyOfCountry, detectCurrency, detectLang, dict, langOptions, locales, moneyFormatter, saveCur, saveLang, toForeign, type Cur, type Lang } from './i18n';
 import { emptyCard, EfiCardFields, submitThreeDS, tokenizeEfiCard, validateCard, type EfiCardData } from './EfiCard';
 
 function makeSchema(fields: PublicCheckout['fields'], card = false, intl = false, tr = dict.pt) {
@@ -276,7 +276,9 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
       /* sem acesso à URL: segue só com a escolha salva */
     }
   };
+  const curTouched = useRef(false); // trocou a moeda no seletor nesta visita: o país do telefone não mexe mais nela
   const changeCur = (c: Cur) => {
+    curTouched.current = true;
     setCurChoice(c);
     saveCur(c);
     try {
@@ -829,7 +831,12 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                       aria-label={tr.phoneCountry}
                       data-testid="phone-dial"
                       value={dialIso}
-                      onChange={(e) => setDialIso(e.target.value)}
+                      onChange={(e) => {
+                        setDialIso(e.target.value);
+                        // escolheu Argentina no telefone e não mexeu na moeda: mostra em peso argentino
+                        const c = currencyOfCountry(e.target.value);
+                        if (!curTouched.current && c && currencies.includes(c)) setCurChoice(c);
+                      }}
                       className="ck-input ck-input-plain !w-auto shrink-0 !pr-2"
                     >
                       {DIAL_COUNTRIES.map((c) => (

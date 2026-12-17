@@ -360,6 +360,20 @@ export function mountAgentReady(app: Express) {
 })();`);
   });
 
+  // termos e privacidade em espanhol (links da landing internacional)
+  app.get(['/es/terminos', '/es/privacidad'], async (req, res) => {
+    const p = await legalEs(req.path.endsWith('privacidad') ? 'privacidad' : 'terminos');
+    res.set('Cache-Control', 'public, max-age=600');
+    res.type('html').send(`<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(p.title)} · ${escapeHtml(p.name)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:720px;margin:0 auto;padding:24px 16px;color:#1f2937;background:#fff;line-height:1.6}a{color:#0f766e}h1{font-size:28px;line-height:1.25}footer{font-size:14px;color:#6b7280}</style>
+</head><body><main><h1>${escapeHtml(p.title)}</h1>
+${mdToHtml(p.md)}
+</main><footer><p>${escapeHtml(p.name)} · <a href="/es/terminos">Términos de uso</a> · <a href="/es/privacidad">Política de privacidad</a></p></footer>
+</body></html>`);
+  });
+
   // páginas públicas (HTML ou Markdown) e suas versões .md
   app.get(['/', '/index.md', '/sobre', '/sobre.md', '/contato', '/contato.md', '/termos', '/termos.md'], async (req, res) => {
     const md = req.path.endsWith('.md');
@@ -371,6 +385,48 @@ export function mountAgentReady(app: Express) {
     }
     return render(req, res, p);
   });
+}
+
+/** Términos y Privacidad en español (compra internacional): mismo diseño simple, sin menú en portugués. */
+async function legalEs(kind: 'terminos' | 'privacidad') {
+  const c = await company();
+  const contacto = c.email ? `Correo: ${c.email}` : 'Escríbenos al correo de soporte indicado en tu compra.';
+  const terms = [
+    '## Productos',
+    'Los productos son digitales (PDF, archivos editables y área de miembros). No hay envío físico.',
+    '',
+    '## Pago y entrega',
+    'El pago se hace con tarjeta, procesado de forma segura por Stripe. Después de la confirmación, el acceso se envía automáticamente al correo y al WhatsApp informados en la compra.',
+    '',
+    '## Garantía de 7 días',
+    'Si no estás satisfecho, puedes pedir el reembolso dentro de los 7 días siguientes a la compra, escribiendo a nuestro soporte con el correo usado en el pedido.',
+    '',
+    '## Uso de los materiales',
+    'Los materiales son para uso personal o en el aula. No está permitido revenderlos ni redistribuir los archivos.',
+    '',
+    '## Contacto',
+    contacto,
+  ];
+  const privacy = [
+    '## Datos que recogemos',
+    'Nombre, correo electrónico y, si lo informas, teléfono. Los datos de la tarjeta los recibe directamente Stripe: nosotros no los vemos ni los guardamos.',
+    '',
+    '## Para qué los usamos',
+    '- Enviar el acceso a tu compra y darte soporte.',
+    '- Recordarte una compra no finalizada (puedes responder SALIR para no recibir más mensajes).',
+    '- Medir nuestros anuncios (píxel de Meta y cookies de medición).',
+    '',
+    '## Con quién los compartimos',
+    'Solo con los servicios necesarios para la compra: procesador de pago (Stripe), envío de correos y de WhatsApp. No vendemos tus datos.',
+    '',
+    '## Tus derechos',
+    'Puedes pedir una copia, la corrección o la eliminación de tus datos en cualquier momento.',
+    '',
+    '## Contacto',
+    contacto,
+  ];
+  const title = kind === 'terminos' ? 'Términos de uso' : 'Política de privacidad';
+  return { title, md: (kind === 'terminos' ? terms : privacy).join('\n'), name: c.name };
 }
 
 /** Caminhos que o site (React) atende; qualquer outro devolve 404 de verdade. */

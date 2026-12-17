@@ -137,6 +137,14 @@ export function availableCurrencies(fx: Fx, main: FixedPrices): Cur[] {
   return [...out, 'brl'];
 }
 
+/** Moeda própria do país (zona do euro = €; Argentina = peso argentino…); sem moeda própria = null. */
+export function currencyOfCountry(c?: string | null): Cur | null {
+  const k = String(c ?? '').toUpperCase();
+  if (!k) return null;
+  if (EUROZONE.has(k)) return 'eur';
+  return Object.keys(LOCAL_CURRENCIES).find((x) => LOCAL_CURRENCIES[x].countries.includes(k)) ?? null;
+}
+
 /**
  * Moeda inicial: `?moeda=` na URL > escolha salva > padrão do produto > moeda do país pelo IP (México = peso mexicano…)
  * > país do navegador (zona do euro = €, moeda local, resto = US$).
@@ -148,12 +156,7 @@ export function detectCurrency(def: Cur | 'auto', available: Cur[], ipCountry?: 
   const saved = store.get('ck_cur');
   if (ok(saved)) return saved;
   if (def !== 'auto' && ok(def)) return def;
-  const byCountry = (c?: string | null): Cur | null => {
-    const k = String(c ?? '').toUpperCase();
-    if (!k) return null;
-    if (EUROZONE.has(k)) return 'eur';
-    return Object.keys(LOCAL_CURRENCIES).find((x) => LOCAL_CURRENCIES[x].countries.includes(k)) ?? null;
-  };
+  const byCountry = currencyOfCountry;
   const ip = byCountry(ipCountry);
   if (ip && ok(ip)) return ip;
   const region = browserLangs().map((l) => l.split('-')[1]?.toUpperCase()).find(Boolean);
