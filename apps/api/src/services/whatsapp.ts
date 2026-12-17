@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 import { fetchWithTimeout, isForeignPhone, logger, shortOrderCode, sleep, supabase } from '../lib/core.js';
 import { RECOVERY_ORDER_SELECT, sendRecoveryForOrder } from './email.js';
+import { foreignMoney, mailLangOf } from './emailText.js';
 import { ensureMemberAccess } from './members.js';
 import { isOwnerOrg, orgOfOrder, ownerOrgId } from '../lib/tenant.js';
 
@@ -99,8 +100,27 @@ export function normalizePhoneBR(raw: string | null | undefined) {
   return '';
 }
 
+/**
+ * Número estrangeiro (gravado como "+<país><número>") só com dígitos, para o WhatsApp de entrega
+ * da compra internacional. Número do Brasil (ou inválido) → ''.
+ */
+export function normalizePhoneIntl(raw: string | null | undefined) {
+  if (!isForeignPhone(raw)) return '';
+  const d = String(raw ?? '').replace(/\D/g, '');
+  return d.length >= 8 && d.length <= 15 ? d : '';
+}
+
+/** Brasil (DDD + número) ou estrangeiro com "+" na frente. */
+export const normalizePhoneAny = (raw: string | null | undefined) => normalizePhoneBR(raw) || normalizePhoneIntl(raw);
+
 /** Variantes com e sem o 9º dígito (a Evolution devolve 400 quando o JID não existe). */
 export function phoneVariants(num: string) {
+  // Argentina: o celular no WhatsApp leva um 9 depois do 54 (54 11… → 54 9 11…)
+  if (/^54\d{10}$/.test(num)) return [`549${num.slice(2)}`, num];
+  if (/^549\d{10}$/.test(num)) return [num, `54${num.slice(3)}`];
+  // México: contas antigas usam 52 1 + 10 dígitos
+  if (/^52\d{10}$/.test(num)) return [num, `521${num.slice(2)}`];
+  if (/^521\d{10}$/.test(num)) return [num, `52${num.slice(3)}`];
   const out = [num];
   if (num.length >= 12 && num.startsWith('55')) {
     const ddd = num.slice(2, 4);
@@ -481,7 +501,7 @@ export async function sendWhatsAppText(phoneRaw: string, message: string, cfgIn?
   if (!instances.length) return noInstance(cfg, opts);
   const text = sanitizeText(message);
   if (!text) return { ok: false, error: 'Mensagem vazia' };
-  const phone = normalizePhoneBR(phoneRaw);
+  const phone = normalizePhoneAny(phoneRaw); // estrangeiro só chega aqui pela entrega da compra internacional
   if (!phone) return { ok: false, error: `Telefone inválido: ${phoneRaw || '(vazio)'}`, hint: 'Use DDD + número, ex.: (11) 99999-9999.' };
   const hash = hashText(text);
   await seedLastUsed();
@@ -582,7 +602,7 @@ export async function sendWhatsAppAudio(phoneRaw: string, audioUrl: string, cfgI
 }
 
 // ------------------------------------------------------------------ descadastro (SAIR / PARAR / CANCELAR)
-const OPTOUT_WORDS = new Set(['SAIR', 'PARAR', 'CANCELAR', 'PARE', 'STOP']);
+const OPTOUT_WORDS = new Set(['SAIR', 'PARAR', 'CANCELAR', 'PARE', 'STOP', 'SALIR', 'BAJA']);
 /** A mensagem recebida é um pedido para sair? (aceita "sair", "Sair.", "PARAR!", "cancelar 🙏") */
 export function optOutWord(text: string): string | null {
   const w = String(text ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z ]/g, ' ').trim().split(/\s+/);
@@ -604,7 +624,9 @@ export async function optedOut(phones: string[]): Promise<Set<string>> {
 }
 /** Registra o descadastro (com e sem o 9º dígito) e cancela os envios de áudio pendentes deste número. */
 export async function registerOptOut(phoneRaw: string, word: string) {
-  const n = normalizePhoneBR(phoneRaw);
+  // o WhatsApp manda só dígitos: o que não é do Brasil é gravado como número estrangeiro
+  const d = String(phoneRaw ?? '').replace(/\D/g, '');
+  const n = normalizePhoneBR(phoneRaw) || (d.startsWith('55') ? '' : normalizePhoneIntl(`+${d}`));
   if (!n) return false;
   const vs = phoneVariants(n);
   const { error } = await supabase.from('wa_optouts').upsert(vs.map((phone) => ({ phone, word })), { onConflict: 'phone' });
@@ -871,6 +893,84 @@ export function buildApprovedMessage(p: { phone: string; name: string; totalCent
   return `${partes.filter(Boolean).join('\n\n')}\n\n${optout}`;
 }
 
+/**
+ * Acesso por WhatsApp da compra internacional (Stripe): espanhol ou inglês, valor na moeda paga.
+ * Mesma ideia da mensagem brasileira (frases e ordem variam), sem textos de Pix.
+ */
+export function buildApprovedMessageIntl(p: { phone: string; lang: 'es' | 'en' | 'pt'; name: string; amount: string; items: { name: string; url: string | null; kind?: string }[]; accessUrl?: string; members?: { loginUrl: string; email: string; password: string | null } | null }) {
+  if (p.lang === 'pt') return buildApprovedMessage({ phone: p.phone, name: p.name, totalCents: 0, items: p.items, accessUrl: p.accessUrl, members: p.members }).replace(/R\$ 0,00/g, p.amount);
+  const es = p.lang === 'es';
+  const nome = firstName(p.name, es ? 'hola' : 'there');
+  const main = p.items.find((i) => i.kind === 'main') ?? p.items[0];
+  const extras = p.items.filter((i) => i !== main);
+  const pick = (pool: string[], key: string) => pickFresh(pool, p.phone, `${p.lang}_${key}`);
+  const t = es
+    ? {
+        saudacao: [`¡Hola, ${nome}! Tu pago fue confirmado. ✅`, `¡Hola, ${nome}! Recibimos tu pago con éxito.`, `¡Listo, ${nome}! Tu compra fue aprobada.`, `¡Hola, ${nome}! Tu pedido está confirmado.`, `¡Hola, ${nome}! Gracias por tu compra, el pago fue aprobado. 🙌`, `¡Buenas noticias, ${nome}! Tu pago fue aprobado.`, `¡Hola, ${nome}! Tu acceso ya está liberado.`],
+        rotVal: ['Valor', 'Total', 'Total pagado', 'Monto'],
+        rotProd: ['Producto', 'Tu producto', 'Tu compra', 'Compraste'],
+        convite: ['👉 Tu enlace de acceso:', '👉 Accede aquí:', '📥 Tu acceso:', '🔗 Enlace para acceder:', '👇 Accede con el enlace de abajo:', '✅ Acceso liberado en este enlace:'],
+        titulo: ['Tus accesos:', 'Productos liberados:', 'Tus productos:'],
+        membros: ['🎓 *Tu acceso al área de miembros*', '🔐 *Tus datos de acceso*', '🎓 *Área de miembros*'],
+        site: 'Sitio',
+        email: 'Correo',
+        senha: 'Contraseña',
+        mesma: 'la misma que ya usas',
+        lembrete: ['También te enviamos una copia a tu correo.', 'Tienes una copia de este acceso en tu correo.', 'Revisa también tu correo (y la carpeta de spam, por si acaso).'],
+        dica: ['Consejo: guarda este contacto para no perder el enlace.', 'Consejo: descarga el material para tenerlo incluso sin internet.', 'Consejo: marca este mensaje con estrella para encontrarlo fácil.'],
+        fechamento: ['Si necesitas algo, solo responde aquí.', '¡Que lo disfrutes! Cualquier duda, escríbenos.', 'Gracias por tu confianza. Estamos aquí para ayudarte.', 'Si tienes problemas para acceder, responde y lo resolvemos.'],
+        pedeOi: ['Respóndeme un *hola* aquí para que el enlace quede azul 😉', 'Responde *hola* para activar el enlace (se pone azul al instante).', 'Si el enlace está gris, solo responde *hola* y se pone azul.'],
+        optout: ['— Si prefieres no recibir mensajes sobre esta compra, responde SALIR.', '— Para no recibir más avisos sobre este pedido, responde SALIR.'],
+      }
+    : {
+        saudacao: [`Hi, ${nome}! Your payment was confirmed. ✅`, `Hi, ${nome}! We received your payment.`, `All set, ${nome}: your purchase was approved.`, `Hi, ${nome}! Your order is confirmed.`, `Good news, ${nome}! Your payment was approved. 🙌`, `Hi, ${nome}! Your access is ready.`],
+        rotVal: ['Amount', 'Total', 'Total paid'],
+        rotProd: ['Product', 'Your product', 'Your purchase'],
+        convite: ['👉 Your access link:', '👉 Access it here:', '📥 Your access:', '🔗 Link to access:', '👇 Tap the link below:'],
+        titulo: ['Your access:', 'Your products:', 'Unlocked products:'],
+        membros: ['🎓 *Your members area access*', '🔐 *Your login details*', '🎓 *Members area*'],
+        site: 'Site',
+        email: 'Email',
+        senha: 'Password',
+        mesma: 'the one you already use',
+        lembrete: ['We also sent a copy to your email.', 'A copy of this access is in your email too.', 'Check your email as well (and the spam folder, just in case).'],
+        dica: ['Tip: save this contact so you don\'t lose the link.', 'Tip: download the material to have it offline.', 'Tip: star this message to find it easily later.'],
+        fechamento: ['If you need anything, just reply here.', 'Enjoy! Any questions, message us.', 'Thanks for your trust. We\'re here to help.', 'Trouble accessing? Reply and we\'ll sort it out.'],
+        pedeOi: ['Reply *hi* here so the link turns blue 😉', 'Just reply *hi* to activate the link (it turns blue right away).', 'If the link looks grey, reply *hi* and it turns blue.'],
+        optout: ['— If you\'d rather not get messages about this purchase, reply STOP.', '— To stop messages about this order, reply STOP.'],
+      };
+  const saudacao = pick(t.saudacao, 'saud');
+  const rotVal = pick(t.rotVal, 'rotval');
+  const rotProd = pick(t.rotProd, 'rotprod');
+  const linkOf = (it?: { url: string | null }) => it?.url || p.accessUrl || null;
+  let acessos = '';
+  if (!extras.length) {
+    const link = linkOf(main);
+    if (link) acessos = `${pick(t.convite, 'conv')}\n${link}`;
+  } else {
+    acessos = `${pick(t.titulo, 'tit')}\n\n`;
+    for (const it of [main, ...extras]) {
+      if (!it) continue;
+      const link = linkOf(it);
+      acessos += `• *${it.name}*\n${link ? `  ${link}\n` : ''}\n`;
+    }
+    acessos = acessos.trimEnd();
+  }
+  if (p.members) acessos += `\n\n${pick(t.membros, 'memb')}\n${t.site}: ${p.members.loginUrl}\n${t.email}: ${p.members.email}\n${t.senha}: ${p.members.password ? `*${p.members.password}*` : t.mesma}`;
+  const resumo = extras.length ? `${rotVal}: ${p.amount}` : `${rotProd}: *${main?.name ?? ''}*\n${rotVal}: ${p.amount}`;
+  const pedeOi = pick(t.pedeOi, 'oi');
+  const lembrete = pick(t.lembrete, 'lemb');
+  const fechamento = pick(t.fechamento, 'fech');
+  const layout = pick(['a', 'b', 'c'], 'layout');
+  const partes =
+    layout === 'a'
+      ? [saudacao, pedeOi, resumo, acessos, `${pick(t.dica, 'dica')}\n${lembrete}`, fechamento]
+      : layout === 'b'
+        ? [`${saudacao}\n${pedeOi}`, acessos, resumo, lembrete, fechamento]
+        : [saudacao, resumo, pedeOi, acessos, `${lembrete}\n${fechamento}`];
+  return `${partes.filter(Boolean).join('\n\n')}\n\n${pick(t.optout, 'optout')}`;
+}
+
 export function buildRecoveryMessage(p: { phone: string; name: string; link: string; attempt: number; pixCode?: string | null; product?: string | null; totalCents?: number | null }) {
   const n = firstName(p.name, 'tudo bem');
   const prod = (p.product || 'seu produto').trim();
@@ -967,15 +1067,38 @@ export async function sendWhatsAppApproved(orderId: string, items: { name: strin
     if (!cfg.enabled || !cfg.approved.enabled) return;
     // os números da Evolution são da Prime: vendas de produtores não usam o WhatsApp da plataforma
     if (!(await isOwnerOrg(await orgOfOrder(orderId)))) return;
-    const { data: o } = await supabase.from('orders').select('id, number, checkout_id, total_cents, public_token, provider, customer:customers(name, phone)').eq('id', orderId).maybeSingle();
+    const { data: o } = await supabase.from('orders').select('id, number, checkout_id, total_cents, public_token, provider, fx, customer:customers(name, phone)').eq('id', orderId).maybeSingle();
     const order: any = o;
     if (!order?.customer?.phone) return;
-    if (order.provider === 'stripe') return; // compra internacional: só o e-mail de entrega (no idioma do comprador)
+    const intl = order.provider === 'stripe'; // compra internacional: mensagem no idioma do comprador
     const { count } = await supabase.from('events').select('id', { count: 'exact', head: true }).eq('order_id', orderId).eq('type', 'wa_approved');
     if ((count ?? 0) > 0) return;
     await supabase.from('events').insert({ order_id: orderId, checkout_id: order.checkout_id, type: 'wa_approved', data: {} });
+    const accessUrl = `${env.PUBLIC_URL}/p/${shortOrderCode(order.number)}`;
+    if (intl) {
+      const phone = normalizePhoneAny(order.customer.phone);
+      const lang = mailLangOf(order);
+      const fx = order.fx?.currency && order.fx.currency !== 'brl' ? order.fx : null;
+      const mainName = (fx?.lines ?? []).find((l: any) => l.kind === 'main')?.name; // nome traduzido do checkout
+      const r = await sendWhatsAppText(
+        order.customer.phone,
+        buildApprovedMessageIntl({
+          phone,
+          lang,
+          name: order.customer.name ?? '',
+          amount: fx ? foreignMoney(fx.total, fx.currency, lang) : `R$ ${brl(order.total_cents)}`,
+          items: items.map((it) => (it.kind === 'main' && mainName ? { ...it, name: mainName } : it)),
+          accessUrl,
+          members: await ensureMemberAccess(orderId).catch(() => null),
+        }),
+        cfg,
+        { warm: true },
+      );
+      await logWa(orderId, 'approved', r);
+      return;
+    }
     const phone = normalizePhoneBR(order.customer.phone);
-    const r = await sendWhatsAppText(phone, buildApprovedMessage({ phone, name: order.customer.name ?? '', totalCents: order.total_cents, items, accessUrl: `${env.PUBLIC_URL}/p/${shortOrderCode(order.number)}`, members: await ensureMemberAccess(orderId).catch(() => null) }), cfg, { warm: true }); // entrega para quem acabou de comprar: pode usar número aquecendo
+    const r = await sendWhatsAppText(phone, buildApprovedMessage({ phone, name: order.customer.name ?? '', totalCents: order.total_cents, items, accessUrl, members: await ensureMemberAccess(orderId).catch(() => null) }), cfg, { warm: true }); // entrega para quem acabou de comprar: pode usar número aquecendo
     await logWa(orderId, 'approved', r);
   } catch (e) {
     logger.error({ err: e, orderId }, 'WhatsApp aprovado falhou');

@@ -81,6 +81,36 @@ describe('telefone e texto', () => {
     expect(wa.phoneVariants('5511988887777')).toEqual(['5511988887777', '551188887777']);
     expect(wa.phoneVariants('551188887777')).toEqual(['551188887777', '5511988887777']);
   });
+  it('compra internacional: número estrangeiro como está + jeitos de cada país', () => {
+    expect(wa.normalizePhoneIntl('+52 55 1234 5678')).toBe('525512345678'); // México
+    expect(wa.normalizePhoneIntl('+541123456789')).toBe('541123456789'); // Argentina
+    expect(wa.normalizePhoneIntl('+595981123456')).toBe('595981123456'); // Paraguai
+    expect(wa.normalizePhoneIntl('+51987654321')).toBe('51987654321'); // Peru
+    expect(wa.normalizePhoneIntl('11988887777')).toBe(''); // Brasil: não é daqui
+    expect(wa.normalizePhoneAny('11988887777')).toBe('5511988887777');
+    expect(wa.normalizePhoneAny('+51987654321')).toBe('51987654321');
+    // Argentina: celular leva 9 depois do 54; México: contas antigas com 521
+    expect(wa.phoneVariants('541123456789')).toEqual(['5491123456789', '541123456789']);
+    expect(wa.phoneVariants('5491123456789')).toEqual(['5491123456789', '541123456789']);
+    expect(wa.phoneVariants('525512345678')).toEqual(['525512345678', '5215512345678']);
+    expect(wa.phoneVariants('595981123456')).toEqual(['595981123456']);
+    expect(wa.optOutWord('Salir')).toBe('SALIR');
+  });
+  it('acesso em espanhol e inglês, sem textos do Brasil', () => {
+    const items = [{ name: 'Pack Etiquetas', url: 'https://x.com/a', kind: 'main' }];
+    const es = wa.buildApprovedMessageIntl({ phone: '525512345678', lang: 'es', name: 'maría lópez', amount: '$229 MXN', items, members: { loginUrl: 'https://m.x', email: 'a@b.c', password: 'Abc23456' } });
+    expect(es).toMatch(/María/);
+    expect(es).toMatch(/\$229 MXN/);
+    expect(es).toMatch(/Pack Etiquetas/);
+    expect(es).toMatch(/https:\/\/x\.com\/a/);
+    expect(es).toMatch(/Contraseña: \*Abc23456\*/);
+    expect(es).toMatch(/SALIR/);
+    expect(es).not.toMatch(/Pix|Senha|Olá|R\$/);
+    const en = wa.buildApprovedMessageIntl({ phone: '12125551234', lang: 'en', name: 'John', amount: 'US$3.89', items });
+    expect(en).toMatch(/John/);
+    expect(en).toMatch(/US\$3\.89/);
+    expect(en).toMatch(/STOP/);
+  });
   it('remove caracteres invisíveis sem zerar o texto', () => {
     expect(wa.sanitizeText('Olá​ mundo﻿\r\n')).toBe('Olá mundo');
   });

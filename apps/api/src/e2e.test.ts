@@ -1838,7 +1838,7 @@ describe('marketplace multiusuário', () => {
     expect(oMx.fx).toMatchObject({ currency: 'mxn', total: 7200 });
     expect(stripeSessions.get(oMx.provider_charge_id)!.form.get('line_items[0][price_data][currency]')).toBe('mxn');
     expect(stripeSessions.get(oMx.provider_charge_id)!.form.get('line_items[0][price_data][unit_amount]')).toBe('7200');
-    const cl = await intl('8931442', 'cl@cl.com', { currency: 'clp', lang: 'es' });
+    const cl = await intl('8931442', 'cl@cl.com', { currency: 'clp', lang: 'es', customer: { ...buyer, email: 'cl@cl.com', phone: '+56 9 3456 7812' } }); // celular do Chile
     const oCl = db.orders.find((x) => x.public_token === cl.body.token)!;
     // R$ 19,99 × 170 × 1,05 = CLP 3.568,2 → CLP 3.570; a Stripe recebe sem centavos
     expect(oCl.fx).toMatchObject({ currency: 'clp', total: 357000 });
@@ -1907,6 +1907,13 @@ describe('marketplace multiusuário', () => {
     expect(oCl.status).toBe('paid');
     const ptCl = ptCalls.find((c) => c.body?.transaction_id === oCl.id && c.event === 'sale.approved')!;
     expect(ptCl.body).toMatchObject({ currency: 'CLP', value: 3570, customer: { country: expect.any(String) } });
+    // acesso pelo WhatsApp no idioma do comprador, valor na moeda paga e número do Chile como está
+    const waCl = waSent.filter((w) => w.body?.number === '56934567812');
+    expect(waCl).toHaveLength(1);
+    expect(waCl[0].body.text).toMatch(/\$3\.570 CLP/);
+    expect(waCl[0].body.text).toMatch(/SALIR/);
+    expect(waCl[0].body.text).toMatch(/\*hola\*/);
+    expect(waCl[0].body.text).not.toMatch(/Pix|Olá|Oi,|R\$/);
     // pago na moeda certa: aprova e registra o total em reais
     Object.assign(sEu, { status: 'complete', payment_status: 'paid', amount_total: 1074 });
     await send({ type: 'checkout.session.completed', data: { object: { id: oEu.provider_charge_id } } }, secret2);
