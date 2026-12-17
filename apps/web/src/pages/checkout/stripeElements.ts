@@ -80,6 +80,9 @@ export function useStripeCard(o: StripeCardOptions) {
   /** onde aparece o botão Apple Pay / Google Pay (só se o aparelho tiver uma carteira com cartão) */
   const walletRef = useRef<HTMLDivElement>(null);
   const api = useRef<{ stripe: any; elements: any } | null>(null);
+  // código do último erro da Stripe ao confirmar (ex.: processing_error). Depois de uma falha, o campo do cartão
+  // pode continuar "marcado" com esse erro e recusar a nova tentativa na hora, sem nem chegar à Stripe.
+  const lastConfirmCode = useRef<string | null>(null);
   const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   /** carteiras disponíveis neste aparelho (ex.: ['applePay']); vazio = botão escondido */
   const [wallets, setWallets] = useState<string[]>([]);
@@ -125,6 +128,7 @@ export function useStripeCard(o: StripeCardOptions) {
           ev('card_view', { currency: o.currency, ms: Math.round(performance.now()), net: (navigator as any).connection?.effectiveType ?? null });
         });
         pe.on('change', (e: any) => {
+          lastConfirmCode.current = null; // mexeu no cartão: o erro anterior não vale mais
           if (!started && e && !e.empty) (started = true), ev('card_started', { method: e.value?.type ?? null });
           if (!completed && e?.complete) (completed = true), ev('card_complete', { method: e.value?.type ?? null });
         });
@@ -189,7 +193,7 @@ export function useStripeCard(o: StripeCardOptions) {
    * Paga: devolve { ok: true } (aprovado ou em análise) ou { error } com a mensagem da Stripe já no idioma do comprador.
    * getSecret cria (ou reaproveita) o pedido e devolve o segredo da cobrança.
    */
-  async function pay(getSecret: () => Promise<{ clientSecret: string; returnUrl: string; currency?: string; amount?: number }>, billing: { name: string; email: string }, walletEvent?: any): Promise<{ ok: true } | { error: string; declined?: boolean }> {
+  async function pay(getSecret: () => Promise<{ clientSecret: string; returnUrl: string; currency?: string; amount?: number }>, billing: { name: string; email: string }, walletEvent?: any): Promise<{ ok: true } | { error: string; declined?: boolean; kind?: 'temporary' | 'reenter' }> {
     const a = api.current;
     if (!a) return { error: '' };
     // estatística: só a etapa e os códigos da Stripe (nada do cartão)
@@ -206,7 +210,9 @@ export function useStripeCard(o: StripeCardOptions) {
       /* idem */
     }
     const { error: fieldsError } = await a.elements.submit(); // campos incompletos/errados: nada é criado
-    if (fieldsError) {
+    // erro que sobrou da tentativa anterior (mesmo código do banco), não um campo errado: tenta de novo na Stripe
+    const stale = Boolean(fieldsError && !walletEvent && lastConfirmCode.current && fieldsError.code === lastConfirmCode.current);
+    if (fieldsError && !stale) {
       fail('fields', fieldsError);
       walletEvent?.paymentFailed?.({ reason: 'fail' });
       return { error: fieldsError.message ?? '' };
@@ -232,7 +238,24 @@ export function useStripeCard(o: StripeCardOptions) {
       confirmParams: { return_url: returnUrl, payment_method_data: { billing_details: { name: billing.name, email: billing.email } } },
       redirect: 'if_required', // cartão aprovado volta aqui mesmo (sem sair da página)
     });
-    if (error) return fail('confirm', error), { error: error.message ?? '', declined: bankDeclined(error) };
+    if (error) {
+      fail('confirm', error);
+      if (stale && error.type !== 'card_error') {
+        // a Stripe não aceitou repetir sem conferir os campos: limpa o cartão para a pessoa digitar de novo
+        lastConfirmCode.current = null;
+        try {
+          a.elements.getElement('payment')?.clear();
+        } catch {
+          /* sem o campo: segue só com a mensagem */
+        }
+        return { error: error.message ?? '', kind: 'reenter' };
+      }
+      lastConfirmCode.current = error.type === 'card_error' ? (error.code ?? null) : null;
+      // falha passageira entre a Stripe e o banco (nada foi cobrado): basta tocar em pagar de novo
+      if (error.code === 'processing_error' || error.decline_code === 'processing_error' || error.decline_code === 'try_again_later') return { error: error.message ?? '', kind: 'temporary' };
+      return { error: error.message ?? '', declined: bankDeclined(error) };
+    }
+    lastConfirmCode.current = null;
     if (!(paymentIntent?.status === 'succeeded' || paymentIntent?.status === 'processing' || paymentIntent?.status === 'requires_capture')) fail('confirm', { code: paymentIntent?.status ?? null });
     return paymentIntent?.status === 'succeeded' || paymentIntent?.status === 'processing' || paymentIntent?.status === 'requires_capture' ? { ok: true } : { error: '' };
   }
