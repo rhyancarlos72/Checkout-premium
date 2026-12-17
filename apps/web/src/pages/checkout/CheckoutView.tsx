@@ -1143,6 +1143,12 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
               )}
             </button>
             <p className="flex items-center justify-center gap-1.5 text-center text-xs text-ck-muted"><ShieldCheck className="h-3.5 w-3.5" /> {tr.secureNote}</p>
+            {/* garantia (só no checkout internacional e quando marcada no painel) */}
+            {foreign && Number(checkout.theme.guaranteeDays) > 0 && (
+              <p data-testid="guarantee" className="flex items-center justify-center gap-1.5 rounded-ck border border-brand/25 bg-brand/[.06] px-3 py-2 text-center text-[13px] font-semibold text-ck-text">
+                <BadgeCheck className="h-4 w-4 shrink-0 text-brand" /> {tr.guaranteeNote.replace('{d}', String(checkout.theme.guaranteeDays))}
+              </p>
+            )}
             {seals}
           </div>
 
