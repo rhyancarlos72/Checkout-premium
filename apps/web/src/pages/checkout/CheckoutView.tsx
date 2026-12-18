@@ -720,7 +720,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
       )}
 
       {/* Cabeçalho */}
-      <header className="border-b border-ck-border bg-ck-surface/80 backdrop-blur-md">
+      <header className="relative z-30 border-b border-ck-border bg-ck-surface/80 backdrop-blur-md">{/* z-30: a lista de países abre por cima do banner e do resumo */}
         <div className="mx-auto flex h-16 max-w-[1120px] items-center justify-between gap-4 px-4">
           {t.logoUrl ? (
             <img src={t.logoUrl} alt="" className="h-8 w-auto max-w-[150px] object-contain" />

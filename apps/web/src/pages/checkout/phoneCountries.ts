@@ -24,9 +24,10 @@ export const DIAL_COUNTRIES: DialCountry[] = [
 /** País inicial do telefone: o do IP (se estiver na lista); senão pelo idioma/moeda escolhidos. */
 export function defaultDialCountry(ipCountry: string | null | undefined, lang: string, cur: string): string {
   const ip = (ipCountry ?? '').toUpperCase();
-  if (DIAL_COUNTRIES.some((c) => c.iso === ip)) return ip;
   const byCur = LOCAL_CURRENCIES[cur]?.countries[0]; // pagando em peso mexicano → México…
-  if (byCur && DIAL_COUNTRIES.some((c) => c.iso === byCur)) return byCur;
+  // moeda local escolhida (link com ?moeda= ou escolha salva) que não é a do IP: vale o país da moeda
+  if (byCur && byCur !== ip && DIAL_COUNTRIES.some((c) => c.iso === byCur)) return byCur;
+  if (DIAL_COUNTRIES.some((c) => c.iso === ip)) return ip;
   if (lang === 'es') return cur === 'eur' ? 'ES' : 'MX';
   return cur === 'eur' ? 'GB' : 'US';
 }
