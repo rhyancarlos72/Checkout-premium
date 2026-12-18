@@ -15,7 +15,8 @@ import { collectTracking, ensureMetaCookies, initMetaPixel, pixel, sessionId, se
 import { themeDefaults, themeStyle, usePrefersDark, type PublicCheckout } from './theme';
 import { ExitOffer } from './ExitOffer';
 import { useStripeCard } from './stripeElements';
-import { availableCurrencies, curLabel, currencyOfCountry, detectCurrency, detectLang, dict, langOptions, locales, moneyFormatter, saveCur, saveLang, toForeign, type Cur, type Lang } from './i18n';
+import { CountryPicker, langOfCountry } from './CountryPicker';
+import { availableCurrencies, currencyOfCountry, detectCurrency, detectLang, dict, locales, moneyFormatter, saveCur, saveLang, toForeign, type Cur, type Lang } from './i18n';
 import { emptyCard, EfiCardFields, submitThreeDS, tokenizeEfiCard, validateCard, type EfiCardData } from './EfiCard';
 
 function makeSchema(fields: PublicCheckout['fields'], card = false, intl = false, tr = dict.pt) {
@@ -288,6 +289,16 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
     } catch {
       /* idem */
     }
+  };
+  /** País escolhido no seletor: idioma (Brasil = Pix em português), moeda do país (sem moeda própria = dólar) e código do telefone. */
+  const changeCountry = (iso: string) => {
+    const l = langOfCountry(iso);
+    setDialIso(iso);
+    if (l !== lang) changeLang(l);
+    if (l === 'pt') return;
+    const c = currencyOfCountry(iso);
+    const target: Cur | null = c && currencies.includes(c) ? c : currencies.includes('usd') ? 'usd' : null;
+    if (target) changeCur(target);
   };
   const byCard = method !== 'pix'; // cartão (nacional ou internacional): assinatura mensal só no Pix
   // cartão Efí (checkout transparente): os dados ficam só no navegador e viram um token na Efí
@@ -718,17 +729,16 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
           )}
           <span className={cn('flex items-center text-xs font-medium text-ck-muted', intlOn ? 'min-w-0 gap-1.5' : 'shrink-0 gap-2')}>
             {intlOn ? (
-              // produto internacional: o comprador escolhe idioma e moeda (como na Hotmart)
-              <>
-                <select aria-label={tr.language} value={lang} onChange={(e) => changeLang(e.target.value as Lang)} className="h-9 min-w-0 cursor-pointer rounded-full border border-ck-border bg-ck-surface px-2.5 text-[13px] font-semibold text-ck-text">
-                  {langOptions.map((o) => <option key={o.id} value={o.id}>{o.flag} {o.label}</option>)}
-                </select>
-                {foreign && currencies.length > 1 && (
-                  <select aria-label={tr.currency} value={cur} onChange={(e) => changeCur(e.target.value as Cur)} className="h-9 min-w-0 cursor-pointer rounded-full border border-ck-border bg-ck-surface px-2.5 text-[13px] font-semibold text-ck-text">
-                    {currencies.map((c) => <option key={c} value={c}>{curLabel(c)}</option>)}
-                  </select>
-                )}
-              </>
+              // produto internacional: um seletor de país (como na Hotmart) troca idioma, moeda e telefone juntos
+              <CountryPicker
+                value={foreign ? dialIso : 'BR'}
+                pageLocale={locales[lang]}
+                label={tr.country}
+                searchLabel={tr.searchCountry}
+                emptyLabel={tr.noCountry}
+                suffix={foreign ? cur.toUpperCase() : undefined}
+                onChange={changeCountry}
+              />
             ) : foreign ? (
               <span className="flex items-center gap-1 font-semibold text-ck-text"><CreditCard className="h-4 w-4" /> {tr.intlCard}</span>
             ) : (
