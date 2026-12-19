@@ -30,9 +30,10 @@ export async function getFunnel(productId: string) {
 }
 export async function saveFunnel(productId: string, input: unknown) {
   const v = funnelSchema.parse(input);
+  const cur = await getFunnel(productId).catch(() => null);
   const { data, error } = await supabase
     .from('funnels')
-    .upsert({ product_id: productId, steps: { downsell: v.downsell }, updated_at: new Date().toISOString() }, { onConflict: 'product_id' })
+    .upsert({ product_id: productId, steps: { ...(cur?.steps ?? {}), downsell: v.downsell }, updated_at: new Date().toISOString() }, { onConflict: 'product_id' })
     .select('*')
     .single();
   if (error) throw new HttpError(missing(error) ? 409 : 500, missing(error) ? SQL_FUNNELS : error.message);
@@ -223,4 +224,87 @@ export async function funnelStats(productId: string, days = 30) {
     { key: 'recovered', label: 'Recuperados (Pix renovado)', count: recovered },
   ];
   return { days, checkouts: ((cks ?? []) as any[]).map((c) => ({ id: c.id, slug: c.slug, name: c.name, exit_offer: Boolean(c.exit_offer?.enabled) })), steps, total_cents: sum(paidMain) + sum(upPaid) + sum(downPaid) };
+}
+
+// ------------------------------------------------------------------ sequência de upsells (todos os produtos)
+/**
+ * Sequência de até 3 ofertas depois da compra, igual para todos os produtos principais:
+ * pagou → oferta 1 → (comprou ou recusou) → oferta 2 → (comprou ou recusou) → oferta 3 → acesso.
+ * Ligada, substitui o upsell/downsell de cada produto. Desligada, tudo continua como antes.
+ * Fica em settings (chave funnel_sequence): não precisa de SQL novo.
+ */
+const SEQ_KEY = 'funnel_sequence';
+export const sequenceSchema = z.object({
+  enabled: z.boolean().default(false),
+  offers: z.array(downsellSchema).max(3).default([]),
+});
+export type FunnelSequence = z.infer<typeof sequenceSchema>;
+let seqCache: { at: number; v: FunnelSequence } | null = null;
+export async function getFunnelSequence(): Promise<FunnelSequence> {
+  if (seqCache && Date.now() - seqCache.at < 30_000) return seqCache.v;
+  const { data } = await supabase.from('settings').select('value').eq('key', SEQ_KEY).maybeSingle();
+  const r = sequenceSchema.safeParse((data as any)?.value ?? {});
+  const v = r.success ? r.data : sequenceSchema.parse({});
+  seqCache = { at: Date.now(), v };
+  return v;
+}
+export async function saveFunnelSequence(input: unknown) {
+  const v = sequenceSchema.parse(input);
+  if (v.enabled && !v.offers.some((o) => o.active)) throw new HttpError(400, 'Ative pelo menos 1 oferta antes de ligar a sequência');
+  const { error } = await supabase.from('settings').upsert({ key: SEQ_KEY, value: v, updated_at: new Date().toISOString() });
+  if (error) throw new HttpError(500, error.message);
+  seqCache = null;
+  return v;
+}
+
+/** Números de cada oferta da sequência (últimos `days` dias): aceitaram, pagaram, recusaram e faturamento. */
+export async function sequenceStats(days = 30) {
+  const since = new Date(Date.now() - days * 86_400_000).toISOString();
+  const [{ data: ords }, { data: evs }] = await Promise.all([
+    supabase.from('orders').select('status, total_cents, tracking').not('tracking->>seq_step', 'is', null).gte('created_at', since).limit(20000),
+    supabase.from('events').select('data').eq('type', 'seq_declined').gte('created_at', since).limit(20000),
+  ]);
+  return [0, 1, 2].map((i) => {
+    const mine = ((ords ?? []) as any[]).filter((o) => String(o.tracking?.seq_step) === String(i));
+    const paid = mine.filter((o) => o.status === 'paid');
+    return {
+      step: i,
+      accepted: mine.length,
+      paid: paid.length,
+      declined: ((evs ?? []) as any[]).filter((e) => Number(e.data?.step) === i).length,
+      revenue_cents: paid.reduce((s, o) => s + (o.total_cents ?? 0), 0),
+    };
+  });
+}
+export const resetSequenceCache = () => (seqCache = null);
+
+// ------------------------------------------------------------------ Upsell 2 e 3 do produto (card do produto)
+/**
+ * Upsell 1 = o upsell que o produto já tem (tabela upsells). Upsell 2 e 3 ficam no funil do produto (steps.seq).
+ * Com Upsell 2 ou 3 ligado, o produto segue a sequência 1 → 2 → 3 (comprando ou recusando, vem a próxima).
+ */
+export async function productSeqOffers(productId: string): Promise<(Downsell | null)[]> {
+  const f = await getFunnel(productId).catch(() => null);
+  const raw = Array.isArray(f?.steps?.seq) ? f.steps.seq : [];
+  return [0, 1].map((i) => {
+    const r = downsellSchema.safeParse(raw[i]);
+    return r.success ? r.data : null;
+  });
+}
+export async function saveProductSeqOffer(productId: string, n: 2 | 3, input: unknown | null) {
+  const offer = input === null ? null : downsellSchema.parse(input);
+  if (offer && offer.offer_product_id === productId) throw new HttpError(400, 'Ofereça um produto diferente do principal');
+  const cur = await getFunnel(productId).catch(() => null);
+  const seq = await productSeqOffers(productId);
+  seq[n - 2] = offer;
+  const { error } = await supabase
+    .from('funnels')
+    .upsert({ product_id: productId, active: cur?.active ?? true, steps: { ...(cur?.steps ?? {}), seq }, updated_at: new Date().toISOString() }, { onConflict: 'product_id' });
+  if (error) throw new HttpError(missing(error) ? 409 : 500, missing(error) ? SQL_FUNNELS : error.message);
+  return seq;
+}
+/** Upsell 2 e 3 de todos os produtos (para os cards da lista de produtos). */
+export async function listProductSeqs() {
+  const { data } = await supabase.from('funnels').select('product_id, steps');
+  return ((data ?? []) as any[]).filter((f) => Array.isArray(f.steps?.seq) && f.steps.seq.some(Boolean)).map((f) => ({ product_id: f.product_id as string, seq: f.steps.seq as (Downsell | null)[] }));
 }

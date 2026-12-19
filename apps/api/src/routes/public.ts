@@ -318,7 +318,14 @@ publicRouter.post('/orders/:token/upsell', tokenLimiter, async (req, res) => {
 });
 publicRouter.post('/orders/:token/upsell/decline', pollLimiter, async (req, res) => {
   const token = tokenSchema.parse(String(req.params.token));
-  const { data } = await supabase.from('orders').select('id, checkout_id').eq('public_token', token).maybeSingle();
+  const { data } = await supabase.from('orders').select('id, checkout_id, tracking').eq('public_token', token).maybeSingle();
+  // sequência de upsells ("seq-0/1/2"): guarda a recusa no pedido original; a página mostra a próxima oferta
+  const seq = String(req.body?.offer_id ?? '').match(/^seq-([0-2])$/);
+  if (seq && data) {
+    const rootId = (data as any).tracking?.upsell_of ?? (data as any).id;
+    await supabase.from('events').insert({ order_id: rootId, checkout_id: (data as any).checkout_id, type: 'seq_declined', data: { step: Number(seq[1]) } });
+    return res.status(204).end();
+  }
   // recusou o downsell (id "down-…") ou o upsell; depois do upsell recusado, a página mostra o downsell (se houver)
   const isDown = /^down-/.test(String(req.body?.offer_id ?? ''));
   if (data) await supabase.from('events').insert({ order_id: (data as any).id, checkout_id: (data as any).checkout_id, type: isDown ? 'downsell_declined' : 'upsell_declined', data: {} });

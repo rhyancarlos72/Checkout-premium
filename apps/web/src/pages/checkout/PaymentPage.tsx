@@ -238,7 +238,8 @@ export default function PaymentPage() {
     }
   });
   // upsell e downsell têm "fechado" separado: recusar o upsell abre o downsell (se houver), recusar o downsell some
-  const keyFor = (id?: string | null) => (id && id.startsWith('down-') ? `ck_down_${token}` : `ck_upsell_${token}`);
+  // sequência de upsells (seq-0, seq-1, seq-2): cada oferta tem o próprio "fechado"
+  const keyFor = (id?: string | null) => (id && id.startsWith('seq-') ? `ck_${id}_${token}` : id && id.startsWith('down-') ? `ck_down_${token}` : `ck_upsell_${token}`);
   const [closedKeys, setClosedKeys] = useState<Record<string, boolean>>({});
   const readClosed = (k: string) => {
     try {
@@ -249,7 +250,7 @@ export default function PaymentPage() {
   };
   const isClosed = (id?: string | null) => {
     const k = keyFor(id);
-    return closedKeys[k] ?? ((!id?.startsWith('down-') && declinedByLink.current) || readClosed(k));
+    return closedKeys[k] ?? ((!id?.startsWith('down-') && !id?.startsWith('seq-') && declinedByLink.current) || readClosed(k));
   };
   const upsellClosed = isClosed(order?.upsell?.id);
   const closeUpsell = () => {

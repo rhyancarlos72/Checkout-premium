@@ -394,6 +394,24 @@ adminRouter.put('/products/:id/upsell', async (req, res) => {
   if (error) throw new HttpError(500, error.message);
   res.json(data);
 });
+// Upsell 2 e 3 do produto (sequência: depois do upsell 1, comprando ou recusando, vem o próximo)
+adminRouter.get('/upsells/seq', async (_req, res) => {
+  const { listProductSeqs } = await import('../services/funnels.js');
+  res.json(await listProductSeqs());
+});
+adminRouter.put('/products/:id/upsell/:n', async (req, res) => {
+  const n = Number(req.params.n);
+  if (n !== 2 && n !== 3) throw new HttpError(404, 'Não encontrado');
+  const { saveProductSeqOffer } = await import('../services/funnels.js');
+  res.json(await saveProductSeqOffer(uuid.parse(req.params.id), n, req.body));
+});
+adminRouter.delete('/products/:id/upsell/:n', async (req, res) => {
+  const n = Number(req.params.n);
+  if (n !== 2 && n !== 3) throw new HttpError(404, 'Não encontrado');
+  const { saveProductSeqOffer } = await import('../services/funnels.js');
+  await saveProductSeqOffer(uuid.parse(req.params.id), n, null);
+  res.status(204).end();
+});
 adminRouter.delete('/products/:id/upsell', async (req, res) => {
   await supabase.from('upsells').delete().eq('product_id', uuid.parse(req.params.id));
   res.status(204).end();
@@ -2024,6 +2042,16 @@ adminRouter.get('/funnels/default', async (_req, res) => {
 adminRouter.put('/funnels/default', async (req, res) => {
   const { saveDefaultFunnel } = await import('../services/funnels.js');
   res.json(await saveDefaultFunnel(req.body));
+});
+// sequência de upsells (até 3 ofertas depois da compra, para todos os produtos)
+adminRouter.get('/funnels/sequence', async (req, res) => {
+  const { getFunnelSequence, sequenceStats } = await import('../services/funnels.js');
+  const days = [7, 30, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 30;
+  res.json({ config: await getFunnelSequence(), stats: await sequenceStats(days) });
+});
+adminRouter.put('/funnels/sequence', async (req, res) => {
+  const { saveFunnelSequence } = await import('../services/funnels.js');
+  res.json(await saveFunnelSequence(req.body));
 });
 // funil por e-mail (upsell / downsell / última chance depois da compra)
 adminRouter.get('/funnels/emails', async (req, res) => {

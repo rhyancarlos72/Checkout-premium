@@ -927,6 +927,9 @@ export async function renewOrder(token: string): Promise<{ token: string; renewe
 type UpsellOrder = { id: string; status: string; tracking?: any; customer_id?: string | null; items: { kind: string; product_id?: string | null }[] };
 /** Oferta da página de obrigado: o upsell do produto; sem ele (ou já aproveitado), a oferta do Clube. */
 export async function upsellOfferFor(order: UpsellOrder) {
+  // sequência de upsells ligada (todos os produtos): ela decide; undefined = desligada, segue o funil antigo
+  const seq = await sequenceOfferFor(order).catch(() => undefined);
+  if (seq !== undefined) return seq;
   // recusou o upsell → downsell (oferta menor) do funil, se houver
   const down = await downsellOfferFor(order).catch(() => null);
   if (down) return down;
@@ -970,6 +973,84 @@ async function productUpsellFor(order: UpsellOrder) {
     /** página de vendas upsell: a página do pedido redireciona para /oferta/{page_slug}?o={token} */
     page_slug: page,
   };
+}
+
+/**
+ * Sequência de upsells (Funil de vendas → Sequência): a próxima oferta que a pessoa ainda não comprou nem recusou.
+ * Vale também na página do pedido de upsell já pago (a oferta seguinte aparece depois do Pix dele).
+ * undefined = sequência desligada (usa o funil antigo); null = acabou a sequência (mostra só o acesso).
+ */
+async function sequenceOfferFor(order: UpsellOrder & { provider?: string | null }) {
+  // pedido de upsell: a sequência é a do pedido original (raiz)
+  let root: any = order;
+  if (order.tracking?.upsell_of) {
+    if (order.tracking?.seq_step == null || order.status !== 'paid') return null; // upsell antigo (fora da sequência) ou Pix aberto
+    const { data } = await supabase.from('orders').select('id, status, customer_id, provider, tracking, items:order_items(kind, product_id)').eq('id', order.tracking.upsell_of).maybeSingle();
+    root = data;
+    if (!root) return null;
+  }
+  if (root.provider === 'stripe') return undefined; // internacional: sem upsell por Pix (como antes)
+  const mainProduct = (root.items ?? []).find((i: any) => i.kind === 'main')?.product_id;
+  if (!mainProduct) return undefined;
+  const offers = await sequenceOffers(mainProduct);
+  if (!offers) return undefined; // sem sequência: funil antigo
+  if (order.status !== 'paid' || root.status !== 'paid') return null;
+  const [{ data: kids }, { data: ev }] = await Promise.all([
+    supabase.from('orders').select('public_token, status, tracking').eq('tracking->>upsell_of', root.id).in('status', ['pending', 'paid']),
+    supabase.from('events').select('type, data').eq('order_id', root.id).in('type', ['seq_declined', 'upsell_declined']),
+  ]);
+  const evs = (ev ?? []) as any[];
+  const declined = new Set(evs.filter((e) => e.type === 'seq_declined').map((e) => Number(e.data?.step)));
+  if (evs.some((e) => e.type === 'upsell_declined')) declined.add(0); // "Não quero, obrigado" da página de vendas (upsell 1)
+  const ofStep = (i: number) => ((kids ?? []) as any[]).filter((o) => String(o.tracking?.seq_step) === String(i));
+  const { ownedProductIds } = await import('./members.js');
+  const owned = root.customer_id ? await ownedProductIds(root.customer_id).catch(() => new Set<string>()) : new Set<string>();
+  for (let i = 0; i < offers.length; i++) {
+    const o = offers[i];
+    if (!o || !o.active || o.offer_product_id === mainProduct) continue;
+    const rows = ofStep(i);
+    if (declined.has(i) || rows.some((r) => r.status === 'paid')) continue; // já respondeu esta oferta
+    if (owned.has(o.offer_product_id)) continue; // já tem o produto (comprou pela página de vendas, antes...): pula
+    const { data: p } = await supabase.from('products').select('name, description, image_url, active').eq('id', o.offer_product_id).maybeSingle();
+    if (!(p as any)?.active) continue;
+    return {
+      id: `seq-${i}`,
+      headline: o.headline || 'Espere! Seu pedido pode ficar ainda melhor',
+      title: o.title || (p as any).name,
+      description: o.description || (p as any).description || null,
+      image_url: o.image_url || (p as any).image_url || null,
+      price_cents: o.price_cents,
+      compare_at_cents: o.compare_at_cents ?? null,
+      cta_text: o.cta_text || null,
+      pending_token: rows.find((r) => r.status === 'pending')?.public_token ?? null, // aceitou e não pagou: reabre o mesmo Pix
+      page_slug: o.page_slug ?? null, // upsell 1 com página de vendas: redireciona para ela
+      offer_product_id: o.offer_product_id,
+      root_id: root.id as string,
+      step: i,
+    };
+  }
+  return null;
+}
+
+type SeqOffer = { active: boolean; offer_product_id: string; price_cents: number; compare_at_cents?: number | null; headline?: string | null; title?: string | null; description?: string | null; image_url?: string | null; cta_text?: string | null; page_slug?: string | null };
+/**
+ * Ofertas da sequência para o produto principal:
+ * 1º) a do produto (Upsell 1 = upsell do produto; Upsell 2 e 3 no card do produto), se tiver Upsell 2 ou 3 ligado;
+ * 2º) a sequência geral (Funil de vendas), se estiver ligada; senão undefined (funil antigo).
+ */
+async function sequenceOffers(mainProduct: string): Promise<(SeqOffer | null)[] | undefined> {
+  const { productSeqOffers, getFunnelSequence } = await import('./funnels.js');
+  const own = await productSeqOffers(mainProduct).catch(() => [null, null]);
+  if (own.some((o) => o?.active)) {
+    let r = await supabase.from('upsells').select('*, page:upsell_pages(slug, active)').eq('product_id', mainProduct).eq('active', true).maybeSingle();
+    if (r.error) r = await supabase.from('upsells').select('*').eq('product_id', mainProduct).eq('active', true).maybeSingle();
+    const u: any = r.data;
+    const first: SeqOffer | null = u ? { active: true, offer_product_id: u.offer_product_id, price_cents: u.price_cents, compare_at_cents: u.compare_at_cents, headline: u.headline, title: u.title, description: u.description, image_url: u.image_url, cta_text: u.cta_text, page_slug: u.page?.active && u.page?.slug ? u.page.slug : null } : null;
+    return [first, ...own];
+  }
+  const cfg = await getFunnelSequence();
+  if (cfg.enabled && cfg.offers.some((o) => o.active)) return cfg.offers;
+  return undefined;
 }
 
 /**
@@ -1044,7 +1125,7 @@ async function clubThanksOffer(order: { id: string; customer_id?: string | null 
 export async function createUpsellOrder(parentToken: string): Promise<{ token: string }> {
   const { data } = await supabase
     .from('orders')
-    .select('id, status, checkout_id, customer_id, tracking, ip, user_agent, customer:customers(name, email, phone, document), items:order_items(kind, product_id)')
+    .select('id, status, provider, checkout_id, customer_id, tracking, ip, user_agent, customer:customers(name, email, phone, document), items:order_items(kind, product_id)')
     .eq('public_token', parentToken)
     .maybeSingle();
   const parent: any = data;
@@ -1054,13 +1135,15 @@ export async function createUpsellOrder(parentToken: string): Promise<{ token: s
   if (offer.pending_token) return renewOrder(offer.pending_token); // já aceitou antes: reabre (ou renova) o mesmo Pix
 
   const isDown = String(offer.id).startsWith('down-'); // downsell do funil: o produto vem da oferta
-  const { data: up } = isDown ? { data: { offer_product_id: (offer as any).offer_product_id } } : await supabase.from('upsells').select('offer_product_id').eq('id', offer.id).single();
+  const isSeq = String(offer.id).startsWith('seq-'); // sequência de upsells: o produto vem da oferta
+  const { data: up } = isDown || isSeq ? { data: { offer_product_id: (offer as any).offer_product_id } } : await supabase.from('upsells').select('offer_product_id').eq('id', offer.id).single();
   const { data: ck } = await supabase.from('checkouts').select('id, name, provider, pix_expires_minutes').eq('id', parent.checkout_id).maybeSingle();
   const checkout: any = ck;
   if (!checkout || !up) throw new HttpError(404, 'Oferta indisponível');
   const provider = getProvider((globalProvider() ?? checkout.provider) as ProviderName);
-  const { initiate_checkout_event_id: _ic, add_payment_info_event_id: _api, purchase_event_id: _pe, event_id: _e, renewed_from: _r, ...keep } = parent.tracking ?? {};
-  const tracking: Record<string, unknown> = { ...keep, upsell_of: parent.id, purchase_event_id: `purchase_${crypto.randomUUID()}`, ...(isDown ? { downsell: '1' } : {}) };
+  const { initiate_checkout_event_id: _ic, add_payment_info_event_id: _api, purchase_event_id: _pe, event_id: _e, renewed_from: _r, downsell: _d, seq_step: _s, ...keep } = parent.tracking ?? {};
+  // sequência: o pedido novo fica ligado ao pedido original (raiz), com o número da oferta (0, 1 ou 2)
+  const tracking: Record<string, unknown> = { ...keep, upsell_of: isSeq ? (offer as any).root_id : parent.id, purchase_event_id: `purchase_${crypto.randomUUID()}`, ...(isDown ? { downsell: '1' } : {}), ...(isSeq ? { seq_step: String((offer as any).step) } : {}) };
 
   const order = must(
     await supabase
@@ -1098,8 +1181,8 @@ export async function createUpsellOrder(parentToken: string): Promise<{ token: s
       itemsSaved,
       supabase.from('orders').update({ provider_charge_id: charge.chargeId, pix_code: charge.pixCode, pix_qr_image: qrImage, expires_at: charge.expiresAt.toISOString() }).eq('id', order.id),
       supabase.from('events').insert([
-        { checkout_id: parent.checkout_id, order_id: order.id, type: 'upsell_accepted', data: { upsell_id: offer.id, parent: parent.id, ...(isDown ? { downsell: true } : {}) } },
-        { checkout_id: parent.checkout_id, order_id: order.id, type: 'pix_generated', data: { total_cents: offer.price_cents, upsell_of: parent.id } },
+        { checkout_id: parent.checkout_id, order_id: order.id, type: 'upsell_accepted', data: { upsell_id: offer.id, parent: isSeq ? (offer as any).root_id : parent.id, ...(isDown ? { downsell: true } : {}) } },
+        { checkout_id: parent.checkout_id, order_id: order.id, type: 'pix_generated', data: { total_cents: offer.price_cents, upsell_of: isSeq ? (offer as any).root_id : parent.id } },
         // sem lembretes de recuperação por WhatsApp para o upsell (não incomodar quem acabou de comprar)
         { checkout_id: parent.checkout_id, order_id: order.id, type: 'wa_recovery', data: { attempt: 'upsell' } },
         { checkout_id: parent.checkout_id, order_id: order.id, type: 'wa_recovery', data: { attempt: 'upsell' } },

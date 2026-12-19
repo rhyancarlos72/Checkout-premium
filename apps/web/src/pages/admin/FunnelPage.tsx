@@ -56,6 +56,7 @@ export default function FunnelPage() {
         <Card><EmptyState icon={<ShoppingCart className="h-6 w-6" />} title="Nenhum produto" text="Cadastre um produto para montar o funil." /></Card>
       ) : (
         <>
+          <SequenceCard products={products} />
           <ExitOfferAllCard />
           <FunnelEmailsCard />
           <SavedFunnels products={products} onOpen={(id) => (setPid(id), window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }))} />
@@ -174,7 +175,7 @@ const Down = ({ label }: { label?: string }) => (
   </div>
 );
 
-function DownsellModal({ title, initial, products, onClose, onSave }: { title: string; initial: Downsell | null; products: { id: string; name: string }[]; onClose: () => void; onSave: (d: Downsell | null) => Promise<unknown> }) {
+function DownsellModal({ title, initial, products, onClose, onSave, hint, label = 'downsell' }: { title: string; initial: Downsell | null; products: { id: string; name: string }[]; onClose: () => void; onSave: (d: Downsell | null) => Promise<unknown>; hint?: string; label?: string }) {
   const qc = useQueryClient();
   const toast = useToast();
   const d = initial;
@@ -205,7 +206,7 @@ function DownsellModal({ title, initial, products, onClose, onSave }: { title: s
     <Modal open onClose={onClose} title={title}>
       {toast.node}
       <div className="space-y-3">
-        <p className="text-sm text-zinc-500">Aparece logo depois que a pessoa clica em “Não quero” no upsell (popup na página de obrigado), com 1 clique para gerar o Pix.</p>
+        <p className="text-sm text-zinc-500">{hint ?? 'Aparece logo depois que a pessoa clica em “Não quero” no upsell (popup na página de obrigado), com 1 clique para gerar o Pix.'}</p>
         <Switch checked={f.active} onChange={(v) => set({ active: v })} label={f.active ? 'Ligado' : 'Desligado'} />
         <Field label="Produto oferecido">
           <Select value={f.offer_product_id} onChange={(e) => set({ offer_product_id: e.target.value })}>
@@ -223,8 +224,8 @@ function DownsellModal({ title, initial, products, onClose, onSave }: { title: s
         <Field label="Imagem (endereço https, vazio = foto do produto)"><Input value={f.image_url} onChange={(e) => set({ image_url: e.target.value })} /></Field>
         <Field label="Texto do botão"><Input value={f.cta_text} maxLength={60} onChange={(e) => set({ cta_text: e.target.value })} /></Field>
         <div className="flex flex-wrap justify-between gap-2 pt-2">
-          {d ? <Button variant="ghost" onClick={() => save.mutate(true)} loading={save.isPending}>Remover downsell</Button> : <span />}
-          <Button disabled={!ok} loading={save.isPending} onClick={() => save.mutate(false)}>Salvar downsell</Button>
+          {d ? <Button variant="ghost" onClick={() => save.mutate(true)} loading={save.isPending}>Remover {label}</Button> : <span />}
+          <Button disabled={!ok} loading={save.isPending} onClick={() => save.mutate(false)}>Salvar {label}</Button>
         </div>
       </div>
     </Modal>
@@ -459,6 +460,91 @@ function FunnelEmailsCard() {
         </div>
         <Button loading={save.isPending} onClick={() => save.mutate(f)}>Salvar funil por e-mail</Button>
       </div>
+    </Card>
+  );
+}
+
+type SeqStat = { step: number; accepted: number; paid: number; declined: number; revenue_cents: number };
+type SeqData = { config: { enabled: boolean; offers: Downsell[] }; stats: SeqStat[] };
+
+/**
+ * Sequência de upsells para TODOS os produtos: depois da compra, oferta 1 → (comprou ou recusou) → oferta 2 → oferta 3.
+ * Ligada, substitui o upsell/downsell de cada produto. Oferta de produto que a pessoa já tem é pulada.
+ */
+function SequenceCard({ products }: { products: Product[] }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [days, setDays] = useState(30);
+  const q = useQuery({ queryKey: ['funnels', 'sequence', days], queryFn: () => adminApi.get<SeqData>(`/funnels/sequence?days=${days}`) });
+  const [editing, setEditing] = useState<number | null>(null);
+  const cfg = q.data?.config ?? { enabled: false, offers: [] };
+  const put = (c: SeqData['config']) => adminApi.put('/funnels/sequence', c);
+  const toggle = useMutation({
+    mutationFn: (on: boolean) => put({ ...cfg, enabled: on }),
+    onSuccess: (_r, on) => (toast.ok(on ? 'Sequência de upsells ligada em todos os produtos' : 'Sequência desligada: volta o upsell de cada produto'), qc.invalidateQueries({ queryKey: ['funnels', 'sequence'] })),
+    onError: (e) => toast.err(e instanceof ApiError ? e.message : 'Não foi possível salvar'),
+  });
+  // salvar/remover uma oferta: as outras continuam na mesma ordem (removida no fim = lista menor)
+  const saveOffer = async (i: number, d: Downsell | null) => {
+    const offers = [...cfg.offers];
+    if (d) offers[i] = d;
+    else offers.splice(i, 1);
+    const enabled = cfg.enabled && offers.some((o) => o.active);
+    await put({ enabled, offers });
+    await qc.invalidateQueries({ queryKey: ['funnels', 'sequence'] });
+  };
+  const name = (id: string) => products.find((x) => x.id === id)?.name ?? 'Produto';
+  const slots = Math.min(3, cfg.offers.length + 1);
+  return (
+    <Card className="mb-6">
+      {toast.node}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <p className="flex items-center gap-2 font-semibold"><Gift className="h-4 w-4 text-orange-500" /> Sequência de upsells (todos os produtos)</p>
+          <p className="mt-1 text-sm text-zinc-500">Depois da compra aprovada aparece a oferta 1. Comprando ou recusando, aparece a oferta 2, e depois a 3. Ligada, vale para todos os produtos no lugar do upsell/downsell antigo. Produto com Upsell 2 ou 3 próprio (no card do produto, em Produtos) usa os dele. Quem já tem o produto da oferta pula para a próxima. Só vendas com Pix.</p>
+        </div>
+        <Switch checked={cfg.enabled} onChange={(v) => toggle.mutate(v)} label={cfg.enabled ? 'Ligada' : 'Desligada'} />
+      </div>
+      <div className="mt-3 flex justify-end">
+        <Select value={days} onChange={(e) => setDays(Number(e.target.value))} className="w-36" aria-label="Período">
+          <option value={7}>7 dias</option>
+          <option value={30}>30 dias</option>
+          <option value={90}>90 dias</option>
+        </Select>
+      </div>
+      <div className="mt-3 grid gap-3 md:grid-cols-3">
+        {Array.from({ length: slots }, (_, i) => {
+          const o = cfg.offers[i];
+          const st = q.data?.stats.find((x) => x.step === i);
+          return (
+            <div key={i} className={cn('rounded-xl border p-4 text-sm', o?.active ? 'border-orange-200 bg-orange-50/50' : 'border-dashed border-zinc-300')}>
+              <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Oferta {i + 1}</p>
+              {o ? (
+                <>
+                  <p className="mt-1 font-semibold text-zinc-900">{o.title || name(o.offer_product_id)}</p>
+                  <p className="text-zinc-600">{brl(o.price_cents)}{!o.active && ' · desligada'}</p>
+                  <p className="mt-2 text-xs text-zinc-500">{st?.accepted ?? 0} aceitaram · {st?.paid ?? 0} pagaram · {st?.declined ?? 0} recusaram</p>
+                  <p className="text-xs font-medium text-emerald-700">{brl(st?.revenue_cents ?? 0)}</p>
+                  <Button variant="ghost" className="mt-2" onClick={() => setEditing(i)}><Pencil className="mr-1 h-3.5 w-3.5" /> Editar</Button>
+                </>
+              ) : (
+                <Button variant="ghost" className="mt-2" onClick={() => setEditing(i)}>+ Adicionar oferta</Button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {editing !== null && (
+        <DownsellModal
+          title={`Sequência · Oferta ${editing + 1}`}
+          label="oferta"
+          hint={editing === 0 ? 'Aparece logo depois do pagamento aprovado (popup na página de obrigado), com 1 clique para gerar o Pix.' : `Aparece depois que a pessoa compra ou recusa a oferta ${editing}.`}
+          initial={cfg.offers[editing] ?? null}
+          products={products}
+          onClose={() => setEditing(null)}
+          onSave={(d) => saveOffer(editing, d)}
+        />
+      )}
     </Card>
   );
 }

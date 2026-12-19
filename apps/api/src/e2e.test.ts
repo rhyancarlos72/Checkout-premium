@@ -401,6 +401,81 @@ describe('venda completa', () => {
     }
   });
 
+  it('sequência de upsells: oferta 1 → comprou → próxima (pula produto que já tem) → recusou → acabou', async () => {
+    const P4 = '00000000-0000-4000-8000-0000000000a4';
+    db.products.push({ id: P4, number: 1004, name: 'Planner', price_cents: 1990, active: true, delivery_type: 'link', delivery_url: 'https://drive.google.com/planner', created_at: new Date().toISOString() });
+    const offer = (pid: string, price: number) => ({ active: true, offer_product_id: pid, price_cents: price, compare_at_cents: null, headline: 'Espere!', title: '', description: '', image_url: null, cta_text: 'Quero' });
+    // oferta 2 = Bônus Capas, que a pessoa já levou no order bump: é pulada
+    db.settings.push({ key: 'funnel_sequence', value: { enabled: true, offers: [offer('00000000-0000-4000-8000-000000000003', 990), offer('00000000-0000-4000-8000-000000000002', 490), offer(P4, 1290)] } });
+    const fn = await import('./services/funnels.js');
+    fn.resetSequenceCache();
+    const before = db.orders.length;
+    const spedyBefore = spedyCalls.length;
+    try {
+      // ligada: substitui o upsell do produto
+      const r1 = await api('GET', `/api/public/orders/${token}`);
+      expect(r1.body.upsell).toMatchObject({ id: 'seq-0', title: 'Kit Convites', price_cents: 990, page_slug: null });
+      // comprou a oferta 1: Pix só dela, ligado ao pedido original
+      const acc = await api('POST', `/api/public/orders/${token}/upsell`);
+      expect(acc.status).toBe(200);
+      const u1 = db.orders.find((o) => o.public_token === acc.body.token)!;
+      expect(u1.tracking).toMatchObject({ upsell_of: orderId, seq_step: '0' });
+      expect(u1.total_cents).toBe(990);
+      expect((await api('GET', `/api/public/orders/${u1.public_token}`)).body.upsell).toBeNull(); // Pix aberto: ainda sem oferta
+      // pagou: a página do upsell mostra a próxima (oferta 2 pulada, já tem o produto)
+      charges.get(u1.id)!.status = 'COMPLETED';
+      await api('POST', '/api/webhooks/woovi', { event: 'OPENPIX:CHARGE_COMPLETED', charge: { correlationID: u1.id } });
+      await settle();
+      expect(u1.status).toBe('paid');
+      const r2 = await api('GET', `/api/public/orders/${u1.public_token}`);
+      expect(r2.body.upsell).toMatchObject({ id: 'seq-2', title: 'Planner', price_cents: 1290 });
+      // recusou a última: acabou (na página do upsell e na do pedido original)
+      expect((await api('POST', `/api/public/orders/${u1.public_token}/upsell/decline`, { offer_id: 'seq-2' })).status).toBe(204);
+      expect(db.events.some((e) => e.order_id === orderId && e.type === 'seq_declined' && e.data.step === 2)).toBe(true);
+      expect((await api('GET', `/api/public/orders/${u1.public_token}`)).body.upsell).toBeNull();
+      expect((await api('GET', `/api/public/orders/${token}`)).body.upsell).toBeNull();
+      // desligada: volta o funil antigo (nada de "seq-")
+      db.settings.find((x) => x.key === 'funnel_sequence')!.value.enabled = false;
+      fn.resetSequenceCache();
+      expect(String((await api('GET', `/api/public/orders/${token}`)).body.upsell?.id ?? '')).not.toMatch(/^seq-/);
+    } finally {
+      const added = db.orders.slice(before).map((o) => o.id);
+      db.orders = db.orders.filter((o) => !added.includes(o.id));
+      db.order_items = (db.order_items ?? []).filter((i: any) => !added.includes(i.order_id));
+      db.events = db.events.filter((e) => !(added.includes(e.order_id) || (e.order_id === orderId && e.type === 'seq_declined')));
+      db.products = db.products.filter((x) => x.id !== P4);
+      db.settings = db.settings.filter((x) => x.key !== 'funnel_sequence');
+      fn.resetSequenceCache();
+      fn.resetDefaultFunnelCache(); // o teste com a sequência desligada leu o funil padrão: não vaza o cache
+      spedyCalls.splice(spedyBefore); // nota do upsell pago neste teste
+    }
+  });
+
+  it('upsell 1, 2 e 3 no card do produto: recusou o 1 → vem o 2 (produto próprio vence a sequência geral)', async () => {
+    const P4 = '00000000-0000-4000-8000-0000000000a4';
+    db.products.push({ id: P4, number: 1004, name: 'Planner', price_cents: 1990, active: true, delivery_type: 'link', delivery_url: 'https://drive.google.com/planner', created_at: new Date().toISOString() });
+    const fn = await import('./services/funnels.js');
+    try {
+      await fn.saveProductSeqOffer('00000000-0000-4000-8000-000000000001', 2, { active: true, offer_product_id: P4, price_cents: 1290, headline: 'Mais uma!' });
+      expect((await fn.listProductSeqs())[0]).toMatchObject({ product_id: '00000000-0000-4000-8000-000000000001' });
+      const r1 = await api('GET', `/api/public/orders/${token}`);
+      expect(r1.body.upsell).toMatchObject({ id: 'seq-0', title: 'Kit Convites', price_cents: 790 }); // upsell 1 = o upsell do produto
+      await api('POST', `/api/public/orders/${token}/upsell/decline`, { offer_id: 'seq-0' });
+      const r2 = await api('GET', `/api/public/orders/${token}`);
+      expect(r2.body.upsell).toMatchObject({ id: 'seq-1', title: 'Planner', price_cents: 1290, headline: 'Mais uma!' });
+      await api('POST', `/api/public/orders/${token}/upsell/decline`, { offer_id: 'seq-1' });
+      expect((await api('GET', `/api/public/orders/${token}`)).body.upsell).toBeNull(); // upsell 3 vazio: acabou
+      // tirou o upsell 2: volta o upsell antigo do produto
+      await fn.saveProductSeqOffer('00000000-0000-4000-8000-000000000001', 2, null);
+      expect(String((await api('GET', `/api/public/orders/${token}`)).body.upsell?.id ?? '')).not.toMatch(/^seq-/);
+    } finally {
+      db.funnels = [];
+      db.products = db.products.filter((x) => x.id !== P4);
+      db.events = db.events.filter((e) => !(e.order_id === orderId && /^(seq|upsell|downsell)_declined$/.test(e.type)));
+      fn.resetDefaultFunnelCache();
+    }
+  });
+
   it('funil padrão: produto sem upsell próprio vai para a página de vendas escolhida; no "Não, obrigado", o downsell padrão', async () => {
     const up = db.upsells[0];
     up.active = false; // sem upsell próprio
@@ -1505,7 +1580,7 @@ describe('marketplace multiusuário', () => {
       const ct = ckUrl.match(/ct=([^&]+)/)![1];
       const slug = ckUrl.match(/\/c\/([^?]+)/)![1];
       expect((await api('GET', `/api/public/checkouts/${slug}/prefill?ct=${ct}`)).body).toEqual({ customer: { name: 'Contato 1', email: 'imp1@x.com', phone: '1190000001' } });
-      expect((await api('GET', `/api/public/checkouts/${slug}/prefill?ct=${ct.slice(0, -1)}0`)).body.customer).toBeNull(); // código adulterado
+      expect((await api('GET', `/api/public/checkouts/${slug}/prefill?ct=${ct.slice(0, -1)}${ct.endsWith('0') ? '1' : '0'}`)).body.customer).toBeNull(); // código adulterado
       expect((await api('GET', `/api/public/checkouts/${slug}/prefill?ct=${co.channelToken('0f000000-0000-4000-8000-000000000001', 'email')}`)).body.customer).toBeNull(); // só código de contato da lista
       expect(mail!.club).toMatchObject({ percent: 35, firstCents: 650, monthlyCents: 1000 });
       expect((await co.returningEmailFor(db.email_contacts[1] as any))!.product).toBeNull(); // produto que não existe mais: só o Clube
