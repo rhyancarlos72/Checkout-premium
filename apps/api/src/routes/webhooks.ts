@@ -6,7 +6,7 @@ import { efiConfig, stripeConfig, wooviConfig } from '../services/gateways.js';
 import { stripe } from '../providers/index.js';
 import { verifyStripeSignature } from '../providers/stripe.js';
 import { logger, supabase } from '../lib/core.js';
-import { findOrderByCharge, syncOrderWithProvider } from '../services/orders.js';
+import { findOrderByCharge, saveStripeDecline, syncOrderWithProvider } from '../services/orders.js';
 import { evolutionWebhookSig, handleEvolutionEvent } from '../services/waAudio.js';
 
 export const webhookRouter = Router();
@@ -156,6 +156,8 @@ webhookRouter.post('/stripe', async (req: Request, res) => {
       orderId = ref ? await stripe.orderIdOfPaymentIntent(ref) : null;
     }
     if (!orderId) return log('stripe', ref, { type: ev.type }, 'ignored', 'pedido não encontrado');
+    // cartão recusado: guarda o motivo e o tipo do cartão (débito/crédito) no pedido — painel e recuperação usam
+    if (ev.type === 'payment_intent.payment_failed') await saveStripeDecline(orderId, obj.last_payment_error).catch(() => undefined);
     const result = await syncOrderWithProvider(orderId);
     await log('stripe', ref, { type: ev.type }, 'processed', result);
   } catch (e: any) {

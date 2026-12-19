@@ -1250,3 +1250,20 @@ async function findReusablePix(checkoutId: string, customerId: string, q: Awaite
     },
   };
 }
+
+/**
+ * Cartão recusado na Stripe: guarda em orders.fx.decline só o motivo do banco, o tipo do cartão
+ * (debit/credit/prepaid) e o país do cartão. Nada do número do cartão. Pedido já pago não muda.
+ */
+export function declineInfo(err: any) {
+  const card = err?.payment_method?.card ?? {};
+  const clean = (v: unknown) => (typeof v === 'string' && /^[\w-]{1,40}$/.test(v) ? v : null);
+  return { code: clean(err?.decline_code) ?? clean(err?.code), funding: clean(card.funding), country: clean(card.country), brand: clean(card.brand), wallet: clean(card.wallet?.type), at: new Date().toISOString() };
+}
+export async function saveStripeDecline(orderId: string, err: any) {
+  if (!err) return;
+  const { data: o } = await supabase.from('orders').select('status, fx').eq('id', orderId).maybeSingle();
+  if (!o || (o as any).status !== 'pending' || !(o as any).fx) return;
+  const fx = (o as any).fx;
+  await supabase.from('orders').update({ fx: { ...fx, decline: declineInfo(err), declines: Number(fx.declines ?? 0) + 1 } }).eq('id', orderId).eq('status', 'pending');
+}

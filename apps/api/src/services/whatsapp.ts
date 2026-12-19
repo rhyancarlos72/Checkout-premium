@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 import { fetchWithTimeout, isForeignPhone, logger, shortOrderCode, sleep, supabase } from '../lib/core.js';
 import { RECOVERY_ORDER_SELECT, sendRecoveryForOrder } from './email.js';
-import { checkoutReturnUrl, foreignMoney, mailLangOf } from './emailText.js';
+import { CARD_RECOVERY_TEXT, checkoutReturnUrl, foreignMoney, hadCardDecline, mailLangOf } from './emailText.js';
 import { ensureMemberAccess } from './members.js';
 import { isOwnerOrg, orgOfOrder, ownerOrgId } from '../lib/tenant.js';
 
@@ -972,8 +972,10 @@ export function buildApprovedMessageIntl(p: { phone: string; lang: 'es' | 'en' |
 }
 
 /** Lembrete de compra internacional não finalizada (espanhol/inglês), 3 tons: gentil → ajuda → último aviso. */
-export function buildRecoveryMessageIntl(p: { phone: string; lang: 'es' | 'en' | 'pt'; name: string; link: string; attempt: number; product?: string | null; amount?: string | null }) {
-  if (p.lang === 'pt') return buildRecoveryMessage({ phone: p.phone, name: p.name, link: p.link, attempt: p.attempt, product: p.product });
+export function buildRecoveryMessageIntl(p: { phone: string; lang: 'es' | 'en' | 'pt'; name: string; link: string; attempt: number; product?: string | null; amount?: string | null; declined?: boolean }) {
+  // cartão recusado antes: dica de usar crédito / Apple Pay / outro cartão (débito costuma barrar compra internacional)
+  const tip = p.declined ? `\n\n${CARD_RECOVERY_TEXT[p.lang].declinedTip}` : '';
+  if (p.lang === 'pt') return buildRecoveryMessage({ phone: p.phone, name: p.name, link: p.link, attempt: p.attempt, product: p.product }).replace(/\n\n/, `${tip}\n\n`);
   const es = p.lang === 'es';
   const n = firstName(p.name, es ? 'hola' : 'there');
   const P = `*${(p.product || (es ? 'tu producto' : 'your product')).trim()}*`;
@@ -982,7 +984,7 @@ export function buildRecoveryMessageIntl(p: { phone: string; lang: 'es' | 'en' |
   const pick = (pool: string[], key: string) => pickFresh(pool, p.phone, `${p.lang}_r${t}_${key}`);
   const pools = es
     ? {
-        1: [`¡Hola, ${n}! Vimos que no terminaste tu compra de ${P}${valor}. ¿Tuviste algún problema con el pago?`, `Hola, ${n} 🙂 Tu pedido de ${P} quedó pendiente. Puedes terminarlo en un minuto.`, `¡Hola, ${n}! Guardamos tu pedido de ${P}${valor}. Falta solo el pago.`],
+        1: [`¡Hola, ${n}! Vimos que no terminaste tu compra de ${P}${valor}. ¿Tuviste algún problema con el pago?`, `Hola, ${n} 🙂 Tu pedido de ${P}${valor} quedó pendiente. Puedes terminarlo en un minuto.`, `¡Hola, ${n}! Guardamos tu pedido de ${P}${valor}. Falta solo el pago.`],
         2: [`${n}, ¿te ayudo a terminar tu compra de ${P}? Si la tarjeta falló, prueba de nuevo o con otra tarjeta.`, `Hola, ${n}. Tu acceso a ${P} sigue esperando: si tuviste un error con la tarjeta, aquí puedes intentarlo otra vez.`],
         3: [`${n}, último aviso: tu pedido de ${P}${valor} vence pronto.`, `Hola, ${n}. Es el último recordatorio de tu compra de ${P}. Después de esto no volvemos a escribir.`],
         link: ['👉 Termina aquí:', '👉 Completa tu compra:', '🔗 Tu enlace:'],
@@ -990,14 +992,14 @@ export function buildRecoveryMessageIntl(p: { phone: string; lang: 'es' | 'en' |
         optout: ['— Si no quieres recibir más mensajes, responde SALIR.', '— Para no recibir más avisos, responde SALIR.'],
       }
     : {
-        1: [`Hi, ${n}! We noticed you didn't finish buying ${P}${valor}. Did you have any trouble with the payment?`, `Hi, ${n} 🙂 Your order for ${P} is still pending. You can finish it in a minute.`],
+        1: [`Hi, ${n}! We noticed you didn't finish buying ${P}${valor}. Did you have any trouble with the payment?`, `Hi, ${n} 🙂 Your order for ${P}${valor} is still pending. You can finish it in a minute.`],
         2: [`${n}, can I help you finish your purchase of ${P}? If the card failed, try again or use another card.`, `Hi, ${n}. Your access to ${P} is still waiting: if the card failed, you can try again here.`],
         3: [`${n}, last reminder: your order for ${P}${valor} expires soon.`, `Hi, ${n}. This is the last reminder about ${P}. We won't message again after this.`],
         link: ['👉 Finish here:', '👉 Complete your purchase:', '🔗 Your link:'],
         oi: ['If the link looks grey, reply *hi* and it turns blue.', 'Reply *hi* so the link turns blue 😉'],
         optout: ['— If you don\'t want more messages, reply STOP.', '— To stop these reminders, reply STOP.'],
       };
-  return `${pick(pools[t], 'abre')}\n\n${pick(pools.link, 'link')}\n${p.link}\n\n${pick(pools.oi, 'oi')}\n\n${pick(pools.optout, 'optout')}`;
+  return `${pick(pools[t], 'abre')}${tip}\n\n${pick(pools.link, 'link')}\n${p.link}\n\n${pick(pools.oi, 'oi')}\n\n${pick(pools.optout, 'optout')}`;
 }
 
 export function buildRecoveryMessage(p: { phone: string; name: string; link: string; attempt: number; pixCode?: string | null; product?: string | null; totalCents?: number | null }) {
@@ -1193,7 +1195,7 @@ async function sendRecoveryTextIntl(o: any, attempt: number, cfg: WhatsAppConfig
   const fx = o.fx?.currency && o.fx.currency !== 'brl' ? o.fx : null;
   const link = o.checkout?.slug && fx ? checkoutReturnUrl(env.PUBLIC_URL, o.checkout.slug, lang, fx.currency).replace('utm_medium=email', 'utm_medium=whatsapp') : `${env.PUBLIC_URL}/r/${shortOrderCode(o.number)}`;
   const product = (fx?.lines ?? []).find((l: any) => l.kind === 'main')?.name ?? (o.items ?? []).find((i: any) => i.kind === 'main')?.name ?? null;
-  const text = buildRecoveryMessageIntl({ phone: normalizePhoneAny(o.customer.phone), lang, name: o.customer.name ?? '', link, attempt: Math.min(attempt, 3), product, amount: fx ? foreignMoney(fx.total, fx.currency, lang) : null });
+  const text = buildRecoveryMessageIntl({ phone: normalizePhoneAny(o.customer.phone), lang, name: o.customer.name ?? '', link, attempt: Math.min(attempt, 3), product, amount: fx ? foreignMoney(fx.total, fx.currency, lang) : null, declined: hadCardDecline(o) });
   return sendWhatsAppText(o.customer.phone, text, cfg);
 }
 

@@ -168,6 +168,7 @@ export const CARD_RECOVERY_TEXT = {
     yourProduct: 'seu produto',
     preheader: (p: string) => `Seu pedido de ${p} está guardado. Leva menos de 1 minuto para concluir.`,
     hi: (first: string) => `Oi${first ? `, ${first}` : ''}! Tudo bem?`,
+    declinedTip: '💳 Se o seu cartão foi recusado: muitos cartões de débito não aceitam compras internacionais ou têm limite baixo. Tente um cartão de crédito, Apple Pay / Google Pay ou outro cartão.',
     notDone: (p: string) => `Vi que você começou a compra de <b>${p}</b>, mas o pagamento não chegou a ser concluído. Pode ter sido o cartão ou a conexão. Acontece!`,
     keep: (price: string) => `Seu pedido continua disponível, no mesmo valor: <b>${price}</b>. O link abre o checkout direto:`,
     link: 'concluir minha compra agora',
@@ -188,6 +189,7 @@ export const CARD_RECOVERY_TEXT = {
     yourProduct: 'your product',
     preheader: (p: string) => `Your order for ${p} is saved. It takes less than 1 minute to finish.`,
     hi: (first: string) => `Hi${first ? ` ${first}` : ''}! How are you?`,
+    declinedTip: "💳 If your card was declined: many debit cards don't accept international purchases or have a low limit. Try a credit card, Apple Pay / Google Pay or another card.",
     notDone: (p: string) => `I noticed you started buying <b>${p}</b>, but the payment was not completed. It may have been the card or the connection. It happens!`,
     keep: (price: string) => `Your order is still available at the same price: <b>${price}</b>. This link opens the checkout directly:`,
     link: 'complete my purchase now',
@@ -208,6 +210,7 @@ export const CARD_RECOVERY_TEXT = {
     yourProduct: 'tu producto',
     preheader: (p: string) => `Tu pedido de ${p} está guardado. Tardas menos de 1 minuto en completarlo.`,
     hi: (first: string) => `¡Hola${first ? `, ${first}` : ''}! ¿Qué tal?`,
+    declinedTip: '💳 Si tu tarjeta fue rechazada: muchas tarjetas de débito no aceptan compras internacionales o tienen un límite bajo. Prueba con una tarjeta de crédito, Apple Pay / Google Pay u otra tarjeta.',
     notDone: (p: string) => `Vi que empezaste la compra de <b>${p}</b>, pero el pago no se completó. Pudo haber sido la tarjeta o la conexión. ¡Pasa!`,
     keep: (price: string) => `Tu pedido sigue disponible, al mismo precio: <b>${price}</b>. El enlace abre el checkout directamente:`,
     link: 'completar mi compra ahora',
@@ -224,3 +227,6 @@ export const CARD_RECOVERY_TEXT = {
       attempt === 3 ? `${first ? `${first}, tu` : 'Tu'} pedido de ${p} sigue guardado` : attempt === 2 ? `${first ? `${first}, todavía` : 'Todavía'} estás a tiempo de conseguir ${p}` : `${first ? `${first}, tu` : 'Tu'} pedido de ${p} quedó pendiente`,
   },
 } satisfies Record<MailLang, unknown>;
+
+/** Pedido internacional que teve o cartão recusado (gravado pelo webhook da Stripe). */
+export const hadCardDecline = (order: { fx?: { decline?: unknown } | null }) => Boolean(order.fx?.decline);

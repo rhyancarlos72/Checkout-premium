@@ -106,6 +106,13 @@ describe('telefone e texto', () => {
       expect(wa.buildRecoveryMessageIntl({ phone: '12125551234', lang: 'en', name: 'Ann', link: 'https://x.com', attempt, product: 'Pack' })).toMatch(/STOP/);
     }
   });
+  it('recuperação após cartão recusado: dica de crédito / Apple Pay no idioma', () => {
+    const es = wa.buildRecoveryMessageIntl({ phone: '5491123456789', lang: 'es', name: 'Juan', link: 'https://x.com', attempt: 1, product: 'Pack', declined: true });
+    expect(es).toMatch(/tarjetas de débito/);
+    expect(es).toMatch(/tarjeta de crédito/);
+    expect(wa.buildRecoveryMessageIntl({ phone: '12125551234', lang: 'en', name: 'Ann', link: 'https://x.com', attempt: 2, product: 'Pack', declined: true })).toMatch(/debit cards/);
+    expect(wa.buildRecoveryMessageIntl({ phone: '12125551234', lang: 'en', name: 'Ann', link: 'https://x.com', attempt: 2, product: 'Pack' })).not.toMatch(/debit/);
+  });
   it('acesso em espanhol e inglês, sem textos do Brasil', () => {
     const items = [{ name: 'Pack Etiquetas', url: 'https://x.com/a', kind: 'main' }];
     const es = wa.buildApprovedMessageIntl({ phone: '525512345678', lang: 'es', name: 'maría lópez', amount: '$229 MXN', items, members: { loginUrl: 'https://m.x', email: 'a@b.c', password: 'Abc23456' } });

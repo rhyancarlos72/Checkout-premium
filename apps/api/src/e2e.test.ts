@@ -1993,9 +1993,13 @@ describe('marketplace multiusuário', () => {
     expect(JSON.stringify((await api('GET', `/api/public/orders/${oEm.public_token}`)).body)).not.toContain('_secret_');
     // cartão recusado: o pedido continua aberto (o comprador tenta outro cartão na mesma cobrança)
     Object.assign(pi, { status: 'requires_payment_method', error: 'Your card was declined.' });
-    expect(await send({ type: 'payment_intent.payment_failed', data: { object: { id: oEm.provider_charge_id } } }, secret3)).toBe(200);
+    expect(await send({ type: 'payment_intent.payment_failed', data: { object: { id: oEm.provider_charge_id, last_payment_error: { code: 'card_declined', decline_code: 'insufficient_funds', payment_method: { card: { funding: 'debit', country: 'AR', brand: 'visa', last4: '4242' } } } } } }, secret3)).toBe(200);
     await settle();
     expect(oEm.status).toBe('pending');
+    // motivo e tipo do cartão guardados no pedido (painel + dica na recuperação); nada do número do cartão
+    expect(oEm.fx.decline).toMatchObject({ code: 'insufficient_funds', funding: 'debit', country: 'AR', brand: 'visa' });
+    expect(oEm.fx.declines).toBe(1);
+    expect(JSON.stringify(oEm.fx)).not.toContain('4242');
     // aprovado: aviso assinado → reconsulta → pago
     Object.assign(pi, { status: 'succeeded', amount_received: 389, error: undefined });
     expect(await send({ type: 'payment_intent.succeeded', data: { object: { id: oEm.provider_charge_id } } }, secret3)).toBe(200);

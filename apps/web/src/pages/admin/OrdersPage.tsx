@@ -244,6 +244,14 @@ function OrderDetail({ id, onClose }: { id: string; onClose: () => void }) {
               <div className="mt-1 flex justify-between border-t border-gray-100 pt-1 font-semibold"><span>Total</span><span className="pv">{brl(o.total_cents)}</span></div>
               {/* comprador estrangeiro: o que ele viu e pagou na Stripe */}
               {o.fx && o.fx.currency !== 'brl' && <div className="flex justify-between text-xs text-gray-500"><span>Cobrado na Stripe ({String(o.fx.lang ?? '').toUpperCase() || '—'})</span><span className="pv">{foreignMoney(o.fx.total, o.fx.currency)}</span></div>}
+              {/* cartão recusado na Stripe: motivo do banco e tipo do cartão (débito costuma barrar compra internacional) */}
+              {o.fx?.decline && o.status !== 'paid' && (
+                <div className="mt-1 rounded-lg bg-red-50 px-2 py-1 text-xs text-red-700">
+                  Cartão recusado{o.fx.declines > 1 ? ` (${o.fx.declines}x)` : ''}: {declineLabel(o.fx.decline.code)}
+                  {o.fx.decline.funding && ` · ${({ debit: 'débito', credit: 'crédito', prepaid: 'pré-pago' } as Record<string, string>)[o.fx.decline.funding] ?? o.fx.decline.funding}`}
+                  {o.fx.decline.country && ` · cartão de ${o.fx.decline.country}`}
+                </div>
+              )}
             </div>
           </div>
           <div className="rounded-xl border border-gray-200 p-4 text-sm">
@@ -294,4 +302,22 @@ function OrderDetail({ id, onClose }: { id: string; onClose: () => void }) {
       {toast.node}
     </Modal>
   );
+}
+
+/** Motivo da recusa do banco em português (códigos da Stripe). */
+function declineLabel(code?: string | null) {
+  const m: Record<string, string> = {
+    insufficient_funds: 'saldo/limite insuficiente',
+    do_not_honor: 'banco bloqueou',
+    generic_decline: 'banco recusou sem motivo',
+    try_again_later: 'falha passageira do banco',
+    card_not_supported: 'cartão não aceita este tipo de compra',
+    transaction_not_allowed: 'compra não permitida pelo banco',
+    authentication_required: 'faltou a confirmação do banco (3D Secure)',
+    payment_intent_authentication_failure: 'confirmação do banco falhou (3D Secure)',
+    expired_card: 'cartão vencido',
+    incorrect_cvc: 'código de segurança errado',
+    fraudulent: 'bloqueado por suspeita de fraude',
+  };
+  return (code && m[code]) || code || 'motivo não informado';
 }

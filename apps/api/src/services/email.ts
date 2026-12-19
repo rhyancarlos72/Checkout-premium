@@ -4,7 +4,7 @@ import { env } from '../config/env.js';
 import { mailConfig } from './gateways.js';
 import { escapeHtml, formatBRL, logger, supabase } from '../lib/core.js';
 import { getSettings } from './settings.js';
-import { CARD_RECOVERY_TEXT, DELIVERY_TEXT, checkoutReturnUrl, foreignMoney, mailLangOf, type MailLang } from './emailText.js';
+import { CARD_RECOVERY_TEXT, DELIVERY_TEXT, checkoutReturnUrl, foreignMoney, hadCardDecline, mailLangOf, type MailLang } from './emailText.js';
 
 // SMTP vem do painel (Integrações → E-mail) ou das variáveis; trocar no painel recria a conexão
 // duas conexões separadas: e-mails importantes (entrega, recuperação, código) nunca esperam na fila do marketing
@@ -403,7 +403,7 @@ export interface RecoveryEmailInput {
   /** 2 ou 3 = lembrete seguinte (assunto diferente, para não parecer e-mail repetido) */
   attempt?: number;
   /** compra internacional com cartão: texto sem Pix, no idioma do comprador e com o valor na moeda dele */
-  card?: { lang: MailLang; price: string } | null;
+  card?: { lang: MailLang; price: string; declined?: boolean } | null;
 }
 
 /**
@@ -498,7 +498,7 @@ ${para(`Um abraço,<br>${escapeHtml(storeName)}`)}
  */
 async function sendCardRecovery(
   p: RecoveryEmailInput,
-  card: { lang: MailLang; price: string },
+  card: { lang: MailLang; price: string; declined?: boolean },
   c: { storeName: string; firstRaw: string; accent: string; unsub: string; guarantee: number | null; supportEmail?: string | null },
 ) {
   const t = CARD_RECOVERY_TEXT[card.lang];
@@ -515,6 +515,7 @@ async function sendCardRecovery(
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px"><tr><td>
 ${para(t.hi(first))}
 ${para(t.notDone(product + extrasTxt))}
+${card.declined ? para(escapeHtml(t.declinedTip)) : ''}
 ${para(t.keep(escapeHtml(card.price)))}
 ${para(`👉 <a href="${escapeHtml(p.url)}" style="color:${c.accent};font-weight:700">${t.link}</a>`)}
 ${benefits.map(([a, b]) => para(`<b>${escapeHtml(a)}</b>: ${escapeHtml(b)}`)).join('')}
@@ -528,6 +529,7 @@ ${para(`${t.bye}<br>${escapeHtml(c.storeName)}`)}
     '',
     `${p.productName}${p.extras?.length ? ` + ${p.extras.join(', ')}` : ''}: ${card.price}`,
     '',
+    ...(card.declined ? [t.declinedTip, ''] : []),
     `${t.textPay} ${p.url}`,
     '',
     ...benefits.map(([a, b]) => `- ${a}: ${b}`),
@@ -568,7 +570,7 @@ export async function sendRecoveryForOrder(o: any, attempt = 1) {
     productImage: main?.product?.image_url ?? o.checkout?.theme?.mockupUrl ?? null,
     extras: fx ? lines.slice(1) : (o.items ?? []).filter((i: any) => i.kind === 'bump').map((i: any) => i.name),
     totalCents: o.total_cents,
-    card: fx ? { lang, price: foreignMoney(fx.total, fx.currency, lang) } : null,
+    card: fx ? { lang, price: foreignMoney(fx.total, fx.currency, lang), declined: hadCardDecline(o) } : null,
     url: fx && o.checkout?.slug ? checkoutReturnUrl(env.PUBLIC_URL, o.checkout.slug, lang, fx.currency) : `${env.PUBLIC_URL}/pedido/${o.public_token}?utm_source=recovery&utm_medium=email`,
     accent: o.checkout.theme?.primaryColor,
     guaranteeDays: o.checkout.theme?.guaranteeDays ?? 7,

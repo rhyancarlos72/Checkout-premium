@@ -212,6 +212,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const [serverError, setServerError] = useState<string | null>(null);
   // cartão da Efí fora do ar/lento: mostra o botão "Pagar com Pix" junto com o aviso
   const [pixFallback, setPixFallback] = useState(false);
+  const [otherCard, setOtherCard] = useState(false); // cartão recusado: botão para limpar e digitar outro
   const payPixNow = useRef(false);
   const [ctaVisible, setCtaVisible] = useState(true);
   const ctaRef = useRef<HTMLButtonElement>(null);
@@ -548,6 +549,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   /** Stripe transparente: confere o cartão, cria o pedido e confirma na mesma tela; aprovado → página do pedido. */
   async function payWithStripe(v: FormValues, walletEvent?: unknown) {
     setTokenizing(true);
+    setOtherCard(false);
     try {
       const key = JSON.stringify([v.name, v.email, bumps, coupon?.code ?? null, cur, lang, totalShown]);
       const r = await stripeCard.pay(async () => {
@@ -566,7 +568,8 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
       if ('error' in r) {
         if (r.kind === 'temporary') return setServerError(tr.payTemporary); // falha passageira: pagar de novo resolve
         if (r.kind === 'reenter') return setServerError(tr.payReenter); // campo do cartão limpo: digitar de novo
-        return setServerError(r.declined ? `${r.error || tr.errPay} ${tr.declineTip}` : r.error || tr.errPay);
+        setOtherCard(Boolean(r.declined)); // recusa do banco: mostra o botão "Usar outro cartão"
+        return setServerError(r.declined ? `${r.error || tr.errPay} ${r.debit ? tr.debitTip : tr.declineTip}` : r.error || tr.errPay);
       }
       const done = stripeOrderRef.current!;
       const order = { ...(done.order as Record<string, unknown>), stripe_client_secret: null };
@@ -1139,6 +1142,23 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
                   className="ck-cta mt-3 flex h-12 w-full items-center justify-center gap-2 text-[15px] font-bold disabled:opacity-70"
                 >
                   Pagar com Pix agora
+                </button>
+              )}
+              {otherCard && byCard && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  data-testid="other-card"
+                  // limpa o campo do cartão e leva o cliente até ele
+                  onClick={() => {
+                    setOtherCard(false);
+                    setServerError(null);
+                    stripeCard.clearCard();
+                    document.querySelector('[data-testid="stripe-card"]')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }}
+                  className="mt-3 flex h-11 w-full items-center justify-center rounded-[calc(var(--ck-r)*.75)] border border-red-500/40 bg-white text-[15px] font-bold text-red-600 disabled:opacity-70"
+                >
+                  {tr.useOtherCard}
                 </button>
               )}
             </div>

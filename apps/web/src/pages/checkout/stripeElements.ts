@@ -193,13 +193,14 @@ export function useStripeCard(o: StripeCardOptions) {
    * Paga: devolve { ok: true } (aprovado ou em análise) ou { error } com a mensagem da Stripe já no idioma do comprador.
    * getSecret cria (ou reaproveita) o pedido e devolve o segredo da cobrança.
    */
-  async function pay(getSecret: () => Promise<{ clientSecret: string; returnUrl: string; currency?: string; amount?: number }>, billing: { name: string; email: string }, walletEvent?: any): Promise<{ ok: true } | { error: string; declined?: boolean; kind?: 'temporary' | 'reenter' }> {
+  async function pay(getSecret: () => Promise<{ clientSecret: string; returnUrl: string; currency?: string; amount?: number }>, billing: { name: string; email: string }, walletEvent?: any): Promise<{ ok: true } | { error: string; declined?: boolean; debit?: boolean; kind?: 'temporary' | 'reenter' }> {
     const a = api.current;
     if (!a) return { error: '' };
     // estatística: só a etapa e os códigos da Stripe (nada do cartão)
     const fail = (stage: string, err?: any) => {
       try {
-        cb.current.onEvent?.('pay_error', { stage, code: err?.code ?? null, decline_code: err?.decline_code ?? null, type: err?.type ?? null, wallet: Boolean(walletEvent) });
+        const card = err?.payment_method?.card;
+        cb.current.onEvent?.('pay_error', { stage, code: err?.code ?? null, decline_code: err?.decline_code ?? null, type: err?.type ?? null, wallet: Boolean(walletEvent), funding: card?.funding ?? null, card_country: card?.country ?? null, brand: card?.brand ?? null });
       } catch {
         /* nunca atrapalha o pagamento */
       }
@@ -253,12 +254,25 @@ export function useStripeCard(o: StripeCardOptions) {
       lastConfirmCode.current = error.type === 'card_error' ? (error.code ?? null) : null;
       // falha passageira entre a Stripe e o banco (nada foi cobrado): basta tocar em pagar de novo
       if (error.code === 'processing_error' || error.decline_code === 'processing_error' || error.decline_code === 'try_again_later') return { error: error.message ?? '', kind: 'temporary' };
-      return { error: error.message ?? '', declined: bankDeclined(error) };
+      // débito/pré-pago ou saldo insuficiente: dica específica (crédito, Apple/Google Pay ou outro cartão)
+      const funding = (error as any).payment_method?.card?.funding;
+      const debit = funding === 'debit' || funding === 'prepaid' || error.decline_code === 'insufficient_funds';
+      return { error: error.message ?? '', declined: bankDeclined(error) || debit, debit };
     }
     lastConfirmCode.current = null;
     if (!(paymentIntent?.status === 'succeeded' || paymentIntent?.status === 'processing' || paymentIntent?.status === 'requires_capture')) fail('confirm', { code: paymentIntent?.status ?? null });
     return paymentIntent?.status === 'succeeded' || paymentIntent?.status === 'processing' || paymentIntent?.status === 'requires_capture' ? { ok: true } : { error: '' };
   }
 
-  return { mountRef, walletRef, wallets, state, enabled, pay };
+  /** "Usar outro cartão": limpa o campo do cartão para digitar outro. */
+  function clearCard() {
+    lastConfirmCode.current = null;
+    try {
+      api.current?.elements?.getElement('payment')?.clear();
+    } catch {
+      /* sem o campo: nada a limpar */
+    }
+  }
+
+  return { mountRef, walletRef, wallets, state, enabled, pay, clearCard };
 }
