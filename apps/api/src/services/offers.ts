@@ -177,7 +177,7 @@ export async function buyOffer(
   // última chamada: o desconto do 1º mês vale só pelo link válido (o cupom nunca aparece na página)
   const disc = await offerDiscount(body, p.slug);
   let coupon: string | null = null;
-  if (disc && !disc.channel) coupon = await upsell2Coupon(p.checkout.slug).catch(() => null);
+  if (disc && !disc.channel) coupon = await upsell2Coupon(p.checkout.slug, disc.first_cents).catch(() => null);
   else if (disc?.channel) {
     // oferta do Clube: desconto = preço do checkout − 1º mês do canal
     const { loadCheckout } = await import('./orders.js');

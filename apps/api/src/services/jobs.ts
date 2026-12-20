@@ -173,6 +173,8 @@ export async function runMarketingJobs() {
   if (runningMkt) return;
   runningMkt = true;
   try {
+    // WhatsApp: todo número avisa quando a pessoa responde (senão ela não recebe o áudio e o link)
+    await import('./waAudio.js').then((m) => m.ensureReplyWebhooks()).catch((e) => logger.warn({ err: (e as Error)?.message }, 'Aviso de respostas do WhatsApp falhou'));
     await scheduleUpsell2().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Última chamada do upsell falhou'));
     await runUpsellBackfill().catch((e) => logger.warn({ err: (e as Error)?.message }, 'Upsell para compradores antigos falhou'));
     // aviso da área de membros para quem já comprou (antes dos importados: clientes primeiro)

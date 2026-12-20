@@ -34,7 +34,7 @@ interface Config {
   windowStart: number;
   windowEnd: number;
   recovery: { enabled: boolean; product_ids: string[]; linkText: string; attempts: number[]; opener: string; openerLast: string; openers?: string[]; openersLast?: string[]; audioFirst: string; audioLast: string; gapSeconds: number };
-  upsell: { enabled: boolean; checkout_slug: string; page_slug: string; audio: string; product_ids: string[]; delayMinutes: number; validityHours: number; gapSeconds: number; opener: string; openers?: string[]; linkText: string };
+  upsell: { enabled: boolean; checkout_slug: string; page_slug: string; audio: string; product_ids: string[]; delayMinutes: number; validityHours: number; gapSeconds: number; firstMonthCents?: number | null; opener: string; openers?: string[]; linkText: string };
   backfill: { enabled: boolean; daysBack: number; intervalMinutes: number; perInterval: number };
   upsell2: { enabled: boolean; delayHours: number; firstMonthCents: number; validityHours: number; audio: string; opener: string; openers?: string[]; linkText: string };
   contacts: { enabled: boolean; opener: string; openers?: string[] };
@@ -666,9 +666,15 @@ function UpsellTab({ data, c, setC }: TabProps) {
           <Field label="Validade (h)"><Input type="number" min={1} value={u.validityHours} onChange={(e) => up({ validityHours: num(e.target.value) })} /></Field>
           <Field label="Áudio após (s)"><Input type="number" min={10} value={u.gapSeconds} onChange={(e) => up({ gapSeconds: num(e.target.value) })} /></Field>
         </div>
+        {/* promoção do 1º mês pelo link do WhatsApp (vazio = preço cheio) */}
+        <div className="md:max-w-xs">
+          <Field label="Promoção: 1º mês por (R$)" hint="Vazio = preço cheio. Use {preco} na mensagem do link.">
+            <Input type="number" min={1} step={0.01} value={u.firstMonthCents ? u.firstMonthCents / 100 : ''} onChange={(e) => up({ firstMonthCents: e.target.value ? Math.max(100, Math.round(Number(e.target.value) * 100) || 100) : null })} placeholder="Ex.: 4,97" />
+          </Field>
+        </div>
         <div className="grid gap-4 md:grid-cols-2">
           <Variants hint="Use {nome} e {saudacao}." value={u.openers ?? [u.opener]} onChange={(v) => up({ openers: v, opener: v[0] ?? u.opener })} />
-          <Field label="Mensagem depois do áudio (com o link)" hint="Use {nome}, {produto}, {link} e {validade}."><Textarea rows={5} value={u.linkText} onChange={(e) => up({ linkText: e.target.value })} /></Field>
+          <Field label="Mensagem depois do áudio (com o link)" hint="Use {nome}, {produto}, {link}, {validade}, {preco} e {preco_normal}."><Textarea rows={5} value={u.linkText} onChange={(e) => up({ linkText: e.target.value })} /></Field>
         </div>
       </Section>
 

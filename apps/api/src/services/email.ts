@@ -759,7 +759,7 @@ export function buildClubOfferEmail(p: ClubOfferEmail, storeName: string) {
       </tr>
     </table>
   </td></tr>
-  <tr><td style="padding:22px 28px 6px"><a href="${escapeHtml(p.url)}" style="display:inline-block;background:#16a34a;color:#fff;text-decoration:none;font-weight:700;padding:14px 26px;border-radius:12px;font-size:16px">Quero entrar no Clube</a></td></tr>
+  <tr><td style="padding:22px 28px 6px"><a href="${escapeHtml(p.url)}" style="display:inline-block;background:#16a34a;color:#fff;text-decoration:none;font-weight:700;padding:14px 26px;border-radius:12px;font-size:16px">Quero acessar a Biblioteca</a></td></tr>
   <tr><td style="padding:6px 28px 24px"><p style="margin:0;font-size:13px;line-height:1.6;color:#6b7280">Pagamento pelo Pix, acesso na hora. Cancele quando quiser, direto na área de membros.${p.percent ? ' O desconto vale por 7 dias, só por este link.' : ''}</p></td></tr>
   <tr><td style="padding:16px 28px;background:#f9fafb;border-radius:0 0 16px 16px;color:#6b7280;font-size:12px;line-height:1.5">Você recebeu este e-mail porque ${p.imported ? 'já comprou um material nosso' : `comprou em ${escapeHtml(new URL(env.PUBLIC_URL).host)}`}. <a href="${escapeHtml(unsub)}" style="color:#6b7280">Não quero mais receber ofertas</a>.</td></tr>
 </table></td></tr></table></body></html>`;
@@ -831,7 +831,7 @@ export function buildReturningEmail(p: ReturningEmail, storeName: string) {
         <p style="margin:14px 0 6px;font-size:14px;font-weight:700;color:#111827">O que tem dentro:</p>
         <table role="presentation" cellpadding="0" cellspacing="0">${c.items.map((t) => check(escapeHtml(t))).join('')}${check('Acesso no celular e no computador, na hora')}${check('Cancele quando quiser, sem multa')}</table>
         <p style="margin:12px 0 0;font-size:15px;color:#6b7280">${c.percent ? `<span style="text-decoration:line-through">${formatBRL(c.monthlyCents)}</span> ` : ''}<b style="font-size:26px;color:#ea580c">${formatBRL(c.firstCents)}</b> <span style="font-size:13px">no 1º mês · depois ${formatBRL(c.monthlyCents)}/mês</span></p>
-        <div style="margin-top:14px">${cta(c.url, 'Quero entrar no Clube', '#ea580c')}</div>
+        <div style="margin-top:14px">${cta(c.url, 'Quero acessar a Biblioteca', '#ea580c')}</div>
         ${c.percent ? `<p style="margin:10px 0 0;text-align:center;font-size:12px;color:#9a3412">Desconto válido por 7 dias, só por este e-mail.</p>` : ''}
       </td></tr>
     </table>
@@ -955,7 +955,7 @@ ${recs
       ? `Pra você, o 1º mês sai por <b>${formatBRL(c.firstCents)}</b> <span style="color:#7a716a">(em vez de ${formatBRL(c.monthlyCents)})</span>, até ${until}. Depois ${formatBRL(c.monthlyCents)}/mês, cancela quando quiser.`
       : `Fica ${formatBRL(c.monthlyCents)}/mês e você cancela quando quiser.`
   }</div>
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:16px"><tr><td align="center" bgcolor="#ea580c" style="background:#ea580c;border-radius:30px"><a href="${escapeHtml(c.url)}" style="display:block;padding:15px 20px;color:#ffffff;${sans};font-size:17px;font-weight:bold;text-decoration:none;text-align:center">Quero entrar no Clube →</a></td></tr></table>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:16px"><tr><td align="center" bgcolor="#ea580c" style="background:#ea580c;border-radius:30px"><a href="${escapeHtml(c.url)}" style="display:block;padding:15px 20px;color:#ffffff;${sans};font-size:17px;font-weight:bold;text-decoration:none;text-align:center">Quero acessar a Biblioteca →</a></td></tr></table>
 </td></tr></table></td></tr>`;
 
   const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${escapeHtml(p.boughtName)}</title></head>

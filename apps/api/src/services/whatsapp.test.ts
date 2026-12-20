@@ -106,6 +106,12 @@ describe('telefone e texto', () => {
       expect(wa.buildRecoveryMessageIntl({ phone: '12125551234', lang: 'en', name: 'Ann', link: 'https://x.com', attempt, product: 'Pack' })).toMatch(/STOP/);
     }
   });
+  it('promoção do e-mail: 1º mês por preço exato (R$ 4,97) ou o % quando não tem promoção', async () => {
+    const { emailFirst } = await import('./clubOffer.js');
+    expect(emailFirst({ emailFirstCents: 497, discounts: { email: 40 } }, 690)).toEqual({ firstCents: 497, percent: 28 });
+    expect(emailFirst({ emailFirstCents: null, discounts: { email: 40 } }, 690)).toEqual({ firstCents: 414, percent: 40 });
+    expect(emailFirst({ emailFirstCents: 990, discounts: { email: 40 } }, 690).firstCents).toBe(414); // promoção maior que o preço: ignora
+  });
   it('recuperação após cartão recusado: dica de crédito / Apple Pay no idioma', () => {
     const es = wa.buildRecoveryMessageIntl({ phone: '5491123456789', lang: 'es', name: 'Juan', link: 'https://x.com', attempt: 1, product: 'Pack', declined: true });
     expect(es).toMatch(/tarjetas de débito/);

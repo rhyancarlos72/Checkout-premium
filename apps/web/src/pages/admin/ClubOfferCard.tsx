@@ -14,6 +14,8 @@ type Cfg = {
   channels: Record<Channel, boolean>;
   discounts: Record<Channel, number>;
   emailDelayHours: number;
+  /** promoção do e-mail: 1º mês por preço exato (centavos); null = usa o % */
+  emailFirstCents?: number | null;
   badge: string;
   imported: { enabled: boolean; startPerDay: number; rampPerDay: number; maxPerDay: number; productLabel: string; style: 'pincel' | 'pessoal' | 'visual'; recommend: boolean; signature: string; clubItems: string[]; startedAt: string | null; paused_reason: string | null };
 };
@@ -99,11 +101,16 @@ export function ClubOfferCard() {
                 <Input type="number" min={0} max={90} className="w-20" value={c.discounts[ch]} onChange={(e) => setC({ ...c, discounts: { ...c.discounts, [ch]: Math.min(90, Math.max(0, Number(e.target.value) || 0)) } })} />
               </Field>
               {ch === 'email' && (
+                <Field label="Ou 1º mês por (R$)">
+                  <Input type="number" min={1} step={0.01} className="w-24" placeholder="4,97" value={c.emailFirstCents ? c.emailFirstCents / 100 : ''} onChange={(e) => setC({ ...c, emailFirstCents: e.target.value ? Math.max(100, Math.round(Number(e.target.value) * 100) || 100) : null })} />
+                </Field>
+              )}
+              {ch === 'email' && (
                 <Field label="Enviar após (h)">
                   <Input type="number" min={1} max={168} className="w-20" value={c.emailDelayHours} onChange={(e) => setC({ ...c, emailDelayHours: Math.min(168, Math.max(1, Number(e.target.value) || 1)) })} />
                 </Field>
               )}
-              <p className={cn('mb-2 w-28 text-right text-sm', c.discounts[ch] ? 'font-semibold text-emerald-700' : 'text-zinc-500')}>{brl(price(c.discounts[ch]))}<span className="block text-[11px] font-normal text-zinc-500">no 1º mês</span></p>
+              <p className={cn('mb-2 w-28 text-right text-sm', c.discounts[ch] ? 'font-semibold text-emerald-700' : 'text-zinc-500')}>{brl(ch === 'email' && c.emailFirstCents ? c.emailFirstCents : price(c.discounts[ch]))}<span className="block text-[11px] font-normal text-zinc-500">no 1º mês</span></p>
             </div>
           </li>
         ))}

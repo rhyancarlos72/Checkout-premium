@@ -23,6 +23,8 @@ export const clubOfferSchema = z.object({
   page_slug: z.string().trim().max(60).default('clube'),
   channels: z.object({ bump: z.boolean().default(true), thanks: z.boolean().default(true), members: z.boolean().default(true), email: z.boolean().default(true) }).prefault({}),
   discounts: z.object({ bump: pct.default(30), thanks: pct.default(20), members: pct.default(0), email: pct.default(35) }).prefault({}),
+  /** promoção do e-mail: 1º mês por este preço exato (ex.: R$ 4,97). null = usa o % de desconto do e-mail */
+  emailFirstCents: z.number().int().min(100).max(1_000_000).nullable().default(null),
   /** e-mail para os contatos importados (checkout antigo): produto que a pessoa comprou + Clube. Envio gradual. */
   imported: z
     .object({
@@ -248,7 +250,9 @@ export async function clubOfferDiscount(pageSlug: string, q: { o?: unknown; co?:
   if (!percent) return null;
   const p = await clubProduct(cfg);
   if (!p) return null;
-  return { first_cents: withDiscount(p.monthly_cents, percent), until, percent, channel, couponTag: tok?.followup ? 'email2' : channel, monthly_cents: p.monthly_cents as number };
+  // e-mail (1º envio): preço promocional exato, se configurado
+  const promo = channel === 'email' && !tok?.followup ? emailFirst(cfg, p.monthly_cents) : null;
+  return { first_cents: promo ? promo.firstCents : withDiscount(p.monthly_cents, percent), until, percent: promo ? promo.percent : percent, channel, couponTag: tok?.followup ? 'email2' : channel, monthly_cents: p.monthly_cents as number };
 }
 
 /** Cupom do canal (criado sozinho, código aleatório que nunca aparece): desconto fixo no checkout do Clube. */
@@ -333,9 +337,8 @@ export async function sendClubOfferEmails(now = Date.now()) {
       boughtName: main.name,
       clubName: p.name,
       clubImage: p.image_url ?? null,
-      firstCents: withDiscount(p.monthly_cents, cfg.discounts.email),
+      ...emailFirst(cfg, p.monthly_cents), // 1º mês: promoção do e-mail (ex.: R$ 4,97) ou o % de desconto
       monthlyCents: p.monthly_cents,
-      percent: cfg.discounts.email,
       url: await clubOfferUrl(cid, 'email'),
       modules: mods ?? 0,
     }).catch(() => false);
@@ -471,9 +474,8 @@ export async function returningEmailFor(c: Contact, to?: string) {
       name: club.name,
       image: club.image_url ? String(club.image_url).split('#')[0] : null,
       url: `${env.PUBLIC_URL}/oferta/${cfg.page_slug}?co=${channelToken(c.id, 'email', 7, true)}&utm_source=email&utm_medium=retorno&utm_campaign=clube`,
-      firstCents: withDiscount(club.monthly_cents, percent),
+      ...emailFirst(cfg, club.monthly_cents), // 1º mês: promoção do e-mail (ex.: R$ 4,97) ou o % de desconto
       monthlyCents: club.monthly_cents,
-      percent,
       items: cfg.imported.clubItems.length ? cfg.imported.clubItems : contents.items,
       modules: 0, // sem número exato de materiais no e-mail
     },
@@ -765,4 +767,11 @@ export async function sendImportedFollowupTest(to: string, step: 2 | 3) {
   const { sendFunnelEmail } = await import('./email.js');
   const ok = await sendFunnelEmail(mail, null as any, `imp-test-${Date.now()}`);
   return { ok, message: ok ? `Teste do ${step}º e-mail enviado para ${to}` : 'Não foi possível enviar: confira o e-mail em Integrações' };
+}
+
+/** Preço do 1º mês no e-mail: o preço promocional (se tiver e for menor) ou o % de desconto do e-mail. */
+export function emailFirst(cfg: { emailFirstCents?: number | null; discounts: { email: number } }, monthly: number) {
+  const promo = cfg.emailFirstCents && cfg.emailFirstCents < monthly ? cfg.emailFirstCents : null;
+  const firstCents = promo ?? withDiscount(monthly, cfg.discounts.email);
+  return { firstCents, percent: promo ? Math.round((1 - promo / monthly) * 100) : cfg.discounts.email };
 }

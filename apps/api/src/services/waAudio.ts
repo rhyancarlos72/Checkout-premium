@@ -82,6 +82,8 @@ export const waAudioSchema = z.object({
       product_ids: z.array(z.string().uuid()).max(200).default([]),
       delayMinutes: z.number().int().min(10).max(2880).default(120),
       validityHours: z.number().int().min(1).max(720).default(48),
+      /** promoção: 1º mês por este preço pelo link do WhatsApp (null = preço cheio do checkout) */
+      firstMonthCents: z.number().int().min(100).max(1_000_000).nullable().default(null),
       /** segundos entre o texto de abertura e o áudio */
       gapSeconds: z.number().int().min(10).max(600).default(45),
       opener: z.string().trim().min(2).max(500).default('Oi {nome}, tudo bem? Posso falar com você um segundo?'),
@@ -724,11 +726,11 @@ async function upsellStep(row: Row, cfg: WaAudioConfig, wa: WhatsAppConfig): Pro
   const expires = Date.now() + (second ? cfg.upsell2.validityHours : cfg.upsell.validityHours) * 3600_000;
   const link = await createLink({ kind: 'upsell', audioId: row.audio_id, customerId: row.customer_id, orderId: null, target: second ? `${target.path}?u=2` : target.path, expiresAt: expires, contactId: row.contact_id ?? null });
   let precoNormal = '';
-  if (second) {
+  if (second || cfg.upsell.firstMonthCents) {
     const { loadCheckout } = await import('./orders.js');
     precoNormal = brlFmt((await loadCheckout(ck.slug)).price_cents);
   }
-  const text = fillText(second ? cfg.upsell2.linkText : cfg.upsell.linkText, { nome, produto, link: link.url, validade: spDateTime(expires), preco: brlFmt(cfg.upsell2.firstMonthCents), preco_normal: precoNormal });
+  const text = fillText(second ? cfg.upsell2.linkText : cfg.upsell.linkText, { nome, produto, link: link.url, validade: spDateTime(expires), preco: brlFmt(second ? cfg.upsell2.firstMonthCents : (cfg.upsell.firstMonthCents ?? 0)), preco_normal: precoNormal });
   let r = await sendWhatsAppText(row.phone, text, wa, { instance: row.instance ?? undefined });
   if (!r.ok && row.instance) r = await sendWhatsAppText(row.phone, text, wa);
   await logWa(row.order_id, `${tag}_link`, r);
@@ -888,13 +890,79 @@ export async function registerOptOutWebhook(name: string, force = false): Promis
   const cur = await evoCall(wa, 'GET', `/webhook/find/${encodeURIComponent(name)}`, key).catch(() => null);
   const curUrl: string | null = cur?.json?.webhook?.url ?? cur?.json?.url ?? null;
   const curOn = cur?.json?.webhook?.enabled ?? cur?.json?.enabled ?? false;
-  if (curUrl === url && curOn) return { ok: true, message: 'Já estava ligado', current: curUrl };
+  // ligado para cá, mas sem o aviso de mensagens recebidas (MESSAGES_UPSERT): religa com o evento certo
+  const curEvents: unknown = cur?.json?.webhook?.events ?? cur?.json?.events;
+  const hasUpsert = !Array.isArray(curEvents) || !curEvents.length || curEvents.some((e) => /messages[._]upsert/i.test(String(e)));
+  if (curUrl === url && curOn && hasUpsert) return { ok: true, message: 'Já estava ligado', current: curUrl };
   if (curUrl && curOn && curUrl !== url && !force) return { ok: false, message: 'Esta instância já envia as mensagens para outro endereço. Trocar pode desligar outro sistema (ex.: um robô).', current: curUrl };
   const v2 = await evoCall(wa, 'POST', `/webhook/set/${encodeURIComponent(name)}`, key, { webhook: { enabled: true, url, byEvents: false, base64: false, events: ['MESSAGES_UPSERT'] } });
   if (v2.ok) return { ok: true, message: 'Descadastro (SAIR) ligado' };
   const v1 = await evoCall(wa, 'POST', `/webhook/set/${encodeURIComponent(name)}`, key, { enabled: true, url, webhook_by_events: false, webhook_base64: false, events: ['MESSAGES_UPSERT'] });
   if (v1.ok) return { ok: true, message: 'Descadastro (SAIR) ligado' };
   return { ok: false, message: `A Evolution recusou: ${evoMsg(v2.json, v2.raw)}` };
+}
+
+// ------------------------------------------------------------------ respostas que não chegaram
+/**
+ * De hora em hora: confere se cada número do WhatsApp avisa o sistema quando a pessoa responde.
+ * Sem esse aviso, quem responde "pode sim" nunca recebe o áudio e o link (ficava "não respondeu").
+ * Número que estava sem o aviso: liga e recupera as respostas dos últimos dias. Número que manda as mensagens
+ * para OUTRO sistema (ex.: um robô) não é trocado sozinho: fica registrado para o dono decidir.
+ */
+let lastHookCheck = 0;
+export async function ensureReplyWebhooks(now = Date.now()) {
+  if (now - lastHookCheck < 3600_000) return [];
+  lastHookCheck = now;
+  const wa = await getWhatsAppConfig();
+  if (!wa.enabled || !wa.apiUrl) return [];
+  const out: { instance: string; ok: boolean; message: string; recovered?: number }[] = [];
+  for (const inst of wa.instances.filter((i) => i.active && i.name)) {
+    const r = await registerOptOutWebhook(inst.name).catch((e) => ({ ok: false, message: String(e?.message ?? e) }) as { ok: boolean; message: string });
+    if (r.ok && r.message === 'Já estava ligado') continue;
+    const recovered = r.ok ? await recoverMissedReplies(inst.name).catch(() => 0) : 0;
+    out.push({ instance: inst.name, ok: r.ok, message: r.message, recovered });
+    await supabase.from('integration_logs').insert({ integration: 'whatsapp', event: 'reply_webhook', ok: r.ok, message: `${inst.name}: ${r.ok ? `aviso de respostas ligado; ${recovered} resposta(s) recuperada(s)` : r.message}`.slice(0, 500) });
+  }
+  return out;
+}
+
+/**
+ * Recupera as respostas que não chegaram de um número: para cada conversa de upsell dos últimos 3 dias ainda
+ * esperando (ou encerrada como "não respondeu"), procura na Evolution uma mensagem da pessoa depois da 1ª mensagem.
+ * Achou: segue o fluxo normal (áudio + link em ~5 min).
+ */
+export async function recoverMissedReplies(instance: string) {
+  const wa = await getWhatsAppConfig();
+  const inst = wa.instances.find((i) => i.name === instance);
+  if (!wa.apiUrl || !inst) return 0;
+  const key = tokenFor(wa, inst);
+  const since = new Date(Date.now() - 72 * 3600_000).toISOString();
+  const { data } = await supabase
+    .from('wa_queue')
+    .select('id, phone, status, error, created_at')
+    .eq('kind', 'upsell')
+    .eq('instance', instance)
+    .eq('step', 1)
+    .in('status', ['pending', 'skipped'])
+    .gte('created_at', since)
+    .limit(300);
+  let n = 0;
+  for (const row of (data ?? []) as any[]) {
+    if (!(row.status === 'pending' && row.error === AWAIT) && !(row.status === 'skipped' && /^não respondeu/.test(String(row.error ?? '')))) continue;
+    const r = await evoCall(wa, 'POST', `/chat/findMessages/${encodeURIComponent(instance)}`, key, { where: { key: { remoteJid: `${row.phone}@s.whatsapp.net`, fromMe: false } }, limit: 20 }).catch(() => null);
+    const list: any[] = r?.json?.messages?.records ?? r?.json?.records ?? (Array.isArray(r?.json) ? r!.json : []);
+    const after = new Date(row.created_at).getTime() / 1000;
+    const replied = list.some((m) => m?.key && !m.key.fromMe && Number(m.messageTimestamp ?? 0) >= after);
+    if (!replied) continue;
+    const { data: upd } = await supabase
+      .from('wa_queue')
+      .update({ status: 'pending', run_at: new Date(Date.now() + REPLY_DELAY_MS + Math.floor(Math.random() * 120_000)).toISOString(), error: REPLIED, updated_at: new Date().toISOString() })
+      .eq('id', row.id)
+      .in('status', ['pending', 'skipped'])
+      .select('id');
+    n += upd?.length ?? 0;
+  }
+  return n;
 }
 
 // ------------------------------------------------------------------ relatório por áudio
@@ -1088,32 +1156,38 @@ export async function scheduleUpsell2(now = Date.now()) {
   return n;
 }
 
-/** O link (?wa=) é de uma última chamada ainda válida? Então o 1º mês sai pelo preço da campanha. */
+/**
+ * O link (?wa=) do upsell ainda vale? Então o 1º mês sai pelo preço da campanha:
+ * última chamada (u=2) → preço da última chamada; 1ª chamada → preço promocional do upsell (se tiver).
+ */
 export async function upsell2Discount(wa: unknown): Promise<{ first_cents: number; until: string } | null> {
   if (!isLinkToken(wa)) return null;
   const cfg = await getWaAudioConfig();
-  if (!cfg.upsell2.enabled) return null;
   const { data } = await supabase.from('wa_links').select('kind, target_url, expires_at').eq('token', wa).maybeSingle();
   const l = data as any;
-  if (!l || l.kind !== 'upsell' || !/[?&]u=2(&|$)/.test(String(l.target_url)) || !l.expires_at || new Date(l.expires_at).getTime() < Date.now()) return null;
-  return { first_cents: cfg.upsell2.firstMonthCents, until: l.expires_at };
+  if (!l || l.kind !== 'upsell' || !l.expires_at || new Date(l.expires_at).getTime() < Date.now()) return null;
+  if (/[?&]u=2(&|$)/.test(String(l.target_url))) return cfg.upsell2.enabled ? { first_cents: cfg.upsell2.firstMonthCents, until: l.expires_at } : null;
+  return cfg.upsell.firstMonthCents ? { first_cents: cfg.upsell.firstMonthCents, until: l.expires_at } : null;
 }
 
 /**
  * Cupom da última chamada (criado e atualizado sozinho): desconto = preço do checkout − preço do 1º mês, só neste
  * checkout. O código é aleatório e nunca aparece na página: o desconto só vale pelo link da última chamada.
  */
-export async function upsell2Coupon(checkoutSlug: string): Promise<string | null> {
+export async function upsell2Coupon(checkoutSlug: string, firstCents?: number): Promise<string | null> {
   const cfg = await getWaAudioConfig();
+  const first = firstCents ?? cfg.upsell2.firstMonthCents;
   const { loadCheckout } = await import('./orders.js');
   const ck = await loadCheckout(checkoutSlug);
-  const off = ck.price_cents - cfg.upsell2.firstMonthCents;
+  const off = ck.price_cents - first;
   if (off <= 0) return null;
+  // um cupom por preço (1ª chamada e última chamada podem ter preços diferentes)
   const { data: st } = await supabase.from('settings').select('value').eq('key', 'wa_audio_upsell2').maybeSingle();
-  let code = (st as any)?.value?.code as string | undefined;
+  const val = ((st as any)?.value ?? {}) as { code?: string; codes?: Record<string, string> };
+  let code = val.codes?.[String(first)] ?? (first === cfg.upsell2.firstMonthCents ? val.code : undefined);
   if (!code) {
     code = `ULTIMA-${Array.from(crypto.randomBytes(10), (b) => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('')}`;
-    await supabase.from('settings').upsert({ key: 'wa_audio_upsell2', value: { code }, updated_at: new Date().toISOString() });
+    await supabase.from('settings').upsert({ key: 'wa_audio_upsell2', value: { ...val, ...(val.code ? {} : { code }), codes: { ...(val.codes ?? {}), [String(first)]: code } }, updated_at: new Date().toISOString() });
   }
   const { data: cur } = await supabase.from('coupons').select('id, value, checkout_id, active').eq('code', code).maybeSingle();
   if (!cur) {
