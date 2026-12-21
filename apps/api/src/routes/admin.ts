@@ -1236,7 +1236,10 @@ adminRouter.post('/integrations/efi/pix-auto-check', async (_req, res) => {
   if (!efi.isConfigured()) throw new HttpError(400, 'Configure a Efí primeiro (Client ID, Client Secret, Chave Pix e certificado)');
   const steps = await efi.diagnoseAuto();
   const { data: last } = await supabase.from('events').select('data, created_at').eq('type', 'pix_auto_error').order('created_at', { ascending: false }).limit(1);
-  res.json({ steps, lastError: (last?.[0] as any) ? { error: String((last![0] as any).data?.error ?? ''), at: (last![0] as any).created_at } : null });
+  const le: any = last?.[0] ?? null;
+  // assinaturas ativas criadas DEPOIS da recusa: o problema já foi resolvido (a recusa é antiga)
+  const { count: okAfter } = le ? await supabase.from('subscriptions').select('id', { count: 'exact', head: true }).eq('status', 'active').gt('created_at', le.created_at) : { count: 0 };
+  res.json({ steps, lastError: le ? { error: String(le.data?.error ?? ''), at: le.created_at, okAfter: okAfter ?? 0 } : null });
 });
 adminRouter.post('/integrations/efi/register-auto-webhooks', async (_req, res) => {
   if (!efi.isConfigured()) throw new HttpError(400, 'Configure a Efí primeiro (Client ID, Client Secret, Chave Pix e certificado)');

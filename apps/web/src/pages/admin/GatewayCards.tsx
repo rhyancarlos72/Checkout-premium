@@ -251,7 +251,7 @@ function PixAutoCard({ data, toast, onSaved }: { data: NonNullable<Gateways['pix
   });
   // teste do Pix Automático na Efí: só consultas (nada é criado na conta)
   const check = useMutation({
-    mutationFn: () => adminApi.post<{ steps: { step: string; ok: boolean; error?: string }[]; lastError: { error: string; at: string } | null }>('/integrations/efi/pix-auto-check'),
+    mutationFn: () => adminApi.post<{ steps: { step: string; ok: boolean; error?: string }[]; lastError: { error: string; at: string; okAfter?: number } | null }>('/integrations/efi/pix-auto-check'),
     onError: (e) => toast.err(e instanceof ApiError ? e.message : 'Erro'),
   });
   return (
@@ -298,8 +298,10 @@ function PixAutoCard({ data, toast, onSaved }: { data: NonNullable<Gateways['pix
               </li>
             ))}
             {check.data.lastError && (
-              <li className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              // recusa antiga já resolvida (teve assinatura ativada depois): mostra em cinza, sem alarme
+              <li className={cn('mt-2 rounded-lg px-3 py-2 text-xs', check.data.lastError.okAfter ? 'bg-zinc-100 text-zinc-600' : 'bg-amber-50 text-amber-800')}>
                 Última recusa numa venda ({dateTime(check.data.lastError.at)}): <span className="break-words font-mono">{check.data.lastError.error}</span>
+                {check.data.lastError.okAfter ? <span className="mt-1 block font-semibold text-emerald-700">Já resolvido: {check.data.lastError.okAfter} assinatura(s) ativada(s) depois dessa recusa.</span> : null}
               </li>
             )}
           </ul>
