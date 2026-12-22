@@ -39,7 +39,7 @@ interface Gateways {
     hasClientSecret: boolean;
     pixKey: string;
     sandbox: boolean;
-    cert: { source: 'painel' | 'env' | null; name: string; uploadedAt: string | null } | null;
+    cert: { source: 'painel' | 'env' | null; name: string; uploadedAt: string | null; validTo?: string | null; daysLeft?: number | null; encrypted?: boolean; error?: string | null } | null;
     hasWebhookSecret: boolean;
     webhookUrl: string;
   };
@@ -484,6 +484,7 @@ export function GatewayCards({ toast }: { toast: Toast }) {
             <p>Client ID: <span className="font-mono">{e.clientId_hint || '—'}</span></p>
             <p className="truncate">Chave Pix: <span className="font-mono">{e.pixKey || '—'}</span></p>
             <p className="flex items-center gap-1.5"><FileKey2 className="h-4 w-4 text-zinc-400" /> {e.cert ? <>Certificado: <b className="font-medium text-zinc-800">{e.cert.name}</b>{e.cert.source === 'env' && ' (variável)'}</> : <span className="text-amber-600">Certificado .p12 não enviado</span>}</p>
+            <CertAlert cert={e.cert} />
           </>
         }
         onConfigure={() => setOpen('efi')}
@@ -597,6 +598,8 @@ function EfiModal({ data, toast, onClose, onSaved }: { data: Gateways['efi']; to
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-semibold text-emerald-800">{data.cert.name}</p>
                 <p className="text-xs text-emerald-700">{data.cert.source === 'env' ? 'Vindo das variáveis de ambiente' : data.cert.uploadedAt ? `Enviado em ${dateTime(data.cert.uploadedAt)} · validado` : 'Validado'}</p>
+                {data.cert.validTo && <p className="text-xs text-emerald-700">Válido até {new Date(data.cert.validTo).toLocaleDateString('pt-BR')}{data.cert.encrypted && ' · guardado criptografado'}</p>}
+                <CertAlert cert={data.cert} />
               </div>
               <Button size="sm" variant="secondary" onClick={() => fileRef.current?.click()}><RefreshCw className="h-3.5 w-3.5" /> Trocar</Button>
               {data.cert.source === 'painel' && <Button size="sm" variant="ghost" aria-label="Remover" onClick={removeCert}><Trash2 className="h-4 w-4" /></Button>}
@@ -731,4 +734,14 @@ function WooviModal({ data, toast, onClose, onSaved }: { data: Gateways['woovi']
       </div>
     </Modal>
   );
+}
+
+/** Aviso do certificado da Efí: ilegível (precisa reenviar), vencido ou vencendo em até 30 dias. */
+function CertAlert({ cert }: { cert: { error?: string | null; daysLeft?: number | null; validTo?: string | null } | null }) {
+  if (!cert) return null;
+  if (cert.error) return <p className="text-xs font-medium text-red-600">{cert.error}</p>;
+  if (cert.daysLeft == null) return null;
+  if (cert.daysLeft < 0) return <p className="text-xs font-medium text-red-600">Certificado vencido: o Pix da Efí para de funcionar. Gere um novo na Efí e envie aqui.</p>;
+  if (cert.daysLeft <= 30) return <p className="text-xs font-medium text-amber-600">O certificado vence em {cert.daysLeft} dia(s). Gere um novo na Efí e envie aqui antes disso.</p>;
+  return null;
 }

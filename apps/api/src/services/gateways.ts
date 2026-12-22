@@ -84,8 +84,77 @@ export async function refreshGateways(force = false) {
     }
   })().finally(() => {
     inflight = null;
+    // certificado antigo gravado sem criptografia → criptografa uma única vez (sem reenviar nada)
+    if (needsSeal()) void sealLegacyEfiCert().catch(() => undefined);
   });
   return inflight;
+}
+
+// ------------------------------------------------------------------ certificado da Efí criptografado no banco
+/**
+ * O .p12 e a senha ficam no banco criptografados (AES-256-GCM). A chave nunca vai para o banco:
+ * é derivada da chave secreta do servidor. Formato: "enc:v1:iv.tag.dados".
+ */
+const SEALED = 'enc:v1:';
+const sealKey = () => crypto.createHmac('sha256', env.SUPABASE_SERVICE_ROLE_KEY).update('efi-cert-enc-v1').digest();
+export function sealSecret(text: string): string {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', sealKey(), iv);
+  const body = Buffer.concat([c.update(text, 'utf8'), c.final()]);
+  return `${SEALED}${iv.toString('base64url')}.${c.getAuthTag().toString('base64url')}.${body.toString('base64url')}`;
+}
+/** Abre um valor criptografado. Valor antigo (sem "enc:v1:") volta como está. Falha → null. */
+export function openSecret(v: string | undefined): string | null {
+  if (!v) return '';
+  if (!v.startsWith(SEALED)) return v;
+  try {
+    const [iv, tag, body] = v.slice(SEALED.length).split('.');
+    const d = crypto.createDecipheriv('aes-256-gcm', sealKey(), Buffer.from(iv, 'base64url'));
+    d.setAuthTag(Buffer.from(tag, 'base64url'));
+    return Buffer.concat([d.update(Buffer.from(body, 'base64url')), d.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
+}
+const needsSeal = () => {
+  const e = snap.efi;
+  return Boolean((e?.certBase64 && !e.certBase64.startsWith(SEALED)) || (e?.passphrase && !e.passphrase.startsWith(SEALED)));
+};
+let sealing = false;
+async function sealLegacyEfiCert() {
+  if (sealing) return;
+  sealing = true;
+  try {
+    await patchGateways((g) => {
+      const e = g.efi ?? {};
+      return {
+        ...g,
+        efi: {
+          ...e,
+          certBase64: e.certBase64 && !e.certBase64.startsWith(SEALED) ? sealSecret(e.certBase64) : e.certBase64,
+          passphrase: e.passphrase && !e.passphrase.startsWith(SEALED) ? sealSecret(e.passphrase) : e.passphrase,
+        },
+      };
+    });
+  } finally {
+    sealing = false;
+  }
+}
+
+/** Dados públicos do certificado (validade, titular) lidos do próprio .p12. Nunca devolve a chave. */
+export function pfxInfo(pfx: Buffer, passphrase: string): { validTo: string | null; validFrom: string | null; subject: string | null } {
+  let sock: tls.TLSSocket | null = null;
+  try {
+    sock = new tls.TLSSocket(null as any, { secureContext: tls.createSecureContext({ pfx, passphrase }) });
+    const c = sock.getCertificate() as any;
+    const iso = (d?: string) => (d && !Number.isNaN(Date.parse(d)) ? new Date(d).toISOString() : null);
+    const sub = c?.subject ? String(c.subject.CN ?? c.subject.O ?? '') : '';
+    return { validTo: iso(c?.valid_to), validFrom: iso(c?.valid_from), subject: sub || null };
+  } catch {
+    return { validTo: null, validFrom: null, subject: null };
+  } finally {
+    sock?.destroy();
+  }
 }
 
 export async function patchGateways(fn: (cur: GatewaySettings) => GatewaySettings) {
@@ -179,15 +248,24 @@ export function wooviConfig() {
 }
 
 let envPfxCache: Buffer | null = null;
+let openCache: { raw: string; pass: string; pfx: Buffer | null; passphrase: string } | null = null;
 export function efiConfig() {
   const e = snap.efi ?? {};
   let pfx: Buffer | null = null;
   let passphrase = '';
   let certSource: 'painel' | 'env' | null = null;
+  let certError: string | null = null;
   if (e.certBase64) {
-    pfx = Buffer.from(e.certBase64, 'base64');
-    passphrase = e.passphrase ?? '';
+    if (!openCache || openCache.raw !== e.certBase64 || openCache.pass !== (e.passphrase ?? '')) {
+      const b64 = openSecret(e.certBase64);
+      const pass = openSecret(e.passphrase);
+      openCache = { raw: e.certBase64, pass: e.passphrase ?? '', pfx: b64 && pass !== null ? Buffer.from(b64, 'base64') : null, passphrase: pass ?? '' };
+    }
+    pfx = openCache.pfx;
+    passphrase = openCache.passphrase;
     certSource = 'painel';
+    // a chave do servidor mudou → não dá para abrir: pede o arquivo de novo (o Pix da Efí fica parado)
+    if (!pfx) certError = 'Não foi possível ler o certificado salvo. Envie o arquivo .p12 de novo.';
   } else if (env.EFI_CERT_BASE64) {
     pfx = Buffer.from(env.EFI_CERT_BASE64, 'base64');
     passphrase = env.EFI_CERT_PASSPHRASE ?? '';
@@ -209,6 +287,7 @@ export function efiConfig() {
     pfx,
     passphrase,
     certSource,
+    certError,
     sandbox: e.sandbox ?? env.EFI_SANDBOX,
     webhookSecret: e.webhookSecret || env.EFI_WEBHOOK_SECRET || '',
     payeeCode: e.payeeCode || '',
@@ -222,9 +301,15 @@ export function efiConfig() {
 }
 
 /** Valida o .p12 (e a senha) antes de salvar. Retorna o motivo em caso de erro. */
-export function validatePfx(pfx: Buffer, passphrase: string): string | null {
+export function validatePfx(pfx: Buffer, passphrase: string, opts: { fileName?: string; sandbox?: boolean } = {}): string | null {
   try {
     tls.createSecureContext({ pfx, passphrase });
+    const info = pfxInfo(pfx, passphrase);
+    if (info.validTo && Date.parse(info.validTo) < Date.now()) return 'Este certificado já venceu. Gere um novo no painel da Efí (API → Meus certificados)';
+    // a Efí nomeia os arquivos "producao-…" e "homologacao-…"
+    const name = (opts.fileName ?? '').toLowerCase();
+    if (opts.sandbox === false && name.startsWith('homologacao')) return 'Este é o certificado de homologação (teste). Envie o de produção ou ligue o modo sandbox';
+    if (opts.sandbox === true && name.startsWith('producao')) return 'Este é o certificado de produção, mas o modo sandbox está ligado. Desligue o sandbox ou envie o de homologação';
     return null;
   } catch (e: any) {
     const msg = String(e?.message ?? e);
@@ -236,7 +321,17 @@ export function validatePfx(pfx: Buffer, passphrase: string): string | null {
 
 /** Nome/data do certificado enviado pelo painel (para exibir). */
 export function efiCertMeta() {
-  return { name: snap.efi?.certName ?? (snap.efi?.certBase64 ? 'certificado.p12' : env.EFI_CERT_PATH ? 'variável de ambiente' : 'EFI_CERT_BASE64'), uploadedAt: snap.efi?.certUploadedAt ?? null };
+  const c = efiConfig();
+  const info = c.pfx ? pfxInfo(c.pfx, c.passphrase) : { validTo: null, validFrom: null, subject: null };
+  const days = info.validTo ? Math.floor((Date.parse(info.validTo) - Date.now()) / 86_400_000) : null;
+  return {
+    ...info,
+    daysLeft: days,
+    encrypted: Boolean(snap.efi?.certBase64?.startsWith(SEALED)),
+    error: c.certError,
+    name: snap.efi?.certName ?? (snap.efi?.certBase64 ? 'certificado.p12' : env.EFI_CERT_PATH ? 'variável de ambiente' : 'EFI_CERT_BASE64'),
+    uploadedAt: snap.efi?.certUploadedAt ?? null,
+  };
 }
 
 /** Chave da API do Google Drive (Integrações → Google Drive). Fica só no servidor. */

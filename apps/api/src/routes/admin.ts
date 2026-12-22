@@ -16,7 +16,7 @@ import { clearAuthCache, requireAdmin, requireOwner, requireSuperAdmin } from '.
 import { emitInvoice, getInvoiceSettings, invoiceFile, refreshInvoice, saveInvoiceSettings, testSpedy } from '../services/invoices.js';
 import { efi, providerStatus, stripe, woovi } from '../providers/index.js';
 import { testDriveKey } from '../services/drive.js';
-import { efiConfig, googleConfig, mailConfig, mask as gwMask, patchGateways, randomSecret, refreshGateways, stripeConfig, validatePfx, wooviConfig } from '../services/gateways.js';
+import { efiConfig, googleConfig, mailConfig, mask as gwMask, patchGateways, randomSecret, refreshGateways, sealSecret, stripeConfig, validatePfx, wooviConfig } from '../services/gateways.js';
 import { RECOVERY_ORDER_SELECT, sendRecoveryForOrder, testEmail } from '../services/email.js';
 import { emailDeliverability } from '../services/deliverability.js';
 import { runJobs } from '../services/jobs.js';
@@ -1179,7 +1179,7 @@ adminRouter.get('/gateways', async (_req, res) => {
       pixKey: e.pixKey, // chave Pix não é segredo (é o que o pagador vê)
       payeeCode: e.payeeCode, // identificador de conta (público: vai para o navegador no cartão)
       sandbox: e.sandbox,
-      cert: e.pfx ? { source: e.certSource, name: g.efiCertMeta().name, uploadedAt: g.efiCertMeta().uploadedAt } : null,
+      cert: e.pfx || e.certError ? { source: e.certSource, ...g.efiCertMeta() } : null,
       hasWebhookSecret: Boolean(e.webhookSecret),
       webhookUrl: `${env.PUBLIC_URL}/api/webhooks/efi`,
     },
@@ -1573,11 +1573,12 @@ adminRouter.post('/gateways/efi/certificate', async (req, res) => {
     })
     .parse(req.body);
   const pfx = Buffer.from(b.fileBase64, 'base64');
-  const problem = validatePfx(pfx, b.passphrase);
+  const problem = validatePfx(pfx, b.passphrase, { fileName: b.fileName, sandbox: Boolean(efiConfig().sandbox) });
   if (problem) throw new HttpError(400, problem);
+  // grava criptografado (AES-256-GCM): uma cópia do banco não serve sem a chave do servidor
   await patchGateways((g) => ({
     ...g,
-    efi: { ...g.efi, certBase64: pfx.toString('base64'), passphrase: b.passphrase, certName: b.fileName, certUploadedAt: new Date().toISOString() },
+    efi: { ...g.efi, certBase64: sealSecret(pfx.toString('base64')), passphrase: b.passphrase ? sealSecret(b.passphrase) : '', certName: b.fileName, certUploadedAt: new Date().toISOString() },
   }));
   res.json({ ok: true, message: 'Certificado salvo e validado' });
 });

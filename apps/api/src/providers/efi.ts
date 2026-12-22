@@ -25,11 +25,13 @@ export class EfiProvider implements PixProvider {
 
   private getAgent(): https.Agent {
     const cfg = efiConfig();
+    if (cfg.certError) throw new HttpError(503, cfg.certError);
     if (!cfg.configured || !cfg.pfx) throw new HttpError(503, 'Efí não configurada');
     // credenciais/certificado mudaram no painel → novo agente mTLS e novo token
     if (this.agent && this.agentKey === cfg.key) return this.agent;
     this.agent?.destroy();
-    this.agent = new https.Agent({ pfx: cfg.pfx, passphrase: cfg.passphrase, keepAlive: true });
+    // mTLS: só TLS 1.2 ou mais novo, e o certificado do servidor da Efí sempre conferido
+    this.agent = new https.Agent({ pfx: cfg.pfx, passphrase: cfg.passphrase, keepAlive: true, minVersion: 'TLSv1.2', rejectUnauthorized: true });
     this.agentKey = cfg.key;
     this.token = null;
     return this.agent;
