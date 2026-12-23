@@ -862,6 +862,15 @@ adminRouter.post('/orders/:id/refund', async (req, res) => {
   void dispatchTracking(id, 'sale.refunded');
   res.json({ ok: true });
 });
+/** Reembolso de verdade: devolve o dinheiro no gateway da venda e marca o pedido. Só o dono da conta. */
+adminRouter.post('/orders/:id/refund-gateway', requireOwner, async (req, res) => {
+  const id = uuid.parse(req.params.id);
+  const b = z.object({ reason: z.string().trim().max(140).optional().nullable() }).parse(req.body ?? {});
+  const { refundOrder } = await import('../services/refunds.js');
+  const r = await refundOrder(id, { reason: b.reason });
+  await audit(req, 'order.refund', id, { gateway: r.gateway, status: r.status, reason: b.reason ?? null });
+  res.json(r);
+});
 adminRouter.post('/orders/:id/resend-tracking', async (req, res) => {
   const id = uuid.parse(req.params.id);
   const { data } = await supabase.from('orders').select('status').eq('id', id).maybeSingle();

@@ -24,6 +24,7 @@ const evoHooks: Record<string, any> = {}; // webhook configurado em cada instân
 let ptStatus = 200; // simula a PayTracking recusando (ex.: 403 por alguns minutos)
 // Efí API de Cobranças simulada (cartão)
 const efiCharges = new Map<string, { status: string; body: any; total: number }>();
+const refundCalls: { gateway: string; id: string; body: any; idem?: string }[] = [];
 let efiSeq = 9000;
 const ptB: { event: string; body: any }[] = []; // PayTracking do produtor B (marketplace)
 // Stripe simulada: sessões de pagamento, webhooks e pagamentos (PaymentIntent)
@@ -74,6 +75,10 @@ const fake = http.createServer((req, res) => {
         stripeIdem.set(idem, id);
         if (!stripeSessions.has(id)) stripeSessions.set(id, { form: form!, status: 'open', payment_status: 'unpaid', amount_total: Number(form!.get('line_items[0][price_data][unit_amount]')), currency: form!.get('line_items[0][price_data][currency]')! });
         return json(200, { id, url: `https://stripe.test/pay/${id}`, expires_at: Number(form!.get('expires_at')) });
+      }
+      if (req.method === 'POST' && path === '/refunds') {
+        refundCalls.push({ gateway: 'stripe', id: form!.get('payment_intent')!, body: Object.fromEntries(form!), idem: String(req.headers['idempotency-key'] ?? '') });
+        return json(200, { id: 're_123', status: 'succeeded' });
       }
       const sm = path.match(/^\/checkout\/sessions\/([^/]+)$/);
       if (req.method === 'GET' && sm) {
@@ -138,6 +143,13 @@ const fake = http.createServer((req, res) => {
       // cartão (type CREDIT_CARD): a Woovi não devolve brCode
       return json(200, { charge: { correlationID: body.correlationID, ...(body.type === 'CREDIT_CARD' ? {} : { brCode: `00020101PIX-${body.correlationID}`, qrCodeImage: 'https://x/qr.png' }), expiresDate: new Date(Date.now() + body.expiresIn * 1000).toISOString() } });
     }
+    const wr = req.url!.match(/^\/woovi\/api\/v1\/charge\/([^/]+)\/refund$/);
+    if (req.method === 'POST' && wr) {
+      const id = decodeURIComponent(wr[1]);
+      if (charges.get(id)?.status !== 'COMPLETED') return json(400, { error: 'Cobrança não está paga' });
+      refundCalls.push({ gateway: 'woovi', id, body });
+      return json(200, { refund: { status: 'IN_PROCESSING', value: charges.get(id)!.value, correlationID: body.correlationID, endToEndId: 'D123WOOVI', comment: body.comment } });
+    }
     const sf = req.url!.match(/^\/woovi\/api\/v1\/charge\/([^/]+)\/card\/smartform$/);
     if (req.method === 'POST' && sf) return json(200, { checkoutUrl: `https://woovi.test/card/${sf[1]}` });
     if (req.method === 'GET' && req.url!.startsWith('/woovi/api/v1/charge/')) {
@@ -186,6 +198,11 @@ const fake = http.createServer((req, res) => {
         ...(status === 'unpaid' ? { refusal: { reason: 'G4 - Transação não autorizada.', retry: true } } : {}),
         ...(status === 'waiting' ? { tds_challenge: { form_data: { method: 'POST', action_url: 'https://acs.banco.test/3ds', creq: 'CREQ123', threeDSSessionData: 'SESS456' }, html_template: '<html></html>' } } : {}),
       });
+    }
+    const efiRef = req.url!.match(/^\/cob\/v1\/charge\/card\/(\d+)\/refund$/);
+    if (efiRef && req.method === 'POST') {
+      refundCalls.push({ gateway: 'efi-card', id: efiRef[1], body });
+      return json(200, { code: 200, data: 'Reembolso em processamento' });
     }
     const efiGet = req.url!.match(/^\/cob\/v1\/charge\/(\d+)$/);
     if (efiGet && req.method === 'GET') {
@@ -1709,6 +1726,66 @@ describe('marketplace multiusuário', () => {
     expect(fin.body).toMatchObject({ owner: false, gross_cents: 1480, platform_fees_cents: 139, net_estimated_cents: 1341 });
   });
 
+  it('reembolso pela plataforma: devolve no gateway (Woovi) e marca; não repete; venda de produtor fica de fora', async () => {
+    const r = await api('POST', '/api/public/orders', { checkout_slug: '8931442', customer: { name: 'Lia Reembolso', email: 'lia.reemb@x.com', phone: '11977776666' }, bump_ids: [], tracking: {} });
+    expect(r.status).toBe(201);
+    const o = db.orders.find((x) => x.public_token === r.body.token)!;
+    expect(o.provider).toBe('woovi');
+    // pedido pendente: não reembolsa
+    expect((await as('owner', 'POST', `/api/admin/orders/${o.id}/refund-gateway`, {})).status).toBe(400);
+    charges.get(o.id)!.status = 'COMPLETED';
+    await api('POST', '/api/webhooks/woovi', { charge: { correlationID: o.id } });
+    await settle();
+    expect(o.status).toBe('paid');
+    const before = refundCalls.length;
+    const ok = await as('owner', 'POST', `/api/admin/orders/${o.id}/refund-gateway`, { reason: 'pediu na garantia' });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ ok: true, gateway: 'woovi', status: 'IN_PROCESSING' });
+    expect(refundCalls.slice(before)).toEqual([{ gateway: 'woovi', id: o.id, body: { correlationID: o.id.replace(/-/g, ''), comment: 'pediu na garantia' } }]);
+    expect(o.status).toBe('refunded');
+    expect(db.ledger_entries.filter((l) => l.order_id === o.id && l.type === 'refund')).toHaveLength(1);
+    expect(db.events.some((e) => e.order_id === o.id && e.type === 'refund' && e.data.gateway === 'woovi')).toBe(true);
+    expect(db.audit_logs.some((a) => a.action === 'order.refund' && a.target === o.id)).toBe(true);
+    // de novo: já reembolsado, nada vai ao gateway
+    expect((await as('owner', 'POST', `/api/admin/orders/${o.id}/refund-gateway`, {})).status).toBe(400);
+    expect(refundCalls.length).toBe(before + 1);
+    // venda de produtor (com split): recusada, sem chamar o gateway
+    const bPaid = db.orders.find((x) => x.org_id === B_ORG && x.status === 'paid')!;
+    const rb = await as('b', 'POST', `/api/admin/orders/${bPaid.id}/refund-gateway`, {});
+    expect(rb.status).toBe(400);
+    expect(rb.body.error).toMatch(/repasse/);
+    expect(bPaid.status).toBe('paid');
+    expect(refundCalls.length).toBe(before + 1);
+  });
+
+  it('reembolso Efí Pix: pega o endToEndId da cobrança, id fixo por pedido; pedido repetido consulta em vez de devolver de novo', async () => {
+    const { efi } = await import('./providers/index.js');
+    const calls: string[] = [];
+    const realAuthed = (efi as any).authed;
+    let first = true;
+    (efi as any).authed = async (method: string, path: string, body?: any) => {
+      calls.push(`${method} ${path}${body ? ` ${JSON.stringify(body)}` : ''}`);
+      if (method === 'GET' && path.startsWith('/v2/cob/')) return { status: 'CONCLUIDA', pix: [{ endToEndId: 'E123', valor: '19.90' }] };
+      if (method === 'PUT' && path.includes('/devolucao/')) {
+        if (first) return (first = false), { id: 'abc', rtrId: 'D999', valor: '19.90', status: 'EM_PROCESSAMENTO' };
+        throw Object.assign(new Error('Efí respondeu 409'), { efiStatus: 409, efiName: 'devolucao_id_duplicado' });
+      }
+      if (method === 'GET' && path.includes('/devolucao/')) return { id: 'abc', rtrId: 'D999', valor: '19.90', status: 'DEVOLVIDO' };
+      throw new Error(`inesperado ${path}`);
+    };
+    try {
+      expect(await efi.refundPix('txid123', 'pedidoabc')).toEqual({ id: 'D999', status: 'EM_PROCESSAMENTO', valorCents: 1990 });
+      expect(calls).toContain('PUT /v2/pix/E123/devolucao/pedidoabc {"valor":"19.90"}');
+      // segunda vez: a Efí diz "id já usado" → consulta a mesma devolução (não devolve de novo)
+      expect(await efi.refundPix('txid123', 'pedidoabc')).toMatchObject({ id: 'D999', status: 'DEVOLVIDO' });
+      expect(calls.at(-1)).toBe('GET /v2/pix/E123/devolucao/pedidoabc');
+      // recusada pelo banco
+      (efi as any).authed = async (method: string, path: string) => (path.startsWith('/v2/cob/') ? { pix: [{ endToEndId: 'E1', valor: '5.00' }] } : { status: 'NAO_REALIZADO', motivo: 'Saldo insuficiente' });
+      await expect(efi.refundPix('t', 'x')).rejects.toThrow(/Saldo insuficiente/);
+    } finally {
+      (efi as any).authed = realAuthed;
+    }
+  });
   it('produtor: ofertas gerais da Prime (sequência, funil padrão, cupom de saída geral) não aparecem para ele', async () => {
     const r = await api('POST', '/api/public/orders', { checkout_slug: bSlug, customer: { name: 'Dora Reis', email: 'dora@x.com', phone: '11933334444' }, bump_ids: [], tracking: {} });
     expect(r.status).toBe(201);

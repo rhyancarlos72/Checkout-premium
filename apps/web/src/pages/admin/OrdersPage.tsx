@@ -52,6 +52,65 @@ export function useDebounced<T>(v: T, ms = 350) {
   return d;
 }
 
+/**
+ * Reembolso: devolve o dinheiro no gateway da venda (Efí Pix/cartão, Woovi, Stripe) e marca o pedido.
+ * "Só marcar como reembolsado" continua para quando a devolução já foi feita por fora.
+ */
+function RefundButton({ order, canRefund, onMark }: { order: any; canRefund: boolean; onMark: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const card = order.payment_method === 'card';
+  const refund = useMutation({
+    mutationFn: () => adminApi.post<{ ok: boolean; status: string }>(`/orders/${order.id}/refund-gateway`, { reason: reason.trim() || null }),
+    onSuccess: () => {
+      toast.ok(card ? 'Estorno pedido ao cartão. O pedido foi marcado como reembolsado.' : 'Pix devolvido ao cliente. O pedido foi marcado como reembolsado.');
+      qc.invalidateQueries({ queryKey: ['order', order.id] });
+      qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['dashboard'] });
+      setOpen(false);
+    },
+    onError: (e) => toast.err(e instanceof ApiError ? e.message : 'Erro ao reembolsar'),
+  });
+  return (
+    <>
+      <Button size="sm" variant="ghost" onClick={() => setOpen(true)}><Undo2 className="h-3.5 w-3.5" /> Reembolsar</Button>
+      {open && (
+        <Modal open onClose={() => !refund.isPending && setOpen(false)} title="Reembolsar venda">
+          <div className="space-y-4 text-sm">
+            <p>
+              Vai devolver <b>{brl(order.total_cents)}</b> {card ? 'no cartão' : 'por Pix'} do cliente, pela <b>{gatewayLabel(order.provider)}</b>. O cliente perde o acesso ao produto. Não dá para desfazer.
+            </p>
+            <div>
+              <label className="mb-1 block font-medium text-zinc-700">Motivo (opcional)</label>
+              <Input value={reason} maxLength={140} onChange={(e) => setReason(e.target.value)} placeholder="Ex.: pediu dentro da garantia" data-testid="refund-reason" />
+            </div>
+            {canRefund ? (
+              <Button className="w-full" loading={refund.isPending} onClick={() => refund.mutate()} data-testid="refund-confirm"><Undo2 className="h-4 w-4" /> Reembolsar {brl(order.total_cents)}</Button>
+            ) : (
+              <p className="rounded-lg bg-amber-50 p-3 text-amber-700">Só o dono da conta pode devolver o dinheiro pela plataforma.</p>
+            )}
+            <button
+              type="button"
+              className="w-full text-center text-xs text-zinc-500 underline hover:text-zinc-700"
+              disabled={refund.isPending}
+              onClick={() => {
+                if (!confirm('Marcar como reembolsado SEM devolver o dinheiro? Use só se você já fez a devolução no painel do gateway.')) return;
+                setOpen(false);
+                onMark();
+              }}
+            >
+              Já devolvi por fora: só marcar como reembolsado
+            </button>
+          </div>
+        </Modal>
+      )}
+      {toast.node}
+    </>
+  );
+}
+
 /** Lixeira: exclui a cobrança (ex.: testes) para não bagunçar vendas e conversão. Só o dono. */
 function DeleteOrderButton({ order, onDeleted, label }: { order: OrderRow | { id: string; number: number; status: string; total_cents: number; customer?: { name?: string } | null }; onDeleted?: () => void; label?: boolean }) {
   const qc = useQueryClient();
@@ -228,7 +287,7 @@ function OrderDetail({ id, onClose }: { id: string; onClose: () => void }) {
             {o.status !== 'paid' && <Button size="sm" variant="secondary" loading={action.isPending && action.variables === 'sync'} onClick={() => action.mutate('sync')}><RefreshCw className="h-3.5 w-3.5" /> Consultar gateway</Button>}
             {o.status === 'paid' && <Button size="sm" variant="secondary" loading={action.isPending && action.variables === 'resend-delivery'} onClick={() => action.mutate('resend-delivery')}><Send className="h-3.5 w-3.5" /> Reenviar acesso</Button>}
             <Button size="sm" variant="secondary" loading={action.isPending && action.variables === 'resend-tracking'} onClick={() => action.mutate('resend-tracking')}><Zap className="h-3.5 w-3.5" /> Reenviar ao PayTracking</Button>
-            {o.status === 'paid' && <Button size="sm" variant="ghost" onClick={() => confirm(`Marcar como reembolsado? Faça o estorno ${o.payment_method === 'card' ? 'do cartão' : 'do Pix'} no painel do gateway.`) && action.mutate('refund')}><Undo2 className="h-3.5 w-3.5" /> Marcar reembolso</Button>}
+            {o.status === 'paid' && <RefundButton order={o} canRefund={isOwner} onMark={() => action.mutate('refund')} />}
             {isOwner && <DeleteOrderButton order={o} label onDeleted={onClose} />}
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

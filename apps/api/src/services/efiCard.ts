@@ -126,6 +126,12 @@ export async function getEfiCardCharge(chargeId: string) {
   return { chargeId, status: mapEfiCardStatus(d?.status), raw: String(d?.status ?? ''), totalCents: typeof d?.total === 'number' ? d.total : undefined, reason: d?.reason ?? null };
 }
 
+/** Estorno total no cartão (POST /v1/charge/card/:id/refund, sem amount = valor total). */
+export async function refundEfiCardCharge(chargeId: string) {
+  await call('POST', `/v1/charge/card/${encodeURIComponent(chargeId)}/refund`, {});
+  return { id: chargeId, status: 'Reembolso em processamento' };
+}
+
 /** Notificação: devolve o charge_id e o status mais recente (último item do histórico). */
 export async function readEfiNotification(notificationToken: string) {
   const list: any[] = await call('GET', `/v1/notification/${encodeURIComponent(notificationToken)}`);

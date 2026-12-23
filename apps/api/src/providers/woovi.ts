@@ -102,6 +102,18 @@ export class WooviProvider implements PixProvider {
     };
   }
 
+  /**
+   * Devolução da cobrança paga (developers.woovi.com/docs/refund/charge-refund-create-api).
+   * correlationID da devolução é fixo por pedido (idempotência); sem value = valor total.
+   */
+  async refundCharge(chargeId: string, refundId: string, comment?: string) {
+    const r = await this.call<{ refund?: any }>(`/api/v1/charge/${encodeURIComponent(chargeId)}/refund`, {
+      method: 'POST',
+      body: JSON.stringify({ correlationID: refundId, ...(comment ? { comment: comment.slice(0, 140) } : {}) }),
+    });
+    return { id: String(r.refund?.endToEndId ?? r.refund?.correlationID ?? refundId), status: String(r.refund?.status ?? 'IN_PROCESSING') };
+  }
+
   /** Testa o AppID consultando a conta na Woovi. */
   async testConnection() {
     await this.call<any>('/api/v1/account/');

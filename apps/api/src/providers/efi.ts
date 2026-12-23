@@ -86,7 +86,7 @@ export class EfiProvider implements PixProvider {
             const status = res.statusCode ?? 0;
             if (status >= 200 && status < 300) return resolve(json as T);
             logger.warn({ status, path: url.pathname, err: json?.nome ?? json?.error }, 'Efí API error');
-            reject(Object.assign(new HttpError(502, `Efí respondeu ${status}: ${json?.mensagem ?? json?.error_description ?? 'erro'}`), { efiStatus: status }));
+            reject(Object.assign(new HttpError(502, `Efí respondeu ${status}: ${json?.mensagem ?? json?.error_description ?? 'erro'}`), { efiStatus: status, efiName: json?.nome }));
           });
         },
       );
@@ -229,6 +229,28 @@ export class EfiProvider implements PixProvider {
     return this.authed<any>('PUT', `/v2/webhook/${encodeURIComponent(efiConfig().pixKey)}`, { webhookUrl }, {
       'x-skip-mtls-checking': 'true',
     });
+  }
+
+  /**
+   * Devolução do Pix recebido (dev.efipay.com.br/docs/api-pix/gestao-de-pix → Solicitar devolução).
+   * PUT /v2/pix/:e2eId/devolucao/:id — o id é fixo por pedido: repetir nunca devolve duas vezes.
+   */
+  async refundPix(txid: string, refundId: string): Promise<{ id: string; status: string; valorCents: number }> {
+    const cob = await this.authed<any>('GET', `/v2/cob/${encodeURIComponent(txid)}`);
+    const pix = (Array.isArray(cob?.pix) ? cob.pix : []).find((p: any) => p?.endToEndId);
+    if (!pix) throw new HttpError(400, 'A Efí não encontrou o Pix pago desta venda');
+    const valor = String(pix.valor);
+    const path = `/v2/pix/${encodeURIComponent(pix.endToEndId)}/devolucao/${encodeURIComponent(refundId)}`;
+    let r: any;
+    try {
+      r = await this.authed<any>('PUT', path, { valor });
+    } catch (e: any) {
+      // já pedida antes (clique repetido): consulta a mesma devolução em vez de criar outra
+      if (e?.efiName !== 'devolucao_id_duplicado') throw e;
+      r = await this.authed<any>('GET', path);
+    }
+    if (r?.status === 'NAO_REALIZADO') throw new HttpError(400, `A Efí não fez a devolução${r?.motivo ? `: ${r.motivo}` : ''}`);
+    return { id: String(r?.rtrId ?? r?.id ?? refundId), status: String(r?.status ?? 'EM_PROCESSAMENTO'), valorCents: Math.round(Number(valor) * 100) };
   }
 
   async getWebhook() {

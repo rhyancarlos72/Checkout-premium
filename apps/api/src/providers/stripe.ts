@@ -235,6 +235,19 @@ export class StripeProvider implements PixProvider {
     return { status: 'pending', reason: pi?.last_payment_error?.message };
   }
 
+  /** Estorno total na Stripe (POST /v1/refunds). Idempotency-Key por pedido: nunca estorna duas vezes. */
+  async refund(chargeId: string, orderId: string) {
+    let pi = chargeId;
+    if (!pi.startsWith('pi_')) {
+      const s = await this.call<any>(`/checkout/sessions/${encodeURIComponent(chargeId)}`);
+      pi = typeof s?.payment_intent === 'string' ? s.payment_intent : s?.payment_intent?.id;
+    }
+    if (!pi) throw new HttpError(400, 'A Stripe não encontrou o pagamento desta venda');
+    const r = await this.call<any>('/refunds', { method: 'POST', form: { payment_intent: pi, reason: 'requested_by_customer', metadata: { order_id: orderId } }, idempotencyKey: `refund-${orderId}` });
+    if (r?.status === 'failed' || r?.status === 'canceled') throw new HttpError(400, `A Stripe não fez o estorno (${r.status})`);
+    return { id: String(r?.id ?? ''), status: String(r?.status ?? 'pending') };
+  }
+
   async getCharge(chargeId: string): Promise<ChargeInfo> {
     const c = await this.getStripeCharge(chargeId);
     const status = c.status === 'paid' || c.status === 'expired' || c.status === 'pending' || c.status === 'refunded' ? c.status : 'unknown';
