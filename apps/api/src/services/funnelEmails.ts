@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { HttpError, logger, supabase } from '../lib/core.js';
+import { ownerOrgId } from '../lib/tenant.js';
 
 /**
  * Funil por e-mail (depois da compra): quem comprou o produto principal e não levou o upsell recebe
@@ -96,6 +97,7 @@ export async function sendFunnelEmails(now = Date.now()) {
     signature = (await getClubOffer().catch(() => null))?.imported.signature ?? '';
   }
   let sent = 0;
+  const owner = await ownerOrgId();
   for (const step of STEPS) {
     const st = cfg.steps[step];
     if (!st.enabled) continue;
@@ -104,13 +106,14 @@ export async function sendFunnelEmails(now = Date.now()) {
     const from = new Date(now - (st.hours + 48) * 3600_000).toISOString();
     const { data: ords } = await supabase
       .from('orders')
-      .select('id, public_token, customer_id, checkout_id, provider, tracking, customer:customers(name, email), items:order_items(kind, product_id, name)')
+      .select('id, public_token, customer_id, checkout_id, org_id, provider, tracking, customer:customers(name, email), items:order_items(kind, product_id, name)')
       .eq('status', 'paid')
       .gte('paid_at', from)
       .lt('paid_at', to)
       .order('paid_at', { ascending: true })
       .limit(300);
-    const list = ((ords ?? []) as any[]).filter((o) => !o.tracking?.upsell_of && o.customer?.email && o.provider !== 'stripe'); // compra internacional: o funil é em português e no Pix
+    // só clientes da Prime: o funil oferece produtos da Prime, nunca para clientes de produtores
+    const list = ((ords ?? []) as any[]).filter((o) => !o.tracking?.upsell_of && o.customer?.email && o.provider !== 'stripe' && (!owner || !o.org_id || o.org_id === owner)); // compra internacional: o funil é em português e no Pix
     if (!list.length) continue;
     const { data: done } = await supabase.from('events').select('order_id, data').eq('type', 'funnel_email').in('order_id', list.map((o) => o.id));
     const already = new Set(((done ?? []) as any[]).filter((e) => e.data?.step === step).map((e) => e.order_id));

@@ -1709,6 +1709,34 @@ describe('marketplace multiusuário', () => {
     expect(fin.body).toMatchObject({ owner: false, gross_cents: 1480, platform_fees_cents: 139, net_estimated_cents: 1341 });
   });
 
+  it('produtor: ofertas gerais da Prime (sequência, funil padrão, cupom de saída geral) não aparecem para ele', async () => {
+    const r = await api('POST', '/api/public/orders', { checkout_slug: bSlug, customer: { name: 'Dora Reis', email: 'dora@x.com', phone: '11933334444' }, bump_ids: [], tracking: {} });
+    expect(r.status).toBe(201);
+    const o = db.orders.find((x) => x.public_token === r.body.token)!;
+    charges.get(o.id)!.status = 'COMPLETED';
+    await api('POST', '/api/webhooks/woovi', { charge: { correlationID: o.id } });
+    await settle();
+    expect(o.status).toBe('paid');
+    const offer = { active: true, offer_product_id: '00000000-0000-4000-8000-000000000003', price_cents: 990, compare_at_cents: null, headline: 'Espere!', title: '', description: '', image_url: null, cta_text: 'Quero' };
+    db.settings.push({ key: 'funnel_sequence', value: { enabled: true, offers: [offer, null, null] } });
+    db.settings.push({ key: 'exit_offer_all', value: { enabled: true, percent: 10, minutes: 15 } });
+    const fn = await import('./services/funnels.js');
+    const ex = await import('./services/exitOffer.js');
+    fn.resetSequenceCache();
+    ex.resetExitOfferAllCache();
+    try {
+      // pedido do produtor: nenhuma oferta da Prime na página de obrigado
+      const pub = await api('GET', `/api/public/orders/${o.public_token}`);
+      expect(pub.body.upsell).toBeNull();
+      // cupom de saída "todos os checkouts" não vale no checkout do produtor
+      expect((await api('POST', `/api/public/checkouts/${bSlug}/exit-offer`, {})).status).toBe(404);
+    } finally {
+      db.settings = db.settings.filter((x) => x.key !== 'funnel_sequence' && x.key !== 'exit_offer_all');
+      fn.resetSequenceCache();
+      ex.resetExitOfferAllCache();
+    }
+  });
+
   it('Prime (proprietária) não paga comissão em nenhum cenário', async () => {
     const r = await api('POST', '/api/public/orders', { checkout_slug: '8931442', customer: { name: 'Dona Prime', email: 'cliente-prime@x.com', phone: '11933334444' }, bump_ids: ['00000000-0000-4000-8000-0000000000b1'], tracking: {} });
     const o = db.orders.find((x) => x.public_token === r.body.token)!;

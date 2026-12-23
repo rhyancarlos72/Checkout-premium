@@ -924,17 +924,19 @@ export async function renewOrder(token: string): Promise<{ token: string; renewe
 }
 
 /** Oferta de upsell para um pedido pago (null se não houver ou se já foi comprada). */
-type UpsellOrder = { id: string; status: string; tracking?: any; customer_id?: string | null; items: { kind: string; product_id?: string | null }[] };
+type UpsellOrder = { id: string; status: string; tracking?: any; customer_id?: string | null; org_id?: string | null; items: { kind: string; product_id?: string | null }[] };
 /** Oferta da página de obrigado: o upsell do produto; sem ele (ou já aproveitado), a oferta do Clube. */
 export async function upsellOfferFor(order: UpsellOrder) {
+  // pedido de produtor: só as ofertas do próprio produto dele (nada da sequência geral, funil padrão ou Clube da Prime)
+  const owner = await isOwnerOrg(order.org_id !== undefined ? order.org_id : await orgOfOrder(order.id));
   // sequência de upsells ligada (todos os produtos): ela decide; undefined = desligada, segue o funil antigo
-  const seq = await sequenceOfferFor(order).catch(() => undefined);
+  const seq = await sequenceOfferFor(order, owner).catch(() => undefined);
   if (seq !== undefined) return seq;
   // recusou o upsell → downsell (oferta menor) do funil, se houver
   const down = await downsellOfferFor(order).catch(() => null);
   if (down) return down;
   const own = await productUpsellFor(order);
-  if (own || order.status !== 'paid' || order.tracking?.upsell_of) return own;
+  if (own || order.status !== 'paid' || order.tracking?.upsell_of || !owner) return own;
   const main = order.items.find((i) => i.kind === 'main')?.product_id;
   if (!main) return null;
   // funil padrão: página de vendas do upsell para todo produto sem upsell próprio
@@ -980,7 +982,7 @@ async function productUpsellFor(order: UpsellOrder) {
  * Vale também na página do pedido de upsell já pago (a oferta seguinte aparece depois do Pix dele).
  * undefined = sequência desligada (usa o funil antigo); null = acabou a sequência (mostra só o acesso).
  */
-async function sequenceOfferFor(order: UpsellOrder & { provider?: string | null }) {
+async function sequenceOfferFor(order: UpsellOrder & { provider?: string | null }, owner = true) {
   // pedido de upsell: a sequência é a do pedido original (raiz)
   let root: any = order;
   if (order.tracking?.upsell_of) {
@@ -992,7 +994,7 @@ async function sequenceOfferFor(order: UpsellOrder & { provider?: string | null 
   if (root.provider === 'stripe') return undefined; // internacional: sem upsell por Pix (como antes)
   const mainProduct = (root.items ?? []).find((i: any) => i.kind === 'main')?.product_id;
   if (!mainProduct) return undefined;
-  const offers = await sequenceOffers(mainProduct);
+  const offers = await sequenceOffers(mainProduct, owner);
   if (!offers) return undefined; // sem sequência: funil antigo
   if (order.status !== 'paid' || root.status !== 'paid') return null;
   const [{ data: kids }, { data: ev }] = await Promise.all([
@@ -1038,7 +1040,7 @@ type SeqOffer = { active: boolean; offer_product_id: string; price_cents: number
  * 1º) a do produto (Upsell 1 = upsell do produto; Upsell 2 e 3 no card do produto), se tiver Upsell 2 ou 3 ligado;
  * 2º) a sequência geral (Funil de vendas), se estiver ligada; senão undefined (funil antigo).
  */
-async function sequenceOffers(mainProduct: string): Promise<(SeqOffer | null)[] | undefined> {
+async function sequenceOffers(mainProduct: string, owner = true): Promise<(SeqOffer | null)[] | undefined> {
   const { productSeqOffers, getFunnelSequence } = await import('./funnels.js');
   const own = await productSeqOffers(mainProduct).catch(() => [null, null]);
   if (own.some((o) => o?.active)) {
@@ -1048,6 +1050,7 @@ async function sequenceOffers(mainProduct: string): Promise<(SeqOffer | null)[] 
     const first: SeqOffer | null = u ? { active: true, offer_product_id: u.offer_product_id, price_cents: u.price_cents, compare_at_cents: u.compare_at_cents, headline: u.headline, title: u.title, description: u.description, image_url: u.image_url, cta_text: u.cta_text, page_slug: u.page?.active && u.page?.slug ? u.page.slug : null } : null;
     return [first, ...own];
   }
+  if (!owner) return undefined; // sequência geral (produtos da Prime) não vale para produtor
   const cfg = await getFunnelSequence();
   if (cfg.enabled && cfg.offers.some((o) => o.active)) return cfg.offers;
   return undefined;

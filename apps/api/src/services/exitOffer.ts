@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { HttpError, supabase } from '../lib/core.js';
+import { isOwnerOrg } from '../lib/tenant.js';
 
 /**
  * Cupom de saída do checkout: quando a pessoa tenta sair (botão "voltar" ou mouse indo fechar a aba), aparece um
@@ -61,10 +62,12 @@ export async function saveExitOfferAll(input: unknown) {
 }
 export const resetExitOfferAllCache = () => (allCache = null);
 /** Cupom de saída que vale para o checkout: o próprio (se ligado) ou o de todos os checkouts (se ligado). */
-export async function exitOfferFor(checkout: { exit_offer?: unknown; product?: { club?: boolean } | null }) {
+export async function exitOfferFor(checkout: { exit_offer?: unknown; org_id?: string | null; product?: { club?: boolean } | null }) {
   const own = readExitOffer(checkout.exit_offer);
   if (own) return own;
   if (checkout.product?.club) return null; // Clube (mensalidade) fica fora do cupom geral
+  // o cupom de "todos os checkouts" é da Prime: nunca dá desconto no produto de outro produtor
+  if (!(await isOwnerOrg(checkout.org_id ?? null))) return null;
   const all = await getExitOfferAll().catch(() => null);
   return all?.enabled ? all : null;
 }
