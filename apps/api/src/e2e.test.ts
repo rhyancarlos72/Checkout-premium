@@ -1737,6 +1737,9 @@ describe('marketplace multiusuário', () => {
     await api('POST', '/api/webhooks/woovi', { charge: { correlationID: o.id } });
     await settle();
     expect(o.status).toBe('paid');
+    // como no banco real: venda comum da Prime vem com split_info {} e split_status "none" (não é repasse)
+    o.split_info = {};
+    o.split_status = 'none';
     const before = refundCalls.length;
     const ok = await as('owner', 'POST', `/api/admin/orders/${o.id}/refund-gateway`, { reason: 'pediu na garantia' });
     expect(ok.status).toBe(200);

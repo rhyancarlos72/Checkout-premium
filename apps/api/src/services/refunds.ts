@@ -26,7 +26,9 @@ export async function refundOrder(orderId: string, opts: { reason?: string | nul
     if (!o) throw new HttpError(404, 'Pedido não encontrado');
     if (o.status !== 'paid') throw new HttpError(400, 'Só pedidos pagos podem ser reembolsados');
     if (!o.provider_charge_id) throw new HttpError(400, 'Este pedido não tem cobrança no gateway. Use "Só marcar como reembolsado".');
-    if (!(await isOwnerOrg(o.org_id)) || o.split_info) throw new HttpError(400, 'Venda com repasse para produtor: faça a devolução no painel do gateway e use "Só marcar como reembolsado".');
+    // venda com repasse: split_info com dados (venda comum da Prime vem com {} e split_status "none")
+    const hasSplit = Boolean(o.split_info && Object.keys(o.split_info).length) || (o.split_status && o.split_status !== 'none');
+    if (!(await isOwnerOrg(o.org_id)) || hasSplit) throw new HttpError(400, 'Venda com repasse para produtor: faça a devolução no painel do gateway e use "Só marcar como reembolsado".');
 
     const reason = (opts.reason ?? '').trim().slice(0, 140) || null;
     const refundId = refundIdFor(o.id);
