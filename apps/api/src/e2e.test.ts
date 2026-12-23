@@ -1752,13 +1752,29 @@ describe('marketplace multiusuário', () => {
     // de novo: já reembolsado, nada vai ao gateway
     expect((await as('owner', 'POST', `/api/admin/orders/${o.id}/refund-gateway`, {})).status).toBe(400);
     expect(refundCalls.length).toBe(before + 1);
+    // venda só MARCADA (botão antigo) e ainda não devolvida: o "Devolver o dinheiro" devolve agora, sem lançar o estorno de novo
+    const r2 = await api('POST', '/api/public/orders', { checkout_slug: '8931442', customer: { name: 'Lia Reembolso', email: 'lia.reemb@x.com', phone: '11977776666' }, bump_ids: [], tracking: {} });
+    const o2 = db.orders.find((x) => x.public_token === r2.body.token)!;
+    charges.get(o2.id)!.status = 'COMPLETED';
+    await api('POST', '/api/webhooks/woovi', { charge: { correlationID: o2.id } });
+    await settle();
+    expect((await as('owner', 'POST', `/api/admin/orders/${o2.id}/refund`)).status).toBe(200); // só marcou
+    expect(o2.status).toBe('refunded');
+    expect(refundCalls.length).toBe(before + 1); // marcar não devolve nada
+    const back = await as('owner', 'POST', `/api/admin/orders/${o2.id}/refund-gateway`, {});
+    expect(back.status).toBe(200);
+    expect(refundCalls.length).toBe(before + 2);
+    expect(db.ledger_entries.filter((l) => l.order_id === o2.id && l.type === 'refund')).toHaveLength(1);
+    expect((await as('owner', 'POST', `/api/admin/orders/${o2.id}/refund-gateway`, {})).body.error).toMatch(/já foi devolvido/);
+    expect(refundCalls.length).toBe(before + 2);
+
     // venda de produtor (com split): recusada, sem chamar o gateway
     const bPaid = db.orders.find((x) => x.org_id === B_ORG && x.status === 'paid')!;
     const rb = await as('b', 'POST', `/api/admin/orders/${bPaid.id}/refund-gateway`, {});
     expect(rb.status).toBe(400);
     expect(rb.body.error).toMatch(/repasse/);
     expect(bPaid.status).toBe('paid');
-    expect(refundCalls.length).toBe(before + 1);
+    expect(refundCalls.length).toBe(before + 2);
   });
 
   it('reembolso Efí Pix: pega o endToEndId da cobrança, id fixo por pedido; pedido repetido consulta em vez de devolver de novo', async () => {
@@ -1785,6 +1801,20 @@ describe('marketplace multiusuário', () => {
       // recusada pelo banco
       (efi as any).authed = async (method: string, path: string) => (path.startsWith('/v2/cob/') ? { pix: [{ endToEndId: 'E1', valor: '5.00' }] } : { status: 'NAO_REALIZADO', motivo: 'Saldo insuficiente' });
       await expect(efi.refundPix('t', 'x')).rejects.toThrow(/Saldo insuficiente/);
+      // venda só marcada que você já devolveu à mão no painel da Efí: confere antes e NÃO devolve de novo
+      const MID = '0d000000-0000-4000-8000-0000000000e1';
+      db.orders.push({ id: MID, number: 99001, org_id: OWNER_ORG, status: 'refunded', provider: 'efi', payment_method: 'pix', provider_charge_id: 'txidjafeito', total_cents: 990, split_info: {}, split_status: 'none', checkout_id: null, created_at: new Date().toISOString() });
+      const seen: string[] = [];
+      (efi as any).authed = async (method: string, path: string) => {
+        seen.push(`${method} ${path}`);
+        return { status: 'CONCLUIDA', pix: [{ endToEndId: 'E9', valor: '9.90', devolucoes: [{ id: 'm1', status: 'DEVOLVIDO' }] }] };
+      };
+      const ra = await as('owner', 'POST', `/api/admin/orders/${MID}/refund-gateway`, {});
+      expect(ra.status).toBe(400);
+      expect(ra.body.error).toMatch(/já foi devolvida no painel/);
+      expect(seen.some((x) => x.startsWith('PUT'))).toBe(false);
+      expect(db.events.some((e) => e.order_id === MID && e.type === 'refund' && e.data.status === 'devolvido_por_fora')).toBe(true);
+      db.orders = db.orders.filter((x) => x.id !== MID);
     } finally {
       (efi as any).authed = realAuthed;
     }

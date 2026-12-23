@@ -56,7 +56,7 @@ export function useDebounced<T>(v: T, ms = 350) {
  * Reembolso: devolve o dinheiro no gateway da venda (Efí Pix/cartão, Woovi, Stripe) e marca o pedido.
  * "Só marcar como reembolsado" continua para quando a devolução já foi feita por fora.
  */
-function RefundButton({ order, canRefund, onMark }: { order: any; canRefund: boolean; onMark: () => void }) {
+function RefundButton({ order, canRefund, onMark, markedOnly }: { order: any; canRefund: boolean; onMark?: () => void; markedOnly?: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [open, setOpen] = useState(false);
@@ -75,10 +75,11 @@ function RefundButton({ order, canRefund, onMark }: { order: any; canRefund: boo
   });
   return (
     <>
-      <Button size="sm" variant="ghost" onClick={() => setOpen(true)}><Undo2 className="h-3.5 w-3.5" /> Reembolsar</Button>
+      <Button size="sm" variant={markedOnly ? 'secondary' : 'ghost'} onClick={() => setOpen(true)} data-testid="refund-open"><Undo2 className="h-3.5 w-3.5" /> {markedOnly ? 'Devolver o dinheiro' : 'Reembolsar'}</Button>
       {open && (
-        <Modal open onClose={() => !refund.isPending && setOpen(false)} title="Reembolsar venda">
+        <Modal open onClose={() => !refund.isPending && setOpen(false)} title={markedOnly ? 'Devolver o dinheiro' : 'Reembolsar venda'}>
           <div className="space-y-4 text-sm">
+            {markedOnly && <p className="rounded-lg bg-amber-50 p-3 text-amber-800">Esta venda foi só <b>marcada</b> como reembolsada: o dinheiro ainda não voltou para o cliente.</p>}
             <p>
               Vai devolver <b>{brl(order.total_cents)}</b> {card ? 'no cartão' : 'por Pix'} do cliente, pela <b>{gatewayLabel(order.provider)}</b>. O cliente perde o acesso ao produto. Não dá para desfazer.
             </p>
@@ -91,7 +92,7 @@ function RefundButton({ order, canRefund, onMark }: { order: any; canRefund: boo
             ) : (
               <p className="rounded-lg bg-amber-50 p-3 text-amber-700">Só o dono da conta pode devolver o dinheiro pela plataforma.</p>
             )}
-            <button
+            {!markedOnly && onMark && <button
               type="button"
               className="w-full text-center text-xs text-zinc-500 underline hover:text-zinc-700"
               disabled={refund.isPending}
@@ -102,7 +103,7 @@ function RefundButton({ order, canRefund, onMark }: { order: any; canRefund: boo
               }}
             >
               Já devolvi por fora: só marcar como reembolsado
-            </button>
+            </button>}
           </div>
         </Modal>
       )}
@@ -288,6 +289,8 @@ function OrderDetail({ id, onClose }: { id: string; onClose: () => void }) {
             {o.status === 'paid' && <Button size="sm" variant="secondary" loading={action.isPending && action.variables === 'resend-delivery'} onClick={() => action.mutate('resend-delivery')}><Send className="h-3.5 w-3.5" /> Reenviar acesso</Button>}
             <Button size="sm" variant="secondary" loading={action.isPending && action.variables === 'resend-tracking'} onClick={() => action.mutate('resend-tracking')}><Zap className="h-3.5 w-3.5" /> Reenviar ao PayTracking</Button>
             {o.status === 'paid' && <RefundButton order={o} canRefund={isOwner} onMark={() => action.mutate('refund')} />}
+            {/* marcado como reembolsado sem devolver no gateway: ainda dá para devolver o dinheiro */}
+            {o.status === 'refunded' && o.provider_charge_id && !(o.events ?? []).some((e: any) => e.type === 'refund') && <RefundButton order={o} canRefund={isOwner} markedOnly />}
             {isOwner && <DeleteOrderButton order={o} label onDeleted={onClose} />}
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
