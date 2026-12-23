@@ -1199,11 +1199,31 @@ async function sendRecoveryTextIntl(o: any, attempt: number, cfg: WhatsAppConfig
   return sendWhatsAppText(o.customer.phone, text, cfg);
 }
 
+// ------------------------------------------------------------------ limite de lembretes por cliente
+/** No máximo 3 lembretes de recuperação no WhatsApp por cliente em 7 dias (automáticos + manuais, somando todos os Pix dele). */
+export const WA_RECOVERY_MAX = 3;
+const WA_RECOVERY_WINDOW_DAYS = 7;
+/** Quantos lembretes de recuperação este cliente já recebeu no WhatsApp nos últimos 7 dias. */
+export async function waRecoveriesForCustomer(customerId: string | null | undefined, orderId?: string): Promise<number> {
+  const since = new Date(Date.now() - WA_RECOVERY_WINDOW_DAYS * 86_400_000).toISOString();
+  let ids: string[] = orderId ? [orderId] : [];
+  if (customerId) {
+    const { data } = await supabase.from('orders').select('id').eq('customer_id', customerId).gte('created_at', since).limit(200);
+    ids = [...new Set([...ids, ...((data ?? []) as any[]).map((r) => r.id)])];
+  }
+  if (!ids.length) return 0;
+  const { count } = await supabase.from('events').select('id', { count: 'exact', head: true }).eq('type', 'wa_recovery').in('order_id', ids).gte('created_at', since);
+  return count ?? 0;
+}
+
 /**
  * Envia UM lembrete de recuperação no WhatsApp (link curto + código Pix numa mensagem separada).
  * Reserva a tentativa ANTES de enviar (nunca duplica). Automático: se o WhatsApp falhar, vai por e-mail no lugar.
  */
 async function sendOneWaRecovery(o: any, attempt: number, cfg: WhatsAppConfig, opts: { manual?: boolean; waDown?: string | null } = {}) {
+  // trava final (automático e manual): cliente que já recebeu 3 lembretes não recebe mais
+  if ((await waRecoveriesForCustomer(o.customer_id, o.id)) >= WA_RECOVERY_MAX)
+    return { ok: false, error: `limite de ${WA_RECOVERY_MAX} lembretes no WhatsApp para este cliente`, viaEmail: false } as SendResult & { viaEmail: boolean };
   const { error } = await supabase.from('events').insert({ order_id: o.id, checkout_id: o.checkout_id, type: 'wa_recovery', data: { attempt, ...(opts.manual ? { manual: true } : {}) } });
   if (error) return { ok: false, error: 'tentativa já registrada', viaEmail: false } as SendResult & { viaEmail: boolean };
   // lembretes automáticos marcados no painel (ex.: 1º e 3º): texto curto → áudio → link + Pix, pela fila (no horário)
@@ -1237,6 +1257,8 @@ export async function sendWhatsAppRecoveryNow(orderId: string): Promise<{ ok: bo
   if (!o.customer?.phone) return { ok: false, message: 'cliente sem telefone' };
   const owner = await ownerOrgId();
   if (owner && (await orgOfOrder(o.id)) !== owner) return { ok: false, message: 'o WhatsApp da plataforma é só para as vendas da Prime' };
+  // limite de 3 lembretes por cliente, mesmo no botão manual (o e-mail continua indo)
+  if ((await waRecoveriesForCustomer(o.customer_id, o.id)) >= WA_RECOVERY_MAX) return { ok: false, message: `limite de ${WA_RECOVERY_MAX} lembretes no WhatsApp já atingido para este cliente` };
   const { count } = await supabase.from('events').select('id', { count: 'exact', head: true }).eq('order_id', o.id).eq('type', 'wa_recovery');
   const attempt = (count ?? 0) + 1;
   const r = await sendOneWaRecovery(o, attempt, cfg, { manual: true });
@@ -1292,7 +1314,7 @@ export async function sendWhatsAppRecoveries(max = 10) {
     if (buyers.has(o.customer_id)) continue; // já comprou depois? não incomoda
     if (optouts.has(normalizePhoneAny(o.customer.phone))) continue;
     const r = await sendOneWaRecovery(o, next, cfg, { waDown });
-    if (r.error === 'tentativa já registrada') continue;
+    if (r.error === 'tentativa já registrada' || r.error?.startsWith('limite de')) continue;
     if (!r.ok && !waDown && isWaUnavailable(r.error)) waDown = r.error ?? 'WhatsApp indisponível';
     sent++;
     if (r.ok) await sleep(3500); // pausa natural entre envios

@@ -2675,6 +2675,22 @@ describe('marketplace multiusuário', () => {
     await sendWhatsAppRecoveries();
     expect(mine()).toHaveLength(3);
     expect(evs().at(-1)!.data).toEqual({ attempt: 3 });
+
+    // limite de 3 por cliente: o botão manual não manda o 4º no WhatsApp (o e-mail ainda vai)
+    const m4 = await as('owner', 'POST', `/api/admin/orders/${o.id}/recovery-email`);
+    expect(m4.status).toBe(200);
+    expect(m4.body.whatsapp).toBe(false);
+    expect(m4.body.message).toMatch(/limite de 3 lembretes/);
+    expect(mine()).toHaveLength(3);
+    expect(evs()).toHaveLength(3);
+    // Pix novo do mesmo cliente: também não recebe (a contagem soma todos os pedidos dele em 7 dias)
+    const r2 = await fetch(`${base}/api/public/orders`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '187.55.1.2' }, body: JSON.stringify({ checkout_slug: '8931442', customer: { name: 'Rosa Manual', email: 'rosa.manual@x.com', phone: '11971234567' }, bump_ids: [], tracking: {} }) }).then((x) => x.json());
+    const o2 = db.orders.find((x) => x.public_token === r2.token)!;
+    expect(o2.customer_id).toBe(o.customer_id);
+    o2.created_at = new Date(Date.now() - 25 * 60_000).toISOString();
+    await sendWhatsAppRecoveries();
+    expect(waSent.filter((w) => String(w.body?.number ?? '').includes('71234567') && w.body.text !== o.pix_code && w.body.text !== o2.pix_code)).toHaveLength(3);
+    expect((await as('owner', 'POST', `/api/admin/orders/${o2.id}/recovery-email`)).body.whatsapp).toBe(false);
   }, 20_000);
   it('WhatsApp desconectou: a verificação mostra "desconectada" e o Reconectar gera QR Code novo e o código (sem derrubar instância conectada)', async () => {
     const wa = db.settings.find((x) => x.key === 'whatsapp')!;
