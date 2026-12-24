@@ -3647,6 +3647,47 @@ describe('marketplace multiusuário', () => {
       await as('owner', 'PUT', '/api/admin/whatsapp/audio/config', cfg);
     }
   }, 30_000);
+  it('área de membros: oferta de cliente em destaque (ex.: Gerador) vai primeiro e sai por R$ 4,90; o checkout normal não muda', async () => {
+    const { memberBumpOffers, createMemberSession } = await import('./services/members.js');
+    const now = new Date().toISOString();
+    const P2 = '00000000-0000-4000-8000-000000000002', P3 = '00000000-0000-4000-8000-000000000003';
+    const B3 = '0b000000-0000-4000-8000-0000000000b3';
+    const CK2 = '0c000000-0000-4000-8000-0000000000e2', CK3 = '0c000000-0000-4000-8000-0000000000e3';
+    db.checkouts.push({ id: CK2, product_id: P2, slug: 'capas-hl', name: 'Capas', price_cents: 990, active: true, provider: 'woovi', pix_expires_minutes: 30, theme: {}, fields: {}, tracking: {}, created_at: now });
+    db.checkouts.push({ id: CK3, product_id: P3, slug: 'gerador-hl', name: 'Gerador', price_cents: 690, active: true, provider: 'woovi', pix_expires_minutes: 30, theme: {}, fields: {}, tracking: {}, created_at: now });
+    db.order_bumps.push({ id: B3, product_id: P3, title: 'Gerador', price_cents: 690, active: true, created_at: now });
+    db.checkout_bumps.push({ checkout_id: '00000000-0000-4000-8000-0000000000c1', bump_id: B3, sort: 5 });
+    const keepSettings = db.settings.filter((x) => x.key === 'members');
+    try {
+      // comprou o produto principal sem levar os bumps
+      const r = await fetch(`${base}/api/public/orders`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '187.66.9.1' }, body: JSON.stringify({ checkout_slug: '8931442', customer: { name: 'Lia Destaque', email: 'lia.destaque@x.com', phone: '11987659999' }, bump_ids: [], tracking: {} }) }).then((x) => x.json());
+      const o = db.orders.find((x) => x.public_token === r.token)!;
+      o.status = 'paid';
+      const before = await memberBumpOffers(o.customer_id);
+      expect(before.map((b) => b.id)).toEqual([P2, P3]); // sem destaque: ordem dos bumps
+      expect(before[1].price_cents).toBe(690);
+      // painel: Gerador em destaque por R$ 4,90
+      const cur = (await as('owner', 'GET', '/api/admin/members/offers')).body;
+      const put = await as('owner', 'PUT', '/api/admin/members/offers', { ...cur, highlight: { product_id: P3, price_cents: 490, badge: null } });
+      expect(put.status).toBe(200);
+      const after = await memberBumpOffers(o.customer_id);
+      expect(after[0]).toMatchObject({ id: P3, price_cents: 490, badge: 'Só para clientes' });
+      expect(after[0].compare_cents).toBeGreaterThan(490); // mostra o "de" riscado
+      expect(after[1]).toMatchObject({ id: P2, price_cents: 990, badge: 'Oferta de cliente' });
+      // compra a 1 clique pela área: Pix de R$ 4,90
+      const session = createMemberSession(o.customer_id);
+      const buy = await fetch(`${base}/api/members/offers/${B3}/buy`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Member ${session}` }, body: '{}' }).then(async (x) => ({ status: x.status, body: await x.json() }));
+      expect(buy.status).toBe(201);
+      expect(db.orders.find((x) => x.public_token === buy.body.token)!.total_cents).toBe(490);
+      // checkout normal do Gerador continua R$ 6,90
+      expect((await api('GET', '/api/public/checkouts/gerador-hl')).body.price_cents).toBe(690);
+    } finally {
+      db.settings = [...db.settings.filter((x) => x.key !== 'members'), ...keepSettings];
+      db.checkout_bumps = db.checkout_bumps.filter((x) => x.bump_id !== B3);
+      db.order_bumps = db.order_bumps.filter((x) => x.id !== B3);
+      db.checkouts = db.checkouts.filter((x) => x.id !== CK2 && x.id !== CK3);
+    }
+  });
   it('áudio certo em cada etapa: o escolhido é sempre usado; pausado não é trocado por outro', async () => {
     const wa = await import('./services/waAudio.js');
     const now = new Date().toISOString();

@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowLeft, ArrowUp, CheckCircle2, Upload, ExternalLink, Lock, Sparkles, FileText, GraduationCap, Link2, Pencil, Plus, PlayCircle, Trash2, Video, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ImageUpload } from '@/components/ImageUpload';
-import { Badge, Button, Card, cn, EmptyState, Field, Input, Modal, PageLoader, Textarea, useToast } from '@/components/ui';
+import { Badge, Button, Card, cn, EmptyState, Field, Input, Modal, PageLoader, Select, Textarea, useToast } from '@/components/ui';
 import { adminApi, ApiError } from '@/lib/api';
 import { useMe } from '@/lib/me';
 import { supabase } from '@/lib/supabase';
@@ -622,7 +622,7 @@ function LessonModal({ moduleId, lesson, onClose, onSaved }: { moduleId: string;
 
 // ------------------------------------------------------------------ vitrine de produtos adicionais
 interface Offer { product_id: string; title: string | null; description: string | null; cover_url: string | null; badge: string | null; /** áreas de membros onde a oferta aparece */ areas?: string[] }
-interface OffersConfig { offersTitle: string; offersSubtitle: string; offers: Offer[] }
+interface OffersConfig { offersTitle: string; offersSubtitle: string; offers: Offer[]; /** oferta de cliente em destaque (order bump não levado) */ highlight?: { product_id: string; price_cents: number | null; badge: string | null } }
 
 function OffersEditor({ products }: { products: ProductRow[] }) {
   const qc = useQueryClient();
@@ -666,6 +666,24 @@ function OffersEditor({ products }: { products: ProductRow[] }) {
         <div className="mt-5 grid gap-4 sm:grid-cols-2">
           <Field label="Título da vitrine"><Input value={cfg.offersTitle} onChange={(e) => set({ offersTitle: e.target.value })} placeholder="Cursos adicionais" /></Field>
           <Field label="Subtítulo"><Input value={cfg.offersSubtitle} onChange={(e) => set({ offersSubtitle: e.target.value })} placeholder="Libere mais conteúdos" /></Field>
+        </div>
+      </Card>
+
+      {/* destaque: um order bump que o aluno não levou aparece primeiro, com preço especial de cliente */}
+      <Card>
+        <p className="font-semibold">Oferta de cliente em destaque</p>
+        <p className="mt-1 text-sm text-zinc-500">A área já oferece os order bumps que o aluno não levou na compra. O produto escolhido aqui aparece em 1º lugar, com o preço abaixo (o checkout normal não muda). Ex.: Gerador de Etiquetas por R$ 4,90 para quem comprou as Etiquetas.</p>
+        <div className="mt-4 grid gap-4 sm:grid-cols-[minmax(0,1fr)_160px_160px]">
+          <Field label="Produto (precisa ser order bump do checkout comprado)">
+            <Select value={cfg.highlight?.product_id ?? ''} onChange={(e) => set({ highlight: { price_cents: null, badge: null, ...cfg.highlight, product_id: e.target.value } })}>
+              <option value="">Nenhum</option>
+              {products.filter((p) => p.active).map((p) => <option key={p.id} value={p.id}>{p.name}{p.code ? ` · ID: ${p.code}` : ''}</option>)}
+            </Select>
+          </Field>
+          <Field label="Preço na área (R$)" hint="Vazio = preço do bump">
+            <Input type="number" min={1} step={0.01} value={cfg.highlight?.price_cents ? cfg.highlight.price_cents / 100 : ''} onChange={(e) => set({ highlight: { product_id: '', badge: null, ...cfg.highlight, price_cents: e.target.value ? Math.max(100, Math.round(Number(e.target.value) * 100) || 100) : null } })} placeholder="Ex.: 4,90" />
+          </Field>
+          <Field label="Selo"><Input value={cfg.highlight?.badge ?? ''} onChange={(e) => set({ highlight: { product_id: '', price_cents: null, ...cfg.highlight, badge: e.target.value } })} placeholder="Só para clientes" maxLength={20} /></Field>
         </div>
       </Card>
 

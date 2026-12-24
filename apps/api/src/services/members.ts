@@ -292,6 +292,9 @@ export async function memberBumpOffers(customerId: string, owned?: Set<string>):
     .order('created_at', { ascending: true });
   const checkoutOf = new Map<string, any>();
   for (const c of (own ?? []) as any[]) if (!checkoutOf.has(c.product_id)) checkoutOf.set(c.product_id, c);
+  // destaque escolhido no painel: vai primeiro (e com o preço especial, se tiver)
+  const hl = (await getMembersConfig().catch(() => null))?.highlight;
+  if (hl?.product_id) candidates.sort((a, b) => Number(b.product_id === hl.product_id) - Number(a.product_id === hl.product_id));
   const out: MemberBumpOffer[] = [];
   const seen = new Set<string>();
   for (const b of candidates) {
@@ -300,6 +303,8 @@ export async function memberBumpOffers(customerId: string, owned?: Set<string>):
     seen.add(b.product_id);
     const full = (ck.price_cents ?? b.product.price_cents ?? null) as number | null;
     const compare = (b.compare_at_cents as number | null) ?? full;
+    const isHl = Boolean(hl?.product_id && b.product_id === hl.product_id);
+    const price = isHl && hl!.price_cents ? hl!.price_cents : (b.price_cents as number);
     out.push({
       id: b.product_id,
       name: (b.title || b.product.name) as string,
@@ -308,9 +313,9 @@ export async function memberBumpOffers(customerId: string, owned?: Set<string>):
       modules: 0,
       checkout_url: `/checkout?produto_id=${ck.slug}`,
       code: productCode(b.product.number),
-      badge: 'Oferta de cliente',
-      price_cents: b.price_cents as number,
-      compare_cents: compare && compare > b.price_cents ? compare : null,
+      badge: isHl ? hl!.badge || 'Só para clientes' : 'Oferta de cliente',
+      price_cents: price,
+      compare_cents: compare && compare > price ? compare : null,
       bump_id: b.id as string,
       slug: ck.slug as string,
     });
@@ -361,6 +366,17 @@ export const membersConfigSchema = z.object({
   offersTitle: z.string().trim().min(1).max(60).default('Cursos adicionais'),
   offersSubtitle: z.string().trim().max(120).default('Libere mais conteúdos'),
   offers: z.array(offerSchema).max(30).default([]),
+  /**
+   * Oferta de cliente em destaque (ex.: Gerador de Etiquetas): se o produto é um order bump que o aluno não levou,
+   * aparece em 1º lugar nas ofertas da área, com este preço (definido aqui no servidor; o checkout segue igual).
+   */
+  highlight: z
+    .object({
+      product_id: z.string().uuid().or(z.literal('')).default(''),
+      price_cents: z.number().int().min(100).max(1_000_000).nullable().default(null),
+      badge: z.string().trim().max(20).nullable().optional().transform((v) => v || null),
+    })
+    .prefault({}),
 });
 export type MembersConfig = z.infer<typeof membersConfigSchema>;
 export async function getMembersConfig(): Promise<MembersConfig> {
