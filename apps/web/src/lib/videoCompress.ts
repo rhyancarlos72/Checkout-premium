@@ -31,7 +31,7 @@ export async function canCompress() {
 }
 
 /** bitrate que cabe no limite de tamanho para a duração do vídeo */
-const fitBitrate = (wanted: number, seconds: number) => Math.max(250_000, Math.min(wanted, Math.floor((MAX_BYTES * 8 * 0.95) / Math.max(1, seconds) - AUDIO_BPS)));
+const fitBitrate = (wanted: number, seconds: number, max = MAX_BYTES) => Math.max(250_000, Math.min(wanted, Math.floor((max * 8 * 0.95) / Math.max(1, seconds) - AUDIO_BPS)));
 
 /** Áudio: AAC 96 kbps quando o navegador codifica AAC; senão, copia o áudio original (vídeos de celular já vêm em AAC). */
 let aacOk: Promise<boolean> | null = null;
@@ -103,4 +103,19 @@ export async function compressVideo(file: File, onProgress: (step: CompressStep,
   const poster = await posterFrom(file);
   onProgress('poster', 1);
   return { hd, sd, poster, duration, width, height };
+}
+
+/** Limite do WhatsApp para vídeo na conversa. */
+export const WA_MAX_BYTES = 16 * 1024 * 1024;
+
+/** Versão para enviar no WhatsApp: um MP4 só (540p, ~900 kbps), sempre abaixo de 16 MB. */
+export async function compressForWhatsApp(file: File, onProgress: (p: number) => void): Promise<{ video: Blob; duration: number }> {
+  const probe = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+  const track = await probe.getPrimaryVideoTrack();
+  if (!track) throw new Error('Não encontrei vídeo neste arquivo.');
+  const duration = await probe.computeDuration();
+  const maxHeight = track.displayHeight > track.displayWidth ? 960 : 540; // vertical: 540x960
+  const video = await convert(file, maxHeight, fitBitrate(900_000, duration, 14 * 1024 * 1024), onProgress);
+  if (video.size > WA_MAX_BYTES) throw new Error('O vídeo ficou maior que 16 MB (limite do WhatsApp). Use um vídeo mais curto, de até 3 minutos.');
+  return { video, duration };
 }

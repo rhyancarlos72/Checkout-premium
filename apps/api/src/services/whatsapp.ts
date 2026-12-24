@@ -442,14 +442,14 @@ async function waitTurn(name: string) {
   if (at > now) await sleep(at - now);
 }
 
-async function post(cfg: WhatsAppConfig, name: string, token: string, payload: Record<string, unknown>, kind: 'sendText' | 'sendWhatsAppAudio' = 'sendText') {
+async function post(cfg: WhatsAppConfig, name: string, token: string, payload: Record<string, unknown>, kind: 'sendText' | 'sendWhatsAppAudio' | 'sendMedia' = 'sendText') {
   await waitTurn(name);
   try {
     const res = await fetchWithTimeout(`${await base(cfg)}/message/${kind}/${encodeURIComponent(name)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=utf-8', Accept: 'application/json', apikey: token, Authorization: `Bearer ${token}` },
       body: JSON.stringify(payload),
-      timeoutMs: 30000,
+      timeoutMs: kind === 'sendMedia' ? 90000 : 30000, // vídeo: a Evolution baixa e envia o arquivo antes de responder
     });
     if (res.ok) return { ok: true, http: res.status, error: '', hint: undefined as string | undefined };
     const raw = await res.text().catch(() => '');
@@ -597,6 +597,47 @@ export async function sendWhatsAppAudio(phoneRaw: string, audioUrl: string, cfgI
     if (r.ok) return { ok: true, instance: inst.name };
     reasons.push(`${inst.name}: ${r.error}`);
     lastHint = r.hint ?? lastHint;
+  }
+  return { ok: false, error: reasons.join(' | ') || 'Nenhuma instância disponível', hint: lastHint };
+}
+
+/**
+ * Envia um vídeo MP4 (com legenda opcional). A Evolution baixa o arquivo pela URL.
+ * Se a resposta demorar demais, NÃO tenta por outro número: o vídeo pode ter saído, e a pessoa receberia duas vezes.
+ */
+export async function sendWhatsAppVideo(phoneRaw: string, videoUrl: string, caption = '', cfgIn?: WhatsAppConfig, opts: SendOpts = {}): Promise<SendResult> {
+  const cfg = cfgIn ?? (await getWhatsAppConfig());
+  if (!cfg.apiUrl) return { ok: false, error: 'URL da Evolution API não configurada' };
+  const instances = await usableInstances(cfg, opts);
+  if (!instances.length) return noInstance(cfg, opts);
+  const phone = normalizePhoneBR(phoneRaw);
+  if (!phone) return { ok: false, error: `Telefone inválido: ${phoneRaw || '(vazio)'}` };
+  await seedLastUsed();
+  const reasons: string[] = [];
+  let lastHint: string | undefined;
+  for (const inst of rotationOrder(instances)) {
+    const chk = await checkInstance(cfg, inst);
+    if (!chk.ok) {
+      reasons.push(`${inst.name}: ${chk.message}`);
+      lastHint = chk.hint ?? lastHint;
+      continue;
+    }
+    markUsed(inst.name);
+    const media = { mediatype: 'video', mimetype: 'video/mp4', media: videoUrl, fileName: 'video.mp4', ...(caption ? { caption } : {}) };
+    let r: { ok: boolean; http: number; error: string; hint?: string } = { ok: false, http: 0, error: 'não enviado' };
+    for (const num of phoneVariants(phone)) {
+      // Evolution v2: { number, mediatype, media } — v1: { number, mediaMessage: { mediatype, media } }
+      r = await post(cfg, inst.name, inst.token, { number: num, ...media, delay: 1500 }, 'sendMedia');
+      if (!r.ok && r.http === 400 && !evolutionV2.has(inst.name) && !isExistsFalse(r)) {
+        const v1 = await post(cfg, inst.name, inst.token, { number: num, options: { delay: 1500 }, mediaMessage: media }, 'sendMedia');
+        if (v1.ok) r = v1;
+      }
+      if (r.ok || !isExistsFalse(r)) break;
+    }
+    if (r.ok) return { ok: true, instance: inst.name };
+    reasons.push(`${inst.name}: ${r.error}`);
+    lastHint = r.hint ?? lastHint;
+    if (r.http === 0 || r.http >= 500) break; // sem resposta: pode ter saído, não repete
   }
   return { ok: false, error: reasons.join(' | ') || 'Nenhuma instância disponível', hint: lastHint };
 }

@@ -20,6 +20,8 @@ let evoDown = false; // simula a Evolution fora do ar
 const evoState: Record<string, string> = {}; // estado do WhatsApp por instância (padrão: conectado)
 const evoCalls: string[] = [];
 const waAudioSent: { instance: string; body: any }[] = []; // áudios enviados (mensagem de voz)
+const waVideoSent: { instance: string; body: any }[] = [];
+let waVideoFail = false;
 const evoHooks: Record<string, any> = {}; // webhook configurado em cada instância
 let ptStatus = 200; // simula a PayTracking recusando (ex.: 403 por alguns minutos)
 // Efí API de Cobranças simulada (cartão)
@@ -187,6 +189,11 @@ const fake = http.createServer((req, res) => {
       if (evoDown) return json(502, { error: 'bad gateway' });
       waAudioSent.push({ instance: decodeURIComponent(req.url!.split('/').pop()!), body });
       return json(201, { key: { id: 'a' } });
+    }
+    if (req.url!.startsWith('/evo/message/sendMedia/')) {
+      if (evoDown || waVideoFail) return json(500, { error: 'falhou' });
+      waVideoSent.push({ instance: decodeURIComponent(req.url!.split('/').pop()!), body });
+      return json(201, { key: { id: 'v' } });
     }
     if (req.url!.startsWith('/evo/webhook/find/')) return json(200, evoHooks[decodeURIComponent(req.url!.split('/').pop()!)] ?? null);
     if (req.url!.startsWith('/evo/webhook/set/') && req.method === 'POST') return (evoHooks[decodeURIComponent(req.url!.split('/').pop()!)] = body.webhook), json(201, body.webhook);
@@ -3626,6 +3633,24 @@ describe('marketplace multiusuário', () => {
       expect(buy.body.order.total_cents).toBe(490);
       // sem o link: preço normal
       expect((await api('GET', '/api/public/offers/gerador/prefill')).body.discount).toBeNull();
+
+      // com vídeo: texto → áudio → vídeo (com legenda) → link; se o vídeo falhar, o link vai mesmo assim
+      expect((await put({ audio: GER, video_url: 'http://sem-https.com/v.mp4' })).status).toBe(400);
+      expect((await put({ audio: GER, video_url: 'https://fake.supabase.co/v/ger.mp4', video_caption: 'Olha, {nome}' })).status).toBe(200);
+      for (const fail of [false, true]) {
+        waVideoFail = fail;
+        const before = { v: waVideoSent.length, a: myAudio().length, t: mine().length };
+        Object.assign(q, { status: 'pending', step: 1, error: wa.REPLIED, audio_id: GER });
+        await step();
+        expect([q.step, myAudio().length - before.a, waVideoSent.length - before.v, mine().length - before.t]).toEqual([2, 1, 0, 0]);
+        await step();
+        expect([q.step, q.status, waVideoSent.length - before.v, mine().length - before.t]).toEqual([3, 'pending', fail ? 0 : 1, 0]);
+        if (!fail) expect(waVideoSent.at(-1)!.body).toMatchObject({ mediatype: 'video', mimetype: 'video/mp4', media: 'https://fake.supabase.co/v/ger.mp4', caption: 'Olha, Gabi' });
+        await step();
+        expect([q.status, mine().length - before.t]).toEqual(['done', 1]);
+        expect(mine().at(-1)!.body.text).toMatch(/\/r\//);
+      }
+      waVideoFail = false;
 
       // campanha sem áudio escolhido: não envia o Gerador; vai o upsell geral, e o áudio do Gerador nunca entra no revezamento
       await put({ audio: '' });

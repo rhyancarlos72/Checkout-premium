@@ -17,6 +17,7 @@ import {
   registerOptOut,
   sendRecoveryText,
   sendWhatsAppAudio,
+  sendWhatsAppVideo,
   sendWhatsAppText,
   tokenFor,
   upsellBlockedInstances,
@@ -113,6 +114,9 @@ export const waAudioSchema = z.object({
       audio: z.string().uuid().or(z.literal('')).default(''),
       delayMinutes: z.number().int().min(10).max(2880).default(120),
       validityHours: z.number().int().min(1).max(720).default(48),
+      /** vídeo enviado DEPOIS do áudio e antes do link (MP4 já compactado no painel); null = sem vídeo */
+      video_url: z.string().trim().max(600).refine((u) => u === '' || /^https:\/\/\S+$/.test(u), 'Vídeo inválido').nullable().optional().transform((u) => u || null),
+      video_caption: z.string().trim().max(500).default(''),
       /** preço promocional pelo link do áudio (null = preço normal) */
       promoCents: z.number().int().min(100).max(1_000_000).nullable().default(null),
       gapSeconds: z.number().int().min(10).max(600).default(45),
@@ -782,7 +786,15 @@ async function upsellStep(row: Row, cfg: WaAudioConfig, wa: WhatsAppConfig): Pro
     if (!r.ok && audio && row.instance) r = await sendWhatsAppAudio(row.phone, audio.file_url, wa); // o número da conversa caiu
     await logWa(row.order_id, `${tag}_audio`, r);
     // mesmo se o áudio falhar, manda o link (a pessoa já recebeu o "posso falar com você?"); mantém o "respondeu"
-    return { status: 'pending', step: 2, run_at: Date.now() + 15_000, instance: r.ok ? (r.instance ?? row.instance) : row.instance, error: r.ok ? ((row as any).error ?? null) : `áudio: ${r.error}`, ...(r.ok ? {} : { audio_id: null }) };
+    const wait = prod && cfg.upsellProduct.video_url ? 30_000 : 15_000; // dá tempo de ouvir antes do vídeo
+    return { status: 'pending', step: 2, run_at: Date.now() + wait, instance: r.ok ? (r.instance ?? row.instance) : row.instance, error: r.ok ? ((row as any).error ?? null) : `áudio: ${r.error}`, ...(r.ok ? {} : { audio_id: null }) };
+  }
+  // vídeo depois do áudio (só na campanha por produto); se falhar, o link vai mesmo assim
+  const video = prod ? cfg.upsellProduct.video_url : null;
+  if (row.step === 2 && video) {
+    const r = await sendWhatsAppVideo(row.phone, video, fillText(cfg.upsellProduct.video_caption, { nome, produto }), wa, { instance: row.instance ?? undefined });
+    await logWa(row.order_id, `${tag}_video`, r);
+    return { status: 'pending', step: 3, run_at: Date.now() + 20_000, instance: r.ok ? (r.instance ?? row.instance) : row.instance };
   }
   const expires = Date.now() + (second ? cfg.upsell2.validityHours : camp.validityHours) * 3600_000;
   // ?u=2 = última chamada; ?u=p = upsell por produto (o link dá o preço promocional da campanha)

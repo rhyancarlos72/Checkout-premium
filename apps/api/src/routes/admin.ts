@@ -26,7 +26,7 @@ import { lastJobRunAt } from '../services/jobs.js';
 import { OFFER_NEW_FIELDS, OFFER_SELECT, OFFER_SELECT_BASE, OFFER_SELECT_VSL, missingOfferColumns, offerSchema, offerStats, selectOffers } from '../services/offers.js';
 import { importContacts, importSchema, contactsSummary, deleteContactList } from '../services/waContacts.js';
 import { backfillStatus, clearContactsPause, coldUsageToday, contactsPauseInfo, evolutionWebhookUrl, getWaAudioConfig, registerOptOutWebhook, saveWaAudioConfig, waAudioReport, waAudioSchema } from '../services/waAudio.js';
-import { buildApprovedMessage, buildRecoveryMessage, diagnoseWhatsApp, evolutionConnectStatus, evolutionCreateInstance, evolutionReconnect, fetchEvolutionInstances, getWhatsAppConfig, instancesStatus, normalizePhoneBR, phoneVariants, saveWhatsAppConfig, sendWhatsAppAudio, sendWhatsAppRecoveryNow, sendWhatsAppText, setWarmupDays, startWarmup, stopWarmup, getWarmup, upsellBlockedInstances, warmingInstances, whatsappSchema } from '../services/whatsapp.js';
+import { buildApprovedMessage, buildRecoveryMessage, diagnoseWhatsApp, evolutionConnectStatus, evolutionCreateInstance, evolutionReconnect, fetchEvolutionInstances, getWhatsAppConfig, instancesStatus, normalizePhoneBR, phoneVariants, saveWhatsAppConfig, sendWhatsAppAudio, sendWhatsAppRecoveryNow, sendWhatsAppText, sendWhatsAppVideo, setWarmupDays, startWarmup, stopWarmup, getWarmup, upsellBlockedInstances, warmingInstances, whatsappSchema } from '../services/whatsapp.js';
 import { allWebhooks, listWebhooks, mask, newWebhookId, saveWebhooks, WEBHOOK_EVENTS, type Webhook } from '../services/webhooks.js';
 import { getSettings, saveSettings } from '../services/settings.js';
 import { recordRefund } from '../services/ledger.js';
@@ -1869,6 +1869,14 @@ adminRouter.post('/whatsapp/audio/files/:id/test', async (req, res) => {
   if (!data) throw new HttpError(404, 'Áudio não encontrado');
   const r = await sendWhatsAppAudio(p, (data as any).file_url, undefined, { warm: true }); // teste manual
   res.json({ ok: r.ok, message: r.ok ? `Áudio de teste enviado pela instância ${r.instance}` : r.error, hint: r.hint });
+});
+/** Teste do vídeo da campanha por produto (envio manual para um número). */
+adminRouter.post('/whatsapp/audio/video-test', async (req, res) => {
+  const b = z.object({ phone: z.string().min(8), url: z.string().trim().max(600).regex(/^https:\/\/\S+$/, 'Vídeo inválido'), caption: z.string().trim().max(500).default('') }).parse(req.body);
+  const p = normalizePhoneBR(b.phone);
+  if (!p) throw new HttpError(400, 'Telefone inválido (use DDD + número)');
+  const r = await sendWhatsAppVideo(p, b.url, b.caption, undefined, { warm: true });
+  res.json({ ok: r.ok, message: r.ok ? `Vídeo de teste enviado pela instância ${r.instance}` : r.error, hint: r.hint });
 });
 adminRouter.delete('/whatsapp/audio/optouts/:phone', async (req, res) => {
   const p = normalizePhoneBR(z.string().regex(/^\d{10,13}$/).parse(req.params.phone));

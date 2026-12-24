@@ -36,7 +36,7 @@ interface Config {
   recovery: { enabled: boolean; product_ids: string[]; linkText: string; attempts: number[]; opener: string; openerLast: string; openers?: string[]; openersLast?: string[]; audioFirst: string; audioLast: string; gapSeconds: number };
   upsell: { enabled: boolean; checkout_slug: string; page_slug: string; audio: string; product_ids: string[]; delayMinutes: number; validityHours: number; gapSeconds: number; firstMonthCents?: number | null; opener: string; openers?: string[]; linkText: string };
   /** upsell por produto (ex.: Gerador para quem comprou as Etiquetas): campanha própria, no lugar do upsell geral */
-  upsellProduct: { enabled: boolean; product_ids: string[]; page_slug: string; checkout_slug: string; audio: string; delayMinutes: number; validityHours: number; promoCents: number | null; gapSeconds: number; opener: string; openers?: string[]; linkText: string };
+  upsellProduct: { enabled: boolean; product_ids: string[]; page_slug: string; checkout_slug: string; audio: string; /** vídeo enviado depois do áudio */ video_url?: string | null; video_caption?: string; delayMinutes: number; validityHours: number; promoCents: number | null; gapSeconds: number; opener: string; openers?: string[]; linkText: string };
   backfill: { enabled: boolean; daysBack: number; intervalMinutes: number; perInterval: number };
   upsell2: { enabled: boolean; delayHours: number; firstMonthCents: number; validityHours: number; audio: string; opener: string; openers?: string[]; linkText: string };
   contacts: { enabled: boolean; opener: string; openers?: string[] };
@@ -100,7 +100,7 @@ const kindLabel: Record<Kind, string> = { recovery: 'Recuperação', upsell: 'Up
 const queueText: Record<string, string> = { pending: 'Na fila', sending: 'Enviando', done: 'Enviado', skipped: 'Pulado', failed: 'Falhou', canceled: 'Cancelado' };
 const queueTone: Record<string, string> = { pending: 'pending', sending: 'info', done: 'paid', skipped: 'off', failed: 'failed', canceled: 'canceled' };
 const stepText = (r: QueueRow) =>
-  r.kind === 'upsell' ? (['Texto de abertura', 'Áudio', 'Link'][r.step] ?? '') : (['Texto de abertura', 'Áudio', 'Link + Pix'][r.step] ?? '');
+  r.attempt === 5 ? (['Texto de abertura', 'Áudio', 'Vídeo / link', 'Link'][r.step] ?? '') : r.kind === 'upsell' ? (['Texto de abertura', 'Áudio', 'Link'][r.step] ?? '') : (['Texto de abertura', 'Áudio', 'Link + Pix'][r.step] ?? '');
 const phoneFmt = (p: string) => p.replace(/^55(\d{2})(\d{4,5})(\d{4})$/, '($1) $2-$3');
 const num = (v: string) => Math.max(0, Math.floor(Number(v) || 0));
 const perDay = (c: Config) => Math.floor(((c.windowEnd - c.windowStart) * 60 * Math.max(1, c.backfill.perInterval)) / Math.max(10, c.backfill.intervalMinutes));
@@ -721,6 +721,7 @@ function UpsellTab({ data, c, setC }: TabProps) {
             </Field>
           )}
         </div>
+        <WaVideo url={pc.video_url ?? null} caption={pc.video_caption ?? ''} onChange={(v) => upP(v)} />
         <div className="grid grid-cols-2 gap-3 md:max-w-2xl md:grid-cols-4">
           <Field label="Enviar após (min)"><Input type="number" min={10} value={pc.delayMinutes} onChange={(e) => upP({ delayMinutes: num(e.target.value) })} /></Field>
           <Field label="Validade (h)"><Input type="number" min={1} value={pc.validityHours} onChange={(e) => upP({ validityHours: num(e.target.value) })} /></Field>
@@ -1070,5 +1071,76 @@ function QueueCard({ rows }: { rows: QueueRow[] }) {
         </div>
       )}
     </Card>
+  );
+}
+
+/** Vídeo da campanha: compacta no navegador, guarda e vai no WhatsApp depois do áudio e antes do link. */
+function WaVideo({ url, caption, onChange }: { url: string | null; caption: string; onChange: (v: { video_url?: string | null; video_caption?: string }) => void }) {
+  const toast = useToast();
+  const ref = useRef<HTMLInputElement>(null);
+  const [step, setStep] = useState<{ label: string; p: number } | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [phone, setPhone] = useState('');
+  const test = useMutation({
+    mutationFn: () => adminApi.post<{ ok: boolean; message: string; hint?: string }>('/whatsapp/audio/video-test', { phone, url, caption: caption.replace(/\{nome\}/g, 'Maria') }),
+    onSuccess: (r) => (r.ok ? toast.ok(r.message) : toast.err([r.message, r.hint].filter(Boolean).join(' · '))),
+    onError: (e) => toast.err(e instanceof ApiError ? e.message : 'Não foi possível enviar o teste'),
+  });
+  const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1).replace('.', ',')} MB`;
+
+  async function handle(file: File) {
+    setErr(null);
+    setInfo(null);
+    try {
+      if (!/^video\//.test(file.type) && !/\.(mp4|mov|m4v|webm)$/i.test(file.name)) throw new Error('Envie um vídeo (MP4, MOV…)');
+      setStep({ label: 'Compactando o vídeo', p: 0 });
+      const lib = await import('@/lib/videoCompress');
+      let blob: Blob = file;
+      if (await lib.canCompress()) blob = (await lib.compressForWhatsApp(file, (p) => setStep({ label: 'Compactando o vídeo', p }))).video;
+      // navegador que não compacta: só aceita um MP4 que já cabe no WhatsApp
+      else if (!/\.mp4$/i.test(file.name) || file.size > lib.WA_MAX_BYTES) throw new Error('Este navegador não compacta vídeo. Use o Chrome no computador, ou envie um MP4 de até 16 MB.');
+      setStep({ label: 'Enviando', p: 1 });
+      const path = `wa-video/${new Date().toISOString().slice(0, 7)}/${crypto.randomUUID()}.mp4`;
+      const { error } = await supabase.storage.from('media').upload(path, blob, { cacheControl: '31536000', upsert: false, contentType: 'video/mp4' });
+      if (error) throw new Error(error.message);
+      onChange({ video_url: supabase.storage.from('media').getPublicUrl(path).data.publicUrl });
+      setInfo(`${mb(file.size)} → ${mb(blob.size)}. Agora toque em “Salvar alterações”.`);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Não foi possível processar o vídeo');
+    } finally {
+      setStep(null);
+      if (ref.current) ref.current.value = '';
+    }
+  }
+
+  return (
+    <div className="space-y-3 rounded-xl border border-zinc-200 p-4">
+      {toast.node}
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium text-zinc-800">Vídeo depois do áudio (opcional)</p>
+          <p className="text-xs text-zinc-500">Ordem: texto → áudio → vídeo → link. O vídeo é compactado aqui antes de subir (até 16 MB, limite do WhatsApp).</p>
+        </div>
+        <input ref={ref} type="file" accept="video/*,.mp4,.mov,.m4v" aria-label="Vídeo da campanha" className="hidden" onChange={(e) => e.target.files?.[0] && void handle(e.target.files[0])} />
+        <Button type="button" variant="secondary" disabled={Boolean(step)} onClick={() => ref.current?.click()}><Upload className="h-4 w-4" /> {url ? 'Trocar vídeo' : 'Enviar vídeo'}</Button>
+        {url && <Button type="button" variant="secondary" disabled={Boolean(step)} onClick={() => (onChange({ video_url: null }), setInfo(null))}><Trash2 className="h-4 w-4" /> Remover</Button>}
+      </div>
+      {step && <p className="text-xs font-medium text-zinc-600">{step.label}… {step.p > 0 && step.p < 1 ? `${Math.round(step.p * 100)}%` : ''} Não feche esta janela.</p>}
+      {info && <p className="text-xs font-medium text-emerald-700">{info}</p>}
+      {err && <p className="text-xs font-medium text-red-600">{err}</p>}
+      {url && (
+        <div className="grid gap-4 md:grid-cols-[160px_minmax(0,1fr)]">
+          <video src={url} controls playsInline preload="metadata" className="max-h-64 w-full rounded-lg bg-black" />
+          <div className="space-y-3">
+            <Field label="Legenda do vídeo (opcional)" hint="Use {nome} e {produto}."><Input value={caption} maxLength={500} onChange={(e) => onChange({ video_caption: e.target.value })} placeholder="Olha como é fácil, {nome} 👇" /></Field>
+            <div className="flex items-end gap-2">
+              <Field label="Testar no meu WhatsApp"><Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="DDD + número" inputMode="tel" /></Field>
+              <Button type="button" variant="secondary" disabled={test.isPending || phone.replace(/\D/g, '').length < 10} onClick={() => test.mutate()}><Send className="h-4 w-4" /> {test.isPending ? 'Enviando…' : 'Enviar teste'}</Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
