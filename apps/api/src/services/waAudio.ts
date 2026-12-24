@@ -401,6 +401,13 @@ export async function waLinkClick(token: string): Promise<string | null> {
   }
   if (!link) return null;
   const q = utmQuery(link.kind, link.audio_id);
+  if (/^https:\/\//.test(String(link.target_url))) {
+    // site próprio fora do checkout: só as UTMs (o código do link abre dados do comprador, não sai daqui)
+    q.set('utm_campaign', 'upsell_produto');
+    const site = new URL(link.target_url);
+    q.forEach((v, k) => site.searchParams.set(k, v));
+    return site.toString();
+  }
   if (/[?&]u=2(&|$)/.test(String(link.target_url))) q.set('utm_campaign', 'upsell2'); // última chamada (com desconto)
   if (/[?&]u=p(&|$)/.test(String(link.target_url))) q.set('utm_campaign', 'upsell_produto'); // upsell por produto (campanha própria)
   if (link.kind === 'recovery' && link.order_id) {
@@ -614,11 +621,11 @@ async function targetCheckout(slug: string) {
   return (data as any) ?? null;
 }
 /** Para onde o link do upsell leva: a página de vendas (se escolhida e ativa) ou o checkout. Devolve também o checkout que cobra. */
-async function upsellTarget(c: { page_slug: string; checkout_slug: string }): Promise<{ ck: any; path: string } | null> {
+async function upsellTarget(c: { page_slug: string; checkout_slug: string }): Promise<{ ck: any; path: string; site?: string | null } | null> {
   if (c.page_slug) {
-    const { data } = await supabase.from('upsell_pages').select('slug, active, checkout:checkouts(id, slug, name, product_id, product:products(name))').eq('slug', c.page_slug).maybeSingle();
+    const { data } = await supabase.from('upsell_pages').select('slug, active, design, checkout:checkouts(id, slug, name, product_id, product:products(name))').eq('slug', c.page_slug).maybeSingle();
     const p = data as any;
-    if (p?.active && p.checkout?.product_id) return { ck: p.checkout, path: `/oferta/${p.slug}` };
+    if (p?.active && p.checkout?.product_id) return { ck: p.checkout, path: `/oferta/${p.slug}`, site: p.design?.cta_url ?? null };
   }
   const ck = await targetCheckout(c.checkout_slug);
   return ck?.product_id ? { ck, path: `/checkout?produto_id=${encodeURIComponent(ck.slug)}` } : null;
@@ -766,7 +773,10 @@ async function upsellStep(row: Row, cfg: WaAudioConfig, wa: WhatsAppConfig): Pro
     if (r.capped) {
       // todos aquecendo: tenta de novo em 1 h; passou de 1 dia esperando, desiste (o upsell perde o sentido)
       // número livre logo: espera só o intervalo (com uma folga aleatória para não sair tudo no mesmo segundo)
-      if (r.retryAt) return { status: 'pending', step: 0, run_at: nextWindowStart(cfg, r.retryAt + 30_000 + Math.floor(Math.random() * 120_000)) };
+      if (r.retryAt) {
+        const at = r.retryAt + 30_000 + Math.floor(Math.random() * 120_000);
+        return { status: 'pending', step: 0, run_at: inWindow(cfg, at) ? at : nextWindowStart(cfg, at) }; // só vai para amanhã se passar do horário
+      }
       if (/aquecimento|reconectados/.test(r.error ?? '')) {
         if (Date.now() - new Date((row as any).created_at ?? Date.now()).getTime() > 24 * 3600_000) return { status: 'skipped', error: 'números em aquecimento' };
         return { status: 'pending', step: 0, run_at: nextWindowStart(cfg, Date.now() + 3600_000) };
@@ -797,8 +807,9 @@ async function upsellStep(row: Row, cfg: WaAudioConfig, wa: WhatsAppConfig): Pro
     return { status: 'pending', step: 3, run_at: Date.now() + 20_000, instance: r.ok ? (r.instance ?? row.instance) : row.instance };
   }
   const expires = Date.now() + (second ? cfg.upsell2.validityHours : camp.validityHours) * 3600_000;
+  // página cujo botão leva a um site (ex.: Gerador): o link da campanha vai direto para o site
   // ?u=2 = última chamada; ?u=p = upsell por produto (o link dá o preço promocional da campanha)
-  const link = await createLink({ kind: 'upsell', audioId: row.audio_id, customerId: row.customer_id, orderId: null, target: second ? `${target.path}?u=2` : prod ? `${target.path}?u=p` : target.path, expiresAt: expires, contactId: row.contact_id ?? null });
+  const link = await createLink({ kind: 'upsell', audioId: row.audio_id, customerId: row.customer_id, orderId: null, target: second ? `${target.path}?u=2` : prod ? (target.site ?? `${target.path}?u=p`) : target.path, expiresAt: expires, contactId: row.contact_id ?? null });
   const promo = second ? cfg.upsell2.firstMonthCents : prod ? cfg.upsellProduct.promoCents : cfg.upsell.firstMonthCents;
   const { loadCheckout } = await import('./orders.js');
   const normalCents = await loadCheckout(ck.slug).then((c) => c.price_cents as number).catch(() => null);

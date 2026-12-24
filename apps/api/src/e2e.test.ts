@@ -3656,6 +3656,19 @@ describe('marketplace multiusuário', () => {
       }
       waVideoFail = false;
 
+      // página com botão para um site: o link da mensagem vai direto para o site, sem o código do comprador
+      const page = db.upsell_pages.find((x) => x.slug === 'gerador')!;
+      const keepDesign = page.design;
+      page.design = { ...keepDesign, cta_url: 'https://app.exemplo.com/' };
+      Object.assign(q, { status: 'pending', step: 3, error: wa.REPLIED, audio_id: GER });
+      await step();
+      expect(q.status).toBe('done');
+      const t2 = (mine().at(-1)!.body.text as string).match(/\/r\/([0-9A-Za-z]{20,})/)![1];
+      const site = new URL((await fetch(`${base}/r/${t2}`, { redirect: 'manual' })).headers.get('location')!);
+      expect(site.origin).toBe('https://app.exemplo.com');
+      expect(Object.fromEntries(site.searchParams)).toEqual({ utm_source: 'whatsapp', utm_medium: 'audio', utm_campaign: 'upsell_produto', utm_content: GER });
+      page.design = keepDesign;
+
       // campanha sem áudio escolhido: não envia o Gerador; vai o upsell geral, e o áudio do Gerador nunca entra no revezamento
       await put({ audio: '' });
       const o2 = await buyer('Hugo Geral', '11945680002', '187.77.4.2');
