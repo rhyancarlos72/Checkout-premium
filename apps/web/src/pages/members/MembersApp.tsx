@@ -521,8 +521,9 @@ function FeaturedOffer({ item }: { item: Extra }) {
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-amber-400/20 via-[#14120a] to-black p-[1px] shadow-2xl shadow-amber-500/10">
         <div className="grid items-center gap-5 rounded-3xl bg-gradient-to-br from-[#1a1508] to-[#0a0a0a] p-5 sm:grid-cols-[minmax(0,260px)_1fr] sm:gap-8 sm:p-7">
           <div className="relative mx-auto w-full max-w-[260px] overflow-hidden rounded-2xl bg-white/5 ring-1 ring-white/10">
-            {item.cover_url ? <img src={item.cover_url} alt="" className="aspect-square w-full object-cover" /> : <div className="flex aspect-square items-center justify-center px-4 text-center text-xl font-black uppercase">{item.name}</div>}
-            {off > 0 && <span className="absolute right-2 top-2 rounded-full bg-red-500 px-2.5 py-1 text-xs font-black text-white shadow">-{off}%</span>}
+            {/* imagem inteira (sem cortar o título da arte) */}
+            {item.cover_url ? <img src={item.cover_url} alt="" className="h-auto w-full" /> : <div className="flex aspect-square items-center justify-center px-4 text-center text-xl font-black uppercase">{item.name}</div>}
+            {off > 0 && <span className="absolute bottom-2 right-2 rounded-full bg-red-500 px-2.5 py-1 text-xs font-black text-white shadow">-{off}%</span>}
           </div>
           <div className="text-center sm:text-left">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-400 px-3 py-1 text-[11px] font-black uppercase tracking-wider text-black"><Sparkles className="h-3.5 w-3.5" /> {item.badge || 'Só para clientes'}</span>
