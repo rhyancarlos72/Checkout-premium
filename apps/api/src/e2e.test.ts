@@ -34,6 +34,8 @@ const stripeIdem = new Map<string, string>();
 // checkout transparente: cobranças diretas (PaymentIntent)
 const stripeIntents = new Map<string, { form: URLSearchParams; status: string; amount_received: number; refunded?: boolean; disputed?: boolean; error?: string }>();
 let stripeSeq = 0;
+/** upsell de 1 clique: como o banco responde à cobrança no cartão guardado */
+let stripeUpsellMode: 'ok' | '3ds' | 'decline' = 'ok';
 const stripeRejectCurrencies = new Set<string>(); // simula a conta Stripe sem uma moeda (ex.: mxn)
 // domínios cadastrados para Apple Pay / Google Pay (o 1º pedido de conferência ainda volta pendente)
 const stripeDomains: Array<{ id: string; domain_name: string; checks: number }> = [];
@@ -102,6 +104,17 @@ const fake = http.createServer((req, res) => {
         d.checks++;
         return json(200, { id: d.id, domain_name: d.domain_name, enabled: true, apple_pay: { status: 'active' }, google_pay: { status: 'active' } });
       }
+      if (req.method === 'POST' && path === '/customers') return json(200, { id: `cus_${++stripeSeq}`, email: form!.get('email') });
+      if (req.method === 'POST' && path === '/payment_intents' && form!.get('confirm') === 'true') {
+        // cobrança no cartão guardado (upsell de 1 clique)
+        if (stripeUpsellMode === 'decline') return json(402, { error: { type: 'card_error', code: 'card_declined', decline_code: 'generic_decline', message: 'Your card was declined.' } });
+        const idem = String(req.headers['idempotency-key'] ?? '');
+        const id = stripeIdem.get(idem) ?? `pi_direct_${++stripeSeq}`;
+        stripeIdem.set(idem, id);
+        const ok = stripeUpsellMode === 'ok';
+        if (!stripeIntents.has(id)) stripeIntents.set(id, { form: form!, status: ok ? 'succeeded' : 'requires_action', amount_received: ok ? Number(form!.get('amount')) : 0 });
+        return json(200, { id, client_secret: `${id}_secret_abc`, status: stripeIntents.get(id)!.status });
+      }
       if (req.method === 'POST' && path === '/payment_intents') {
         if (stripeRejectCurrencies.has(form!.get('currency') ?? '')) return json(400, { error: { type: 'invalid_request_error', param: 'currency', message: `Invalid currency: ${form!.get('currency')}` } });
         const idem = String(req.headers['idempotency-key'] ?? '');
@@ -114,7 +127,7 @@ const fake = http.createServer((req, res) => {
       if (req.method === 'GET' && pd && stripeIntents.has(pd[1])) {
         const p = stripeIntents.get(pd[1])!;
         const meta = Object.fromEntries([...p.form.entries()].filter(([k]) => k.startsWith('metadata[')).map(([k, v]) => [k.slice(9, -1), v]));
-        return json(200, { id: pd[1], status: p.status, amount: Number(p.form.get('amount')), amount_received: p.amount_received, currency: p.form.get('currency'), metadata: meta, last_payment_error: p.error ? { message: p.error } : null, latest_charge: { refunded: Boolean(p.refunded), disputed: Boolean(p.disputed), payment_method_details: { card: { country: 'ES' } } } });
+        return json(200, { id: pd[1], status: p.status, customer: p.form.get('customer'), payment_method: p.form.get('customer') ? `pm_card_${pd[1]}` : null, amount: Number(p.form.get('amount')), amount_received: p.amount_received, currency: p.form.get('currency'), metadata: meta, last_payment_error: p.error ? { message: p.error } : null, latest_charge: { refunded: Boolean(p.refunded), disputed: Boolean(p.disputed), payment_method_details: { card: { country: 'ES' } } } });
       }
       const pm = path.match(/^\/payment_intents\/pi_(.+)$/);
       if (req.method === 'GET' && pm) {
@@ -2264,6 +2277,77 @@ describe('marketplace multiusuário', () => {
     await send({ type: 'payment_intent.succeeded', data: { object: { id: oEm2.provider_charge_id } } }, secret3);
     await settle();
     expect(oEm2.status).toBe('pending');
+    // ---- upsell de 1 clique no internacional (cartão guardado na Stripe) ----
+    const KIT = db.products.find((x) => x.id === '00000000-0000-4000-8000-000000000003')!;
+    expect((await api('GET', '/api/public/checkouts/8931442')).body.payment.stripe.saveCard).toBe(false); // oferta em português: não guarda cartão
+    KIT.international = true;
+    (await import('./services/orders.js')).clearCheckoutCache();
+    try {
+      expect((await api('GET', '/api/public/checkouts/8931442')).body.payment.stripe.saveCard).toBe(true);
+      // compra sem guardar o cartão (checkout antigo/aberto antes): sem upsell, como antes
+      const nc = await intl('8931442', 'nocard@es.com', { currency: 'usd', lang: 'es', embedded: true });
+      const oNc = db.orders.find((x) => x.public_token === nc.body.token)!;
+      Object.assign(stripeIntents.get(oNc.provider_charge_id)!, { status: 'succeeded', amount_received: oNc.fx.total });
+      await api('POST', `/api/public/orders/${oNc.public_token}/refresh`);
+      expect(oNc.status).toBe('paid');
+      expect((await api('GET', `/api/public/orders/${oNc.public_token}`)).body.upsell).toBeNull();
+      // compra guardando o cartão: cliente na Stripe + setup_future_usage
+      const sc = await intl('8931442', 'oneclick@es.com', { currency: 'usd', lang: 'es', embedded: true, save_card: true });
+      const oSc = db.orders.find((x) => x.public_token === sc.body.token)!;
+      const piSc = stripeIntents.get(oSc.provider_charge_id)!;
+      expect(piSc.form.get('setup_future_usage')).toBe('on_session');
+      expect(piSc.form.get('customer')).toMatch(/^cus_/);
+      expect(oSc.fx.save_card).toBe(true);
+      // antes de pagar: nada de oferta
+      expect((await api('GET', `/api/public/orders/${oSc.public_token}`)).body.upsell).toBeNull();
+      Object.assign(piSc, { status: 'succeeded', amount_received: oSc.fx.total });
+      await api('POST', `/api/public/orders/${oSc.public_token}/refresh`);
+      expect(oSc.status).toBe('paid');
+      const pg = (await api('GET', `/api/public/orders/${oSc.public_token}`)).body;
+      expect(pg.upsell).toMatchObject({ id: 'seq-0', title: 'Kit Convites', page_slug: null, pending_token: null, intl: { currency: 'usd', lang: 'es', one_click: true } });
+      expect(pg.upsell.intl.price).toBeGreaterThan(0);
+      // banco recusa: nada cobrado, mensagem em espanhol, a compra principal segue paga
+      stripeUpsellMode = 'decline';
+      const dec = await api('POST', `/api/public/orders/${oSc.public_token}/upsell`);
+      expect(dec.status).toBe(402);
+      expect(dec.body.error).toMatch(/No se te cobró nada/);
+      expect(oSc.status).toBe('paid');
+      // banco pede confirmação (3DS): devolve o client_secret para a janela do banco
+      stripeUpsellMode = '3ds';
+      const tds = await api('POST', `/api/public/orders/${oSc.public_token}/upsell`);
+      expect(tds.body).toMatchObject({ status: 'requires_action', client_secret: expect.stringMatching(/_secret_/) });
+      const oTds = db.orders.find((x) => x.public_token === tds.body.token)!;
+      expect(oTds.status).toBe('pending');
+      // aprovado de primeira: mesmo cartão, mesma moeda, já pago; a tentativa aberta (3DS) é cancelada
+      stripeUpsellMode = 'ok';
+      const ok = await api('POST', `/api/public/orders/${oSc.public_token}/upsell`);
+      expect(ok.body.status).toBe('paid');
+      const oUp = db.orders.find((x) => x.public_token === ok.body.token)!;
+      expect(oTds.status).toBe('canceled');
+      expect(oUp).toMatchObject({ status: 'paid', provider: 'stripe', total_cents: 790, tracking: expect.objectContaining({ upsell_of: oSc.id, seq_step: '0' }) });
+      expect(oUp.fx).toMatchObject({ currency: 'usd', lang: 'es', total: pg.upsell.intl.price });
+      const piUp = stripeIntents.get(oUp.provider_charge_id)!;
+      expect(piUp.form.get('payment_method')).toBe(`pm_card_${oSc.provider_charge_id}`);
+      expect(piUp.form.get('customer')).toBe(piSc.form.get('customer'));
+      expect(piUp.form.get('amount')).toBe(String(pg.upsell.intl.price));
+      // comprou o upsell 1 e não há upsell 2: acabou
+      expect((await api('GET', `/api/public/orders/${oUp.public_token}`)).body.upsell).toBeNull();
+      // recusar (outro comprador) também não mostra nada em português depois
+      const sc2 = await intl('8931442', 'oneclick2@es.com', { currency: 'usd', lang: 'es', embedded: true, save_card: true });
+      const oSc2 = db.orders.find((x) => x.public_token === sc2.body.token)!;
+      Object.assign(stripeIntents.get(oSc2.provider_charge_id)!, { status: 'succeeded', amount_received: oSc2.fx.total });
+      await api('POST', `/api/public/orders/${oSc2.public_token}/refresh`);
+      await api('POST', `/api/public/orders/${oSc2.public_token}/upsell/decline`, { offer_id: 'seq-0' });
+      expect((await api('GET', `/api/public/orders/${oSc2.public_token}`)).body.upsell).toBeNull();
+      // produto oferecido sem versão internacional: oferta some
+      KIT.international = false;
+      expect((await api('GET', `/api/public/orders/${oSc.public_token}`)).body.upsell).toBeNull();
+    } finally {
+      KIT.international = false;
+      stripeUpsellMode = 'ok';
+      (await import('./services/orders.js')).clearCheckoutCache();
+    }
+
     // página da Stripe (sem transparente) abre no idioma do checkout
     const es = await intl('8931442', 'es@es.com', { currency: 'usd', lang: 'es' });
     expect(stripeSessions.get(db.orders.find((x) => x.public_token === es.body.token)!.provider_charge_id)!.form.get('locale')).toBe('es');

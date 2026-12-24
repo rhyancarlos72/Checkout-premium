@@ -63,6 +63,8 @@ export interface PublicCheckout {
     prices: { usd?: number | null; eur?: number | null };
     /** chave publicável da Stripe: com ela o cartão é digitado no próprio checkout (transparente) */
     pk?: string | null;
+    /** produto com upsell internacional: os campos guardam o cartão (upsell de 1 clique) */
+    saveCard?: boolean;
   } | null };
   /** produto internacional: checkout no idioma do comprador */
   international?: boolean;

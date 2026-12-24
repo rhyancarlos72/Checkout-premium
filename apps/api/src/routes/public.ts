@@ -1,3 +1,4 @@
+import { stripeConfig } from '../services/gateways.js';
 import crypto from 'node:crypto';
 import express, { Router } from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
@@ -293,8 +294,8 @@ export async function publicOrder(token: string) {
     delivery: o.status === 'paid' ? await deliveryItems(o.id) : [],
     // quem recebe o pagamento (dá segurança a quem vai pagar)
     store: await runAsOrg(o.org_id ?? null, () => getSettings()).then((st) => ({ name: st.store.pixReceiver || (st.store.name && st.store.name !== 'Minha Loja' ? st.store.name : null), document: st.store.document || null, supportEmail: st.store.supportEmail || null, supportWhatsapp: st.store.supportWhatsapp || null })).catch(() => null),
-    // upsell é pago no Pix (e escrito em português): não aparece para quem pagou pela Stripe
-    upsell: o.status === 'paid' && o.provider !== 'stripe' ? await upsellOfferFor(o).catch(() => null) : null,
+    // internacional (Stripe): só o upsell de 1 clique no mesmo cartão (no idioma e na moeda do comprador)
+    upsell: o.status === 'paid' ? await upsellOfferFor(o).catch(() => null) : null,
     is_upsell: Boolean(o.tracking?.upsell_of),
     // assinatura mensal: a página explica a autorização do Pix Automático no app do banco
     subscription: o.subscription_id ? await subscriptionSummary(o.subscription_id, o.rec_id) : null,
@@ -314,7 +315,8 @@ publicRouter.post('/orders/:token/upsell', tokenLimiter, async (req, res) => {
   const token = tokenSchema.parse(String(req.params.token));
   const r = await createUpsellOrder(token);
   const { _id, ...o } = await publicOrder(r.token);
-  res.json({ token: r.token, order: o });
+  // internacional: client_secret só quando o banco pede confirmação (3DS) — o navegador abre a janela do banco
+  res.json({ token: r.token, order: o, ...(r.status ? { status: r.status } : {}), ...(r.client_secret ? { client_secret: r.client_secret, pk: stripeConfig().publishableKey || null } : {}) });
 });
 publicRouter.post('/orders/:token/upsell/decline', pollLimiter, async (req, res) => {
   const token = tokenSchema.parse(String(req.params.token));

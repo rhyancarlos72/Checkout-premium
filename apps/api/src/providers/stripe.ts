@@ -174,12 +174,18 @@ export class StripeProvider implements PixProvider {
    */
   private async createPaymentIntent(input: CreateChargeInput, currency: string, amount: number): Promise<CreatedCharge> {
     const meta = { order_id: input.orderId, total_brl_cents: input.amountCents, amount_expected: amount, currency_expected: currency };
+    // produto com upsell: o cartão fica guardado na Stripe (num "cliente" dela) para o upsell de 1 clique.
+    // O navegador monta os campos com o mesmo setupFutureUsage (senão a Stripe recusa a confirmação).
+    const customer = input.saveCard
+      ? (await this.call<any>('/customers', { method: 'POST', idempotencyKey: `cust-${input.orderId}`, form: { email: input.customer.email, name: input.customer.name || undefined, metadata: { order_id: input.orderId } } }))?.id
+      : null;
     const pi = await this.call<any>('/payment_intents', {
       method: 'POST',
-      idempotencyKey: `order-${input.orderId}-pi-${currency}`, // reenviar o mesmo pedido não cria duas cobranças
+      idempotencyKey: `order-${input.orderId}-pi-${currency}${customer ? '-save' : ''}`, // reenviar o mesmo pedido não cria duas cobranças
       form: {
         amount,
         currency,
+        ...(customer ? { customer, setup_future_usage: 'on_session' } : {}),
         // formas de pagamento ligadas no painel da Stripe (cartão, Apple Pay, Google Pay…); sem boleto/transferência que redireciona
         automatic_payment_methods: { enabled: true, allow_redirects: 'never' },
         receipt_email: input.customer.email,
@@ -233,6 +239,37 @@ export class StripeProvider implements PixProvider {
     }
     if (pi?.status === 'canceled') return { status: 'expired' };
     return { status: 'pending', reason: pi?.last_payment_error?.message };
+  }
+
+  /**
+   * Upsell de 1 clique: cobra o adicional no MESMO cartão da compra principal (guardado na Stripe).
+   * O cliente está na página (on-session): se o banco pedir confirmação (3DS), devolve requires_action
+   * e o navegador abre a janela do banco com o client_secret. Cartão recusado: erro 402 da Stripe.
+   */
+  async chargeSavedCard(input: { orderId: string; rootChargeId: string; amountCents: number; foreign: { currency: string; amountCents: number }; description: string; email: string }) {
+    const root = await this.call<any>(`/payment_intents/${encodeURIComponent(input.rootChargeId)}`);
+    const pm = typeof root?.payment_method === 'string' ? root.payment_method : root?.payment_method?.id;
+    const customer = typeof root?.customer === 'string' ? root.customer : root?.customer?.id;
+    if (!pm || !customer) throw new HttpError(400, 'Cartão da compra não ficou guardado');
+    const { currency, amount } = stripeAmount(input.amountCents, input.foreign);
+    const meta = { order_id: input.orderId, total_brl_cents: input.amountCents, amount_expected: amount, currency_expected: currency, upsell: '1' };
+    const pi = await this.call<any>('/payment_intents', {
+      method: 'POST',
+      idempotencyKey: `upsell-${input.orderId}`, // clique repetido no mesmo pedido de upsell: uma cobrança só
+      form: {
+        amount,
+        currency,
+        customer,
+        payment_method: pm,
+        confirm: true,
+        automatic_payment_methods: { enabled: true, allow_redirects: 'never' },
+        receipt_email: input.email || undefined,
+        description: input.description.slice(0, 250),
+        metadata: meta,
+      },
+    });
+    if (!pi?.id) throw new HttpError(502, 'A Stripe não criou a cobrança');
+    return { id: String(pi.id), status: String(pi.status ?? ''), clientSecret: (pi.client_secret as string) ?? null };
   }
 
   /** Estorno total na Stripe (POST /v1/refunds). Idempotency-Key por pedido: nunca estorna duas vezes. */

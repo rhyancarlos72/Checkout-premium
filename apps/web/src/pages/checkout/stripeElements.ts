@@ -26,6 +26,22 @@ function loadStripeJs(): Promise<any> {
   return loader;
 }
 
+/**
+ * Upsell de 1 clique: o banco pediu confirmação (3DS) da cobrança no cartão guardado.
+ * Abre a janela do banco por cima da página; devolve ok ou a mensagem da Stripe no idioma do comprador.
+ */
+export async function confirmBankStep(pk: string, clientSecret: string, lang: Lang): Promise<{ ok: true } | { error: string }> {
+  try {
+    const Stripe = await loadStripeJs();
+    const stripe = Stripe(pk, { locale: stripeLocale(lang) });
+    const { error, paymentIntent } = await stripe.handleNextAction({ clientSecret });
+    if (error) return { error: error.message ?? '' };
+    return paymentIntent?.status === 'succeeded' || paymentIntent?.status === 'processing' ? { ok: true } : { error: '' };
+  } catch {
+    return { error: '' };
+  }
+}
+
 /** Idioma dos campos da Stripe = idioma escolhido no checkout. */
 const stripeLocale = (lang: Lang) => (lang === 'pt' ? 'pt-BR' : lang);
 
@@ -45,6 +61,8 @@ export interface StripeCardOptions {
   pk: string | null | undefined;
   /** mostrar os campos agora (comprador escolheu o cartão internacional) */
   active: boolean;
+  /** guardar o cartão na Stripe para o upsell de 1 clique (o servidor cria a cobrança igual) */
+  saveCard?: boolean;
   lang: Lang;
   /** valor e moeda mostrados no checkout (centavos da moeda) */
   amount: number;
@@ -106,6 +124,8 @@ export function useStripeCard(o: StripeCardOptions) {
           amount: Math.max(1, stripeUnits(o.currency, o.amount)), // peso chileno/guarani: sem centavos
           currency: o.currency,
           locale: stripeLocale(o.lang),
+          // mesmo valor do servidor (setup_future_usage): senão a Stripe recusa a confirmação
+          ...(o.saveCard ? { setupFutureUsage: 'on_session' } : {}),
           appearance: { theme: o.dark ? 'night' : 'stripe', variables: { colorPrimary: o.color || '#059669', borderRadius: '10px' } },
         });
         // nome e e-mail já vêm do nosso formulário: a Stripe não pede de novo.
@@ -183,7 +203,7 @@ export function useStripeCard(o: StripeCardOptions) {
       setWallets([]);
     };
     // idioma novo = campos recriados no idioma; valor/moeda só atualizam (efeito abaixo)
-  }, [enabled, o.pk, o.lang, mountKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [enabled, o.pk, o.lang, o.saveCard, mountKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     api.current?.elements?.update({ amount: Math.max(1, stripeUnits(o.currency, o.amount)), currency: o.currency });

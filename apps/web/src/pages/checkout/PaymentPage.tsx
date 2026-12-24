@@ -11,6 +11,7 @@ import { thumbProps } from '@/lib/img';
 import { PixIcon, PixLogo } from './CheckoutView';
 import { themeDefaults, themeStyle, usePrefersDark, type Theme } from './theme';
 import { detectLang, dict, locales, moneyFormatter, type Cur, type Lang } from './i18n';
+import { confirmBankStep } from './stripeElements';
 
 interface PublicOrder {
   number: number;
@@ -110,11 +111,26 @@ interface UpsellOffer {
   pending_token: string | null;
   /** página de vendas upsell: depois de pagar, vai para /oferta/{page_slug} (no lugar do popup) */
   page_slug?: string | null;
+  /** internacional: preço na moeda da compra e cobrança com 1 clique no mesmo cartão */
+  intl?: { currency: Cur; lang: Lang | null; price: number; compare_at: number | null; one_click: boolean } | null;
 }
 
+/** Textos do popup de upsell (internacional: no idioma do comprador). */
+const UP = {
+  pt: { badge: 'Liberado só para quem acabou de comprar', headline: 'Espere! Seu pedido pode ficar ainda melhor', sub: 'Seu pagamento foi aprovado. Esta condição aparece uma única vez e some quando você fechar esta tela.', from: 'De', to: 'por', yes: (p: string) => `Sim, quero por ${p}`, busy: 'Processando…', sameCard: 'Cobrado no mesmo cartão: sem digitar nada de novo.', no: 'Não, obrigado. Prefiro perder esta oferta e ir para o meu acesso', bankFail: 'O banco não confirmou a cobrança. Nada foi cobrado.' },
+  es: { badge: 'Solo para quien acaba de comprar', headline: '¡Espera! Llévate también esto', sub: 'Tu pago fue aprobado. Esta oferta aparece una sola vez y desaparece al cerrar esta pantalla.', from: 'De', to: 'por', yes: (p: string) => `Sí, lo quiero por ${p}`, busy: 'Procesando…', sameCard: 'Se cobrará en la misma tarjeta, sin escribir nada de nuevo.', no: 'No, gracias. Prefiero perder esta oferta e ir a mi acceso', bankFail: 'Tu banco no confirmó el cobro. No se te cobró nada.' },
+  en: { badge: 'Only for customers who just purchased', headline: 'Wait! Add this to your order', sub: 'Your payment was approved. This offer shows only once and disappears when you close this screen.', from: 'From', to: 'for', yes: (p: string) => `Yes, I want it for ${p}`, busy: 'Processing…', sameCard: 'Charged to the same card, no need to type anything again.', no: 'No, thanks. I prefer to skip this offer and go to my access', bankFail: 'Your bank did not confirm the charge. You were not charged.' },
+} satisfies Record<Lang, Record<string, unknown>>;
+
 /** Popup de upsell pós-compra: aparece quando o Pix é aprovado; aceitar gera um Pix só do adicional. */
-function UpsellPopup({ offer, busy, error, onAccept, onDecline }: { offer: UpsellOffer; busy: boolean; error: string | null; onAccept: () => void; onDecline: () => void }) {
-  const off = offer.compare_at_cents && offer.compare_at_cents > offer.price_cents ? Math.round((1 - offer.price_cents / offer.compare_at_cents) * 100) : 0;
+function UpsellPopup({ offer, busy, error, onAccept, onDecline, lang = 'pt' }: { offer: UpsellOffer; busy: boolean; error: string | null; onAccept: () => void; onDecline: () => void; lang?: Lang }) {
+  // internacional: preço na moeda da compra; senão em reais (Pix)
+  const ix = offer.intl ?? null;
+  const t = UP[ix ? lang : 'pt'];
+  const money = ix ? moneyFormatter(lang, ix.currency) : brl;
+  const price = ix ? ix.price : offer.price_cents;
+  const compare = ix ? ix.compare_at : offer.compare_at_cents;
+  const off = compare && compare > price ? Math.round((1 - price / compare) * 100) : 0;
   useEffect(() => {
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -125,9 +141,9 @@ function UpsellPopup({ offer, busy, error, onAccept, onDecline }: { offer: Upsel
     <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/60 p-0 backdrop-blur-sm sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label="Oferta especial">
       <div className="animate-pop w-full max-w-md overflow-hidden rounded-t-[28px] bg-ck-surface text-ck-text shadow-2xl sm:rounded-[28px]">
         <div className="relative bg-gradient-to-br from-brand to-brand/70 px-6 pb-14 pt-6 text-center text-brand-fg">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-white/20 px-3 py-1 text-[11px] font-extrabold uppercase tracking-widest"><Gift className="h-3.5 w-3.5" /> Liberado só para quem acabou de comprar</span>
-          <h2 className="mt-3 font-display text-[22px] font-extrabold leading-tight">{offer.headline}</h2>
-          <p className="mt-1 text-sm opacity-90">Seu pagamento foi aprovado. Esta condição aparece uma única vez e some quando você fechar esta tela.</p>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-white/20 px-3 py-1 text-[11px] font-extrabold uppercase tracking-widest"><Gift className="h-3.5 w-3.5" /> {t.badge}</span>
+          <h2 className="mt-3 font-display text-[22px] font-extrabold leading-tight">{offer.headline || t.headline}</h2>
+          <p className="mt-1 text-sm opacity-90">{t.sub}</p>
         </div>
         <div className="-mt-10 px-5">
           <div className="relative rounded-2xl border border-ck-border bg-ck-surface p-4 shadow-xl">
@@ -140,8 +156,8 @@ function UpsellPopup({ offer, busy, error, onAccept, onDecline }: { offer: Upsel
               )}
               <div className="min-w-0">
                 <p className="font-display text-[17px] font-bold leading-snug">{offer.title}</p>
-                {off > 0 && <p className="mt-1 text-sm text-ck-muted">De <span className="line-through">{brl(offer.compare_at_cents!)}</span> por</p>}
-                <p className="font-display text-[28px] font-extrabold leading-none tracking-tight text-brand tabular-nums">{brl(offer.price_cents)}</p>
+                {off > 0 && <p className="mt-1 text-sm text-ck-muted">{t.from} <span className="line-through">{money(compare!)}</span> {t.to}</p>}
+                <p className="font-display text-[28px] font-extrabold leading-none tracking-tight text-brand tabular-nums">{money(price)}</p>
               </div>
             </div>
             {offer.description && <p className="mt-3 text-sm leading-relaxed text-ck-muted">{offer.description}</p>}
@@ -150,12 +166,12 @@ function UpsellPopup({ offer, busy, error, onAccept, onDecline }: { offer: Upsel
         <div className="space-y-2 p-5 pt-4">
           <button type="button" disabled={busy} onClick={onAccept} className="ck-cta flex h-14 w-full items-center justify-center gap-2 text-[16px] font-extrabold disabled:opacity-70">
             {busy ? <RefreshCw className="h-5 w-5 animate-spin" /> : <Check className="h-5 w-5" strokeWidth={3} />}
-            {busy ? 'Gerando seu Pix…' : offer.pending_token ? 'Continuar para o Pix do adicional' : offer.cta_text || `Sim, quero aproveitar por ${brl(offer.price_cents)}`}
+            {ix ? (busy ? t.busy : t.yes(money(price))) : busy ? 'Gerando seu Pix…' : offer.pending_token ? 'Continuar para o Pix do adicional' : offer.cta_text || `Sim, quero aproveitar por ${brl(offer.price_cents)}`}
           </button>
-          <p className="text-center text-xs text-ck-muted">Um toque gera o Pix: sem formulário, sem cadastro, pagamento único.</p>
+          <p className="flex items-center justify-center gap-1.5 text-center text-xs text-ck-muted">{ix ? <><Lock className="h-3 w-3" /> {t.sameCard}</> : 'Um toque gera o Pix: sem formulário, sem cadastro, pagamento único.'}</p>
           {error && <p className="text-center text-sm text-red-500">{error}</p>}
           <button type="button" onClick={onDecline} disabled={busy} className="w-full py-2.5 text-sm font-medium text-ck-muted underline-offset-2 hover:underline">
-            Não, obrigado. Prefiro perder esta oferta e ir para o meu acesso
+            {t.no}
           </button>
         </div>
       </div>
@@ -263,7 +279,16 @@ export default function PaymentPage() {
     }
   };
   const upsell = useMutation({
-    mutationFn: () => publicApi.post<{ token: string; order: PublicOrder }>(`/orders/${token}/upsell`),
+    mutationFn: async () => {
+      const r = await publicApi.post<{ token: string; order: PublicOrder; status?: string; client_secret?: string; pk?: string | null }>(`/orders/${token}/upsell`);
+      if (!r.client_secret) return r;
+      // internacional: o banco pediu confirmação (3DS) da cobrança no mesmo cartão → janela do banco
+      const l: Lang = order?.upsell?.intl?.lang ?? order?.intl?.lang ?? detectLang();
+      const done = r.pk ? await confirmBankStep(r.pk, r.client_secret, l) : { error: '' };
+      if ('error' in done) throw new Error(done.error || UP[l].bankFail);
+      const fresh = await publicApi.post<PublicOrder>(`/orders/${r.token}/refresh`).catch(() => r.order); // confere na Stripe e libera o acesso
+      return { token: r.token, order: fresh };
+    },
     onSuccess: (r) => {
       closeUpsell();
       qc.setQueryData(['order', r.token], r.order);
@@ -422,7 +447,7 @@ export default function PaymentPage() {
           </div>
         )}
         {order.upsell && !upsellClosed && !order.upsell.page_slug && (
-          <UpsellPopup offer={order.upsell} busy={upsell.isPending} error={upsell.isError ? (upsell.error as Error).message : null} onAccept={() => upsell.mutate()} onDecline={declineUpsell} />
+          <UpsellPopup offer={order.upsell} lang={lang} busy={upsell.isPending} error={upsell.isError ? (upsell.error as Error).message : null} onAccept={() => upsell.mutate()} onDecline={declineUpsell} />
         )}
         <Steps current={3} labels={tr.steps} />
         <section className="ck-card overflow-hidden text-center">

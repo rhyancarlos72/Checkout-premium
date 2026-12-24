@@ -1,5 +1,5 @@
 import { ensureMemberAccess, membersLink } from './members.js';
-import { foreignTotals, isCurrency, type Cur } from './currency.js';
+import { foreignTotals, isCurrency, toForeign, type Cur } from './currency.js';
 import { assertCanSell, isOwnerOrg, orgInfo, orgOfOrder, runAsOrg, withOrderOrg } from '../lib/tenant.js';
 import type { CreateChargeInput, CreatedCharge, PixProvider, SplitSpec } from '../providers/types.js';
 import { feeFieldsFor } from './fees.js';
@@ -59,6 +59,8 @@ export const createOrderSchema = z.object({
   lang: z.enum(['pt', 'en', 'es']).optional(),
   /** Stripe: o checkout mostra os campos do cartão na própria página (transparente) */
   embedded: z.boolean().optional(),
+  /** Stripe transparente: o checkout montou os campos para guardar o cartão (produto com upsell de 1 clique) */
+  save_card: z.boolean().optional(),
   /** cartão Efí: token gerado NO NAVEGADOR pela biblioteca oficial (o número do cartão nunca chega aqui) */
   card: z
     .object({
@@ -323,7 +325,9 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
   const fxTotals = intl ? orderFx(checkout, q.lines, q.discountCents, cur) : null;
   if (intl && !fxTotals) throw new HttpError(400, 'Moeda indisponível no momento. Escolha outra moeda.');
   // lines = cada item com o valor na moeda (a página do pedido mostra igual ao checkout)
-  let fx = fxTotals ? { currency: cur, lang: input.lang ?? null, subtotal: fxTotals.subtotal, discount: fxTotals.discount, total: fxTotals.total, lines: q.lines.map((l, i) => ({ name: bumpName(checkout, l, input.lang), cents: fxTotals.items[i], kind: l.kind, bump_id: l.bump_id ?? null })) } : null;
+  // cartão guardado na Stripe (upsell de 1 clique): só no cartão digitado aqui, quando o checkout pediu
+  const saveCard = Boolean(intl && input.embedded && intl.publishableKey && input.save_card);
+  let fx = fxTotals ? { currency: cur, lang: input.lang ?? null, ...(saveCard ? { save_card: true } : {}), subtotal: fxTotals.subtotal, discount: fxTotals.discount, total: fxTotals.total, lines: q.lines.map((l, i) => ({ name: bumpName(checkout, l, input.lang), cents: fxTotals.items[i], kind: l.kind, bump_id: l.bump_id ?? null })) } : null;
   if (card && onlyDigits(input.customer.document).length !== 11 && onlyDigits(input.customer.document).length !== 14) throw new HttpError(400, 'Informe um CPF válido para pagar com cartão');
   if (card?.provider === 'efi') {
     if (!input.card) throw new HttpError(400, 'Dados do cartão incompletos. Preencha o cartão novamente.');
@@ -471,7 +475,7 @@ async function createOrderImpl(input: CreateOrderInput, meta: { ip: string | nul
           cardInstallments: card?.maxInstallments,
           // Stripe: depois de pagar (ou desistir) o cliente volta para a página do pedido
           // transparente só com a chave publicável salva (senão, página da Stripe como antes)
-          ...(intl ? { returnUrl: `${env.PUBLIC_URL}/pedido/${order.public_token}`, foreign: { currency: fx!.currency, amountCents: fx!.total }, lang: input.lang ?? null, embedded: Boolean(input.embedded && intl.publishableKey) } : {}),
+          ...(intl ? { returnUrl: `${env.PUBLIC_URL}/pedido/${order.public_token}`, foreign: { currency: fx!.currency, amountCents: fx!.total }, lang: input.lang ?? null, embedded: Boolean(input.embedded && intl.publishableKey), saveCard } : {}),
           split,
         });
           try {
@@ -924,7 +928,7 @@ export async function renewOrder(token: string): Promise<{ token: string; renewe
 }
 
 /** Oferta de upsell para um pedido pago (null se não houver ou se já foi comprada). */
-type UpsellOrder = { id: string; status: string; tracking?: any; customer_id?: string | null; org_id?: string | null; items: { kind: string; product_id?: string | null }[] };
+type UpsellOrder = { id: string; status: string; provider?: string | null; fx?: any; tracking?: any; customer_id?: string | null; org_id?: string | null; items: { kind: string; product_id?: string | null }[] };
 /** Oferta da página de obrigado: o upsell do produto; sem ele (ou já aproveitado), a oferta do Clube. */
 export async function upsellOfferFor(order: UpsellOrder) {
   // pedido de produtor: só as ofertas do próprio produto dele (nada da sequência geral, funil padrão ou Clube da Prime)
@@ -932,6 +936,7 @@ export async function upsellOfferFor(order: UpsellOrder) {
   // sequência de upsells ligada (todos os produtos): ela decide; undefined = desligada, segue o funil antigo
   const seq = await sequenceOfferFor(order, owner).catch(() => undefined);
   if (seq !== undefined) return seq;
+  if (order.provider === 'stripe') return null; // internacional: só a sequência de 1 clique (nada de Pix ou páginas em português)
   // recusou o upsell → downsell (oferta menor) do funil, se houver
   const down = await downsellOfferFor(order).catch(() => null);
   if (down) return down;
@@ -982,20 +987,23 @@ async function productUpsellFor(order: UpsellOrder) {
  * Vale também na página do pedido de upsell já pago (a oferta seguinte aparece depois do Pix dele).
  * undefined = sequência desligada (usa o funil antigo); null = acabou a sequência (mostra só o acesso).
  */
-async function sequenceOfferFor(order: UpsellOrder & { provider?: string | null }, owner = true) {
+async function sequenceOfferFor(order: UpsellOrder, owner = true) {
   // pedido de upsell: a sequência é a do pedido original (raiz)
   let root: any = order;
   if (order.tracking?.upsell_of) {
     if (order.tracking?.seq_step == null || order.status !== 'paid') return null; // upsell antigo (fora da sequência) ou Pix aberto
-    const { data } = await supabase.from('orders').select('id, status, customer_id, provider, tracking, items:order_items(kind, product_id)').eq('id', order.tracking.upsell_of).maybeSingle();
+    const { data } = await supabase.from('orders').select('id, status, customer_id, provider, provider_charge_id, fx, tracking, items:order_items(kind, product_id)').eq('id', order.tracking.upsell_of).maybeSingle();
     root = data;
     if (!root) return null;
   }
-  if (root.provider === 'stripe') return undefined; // internacional: sem upsell por Pix (como antes)
+  // internacional (Stripe): upsell de 1 clique só se o cartão da compra ficou guardado; sem isso, nada
+  const intl = root.provider === 'stripe';
+  if (intl && (!root.fx?.save_card || !String(root.provider_charge_id ?? '').startsWith('pi_') || !root.fx?.currency || root.fx.currency === 'brl')) return null;
   const mainProduct = (root.items ?? []).find((i: any) => i.kind === 'main')?.product_id;
-  if (!mainProduct) return undefined;
-  const offers = await sequenceOffers(mainProduct, owner);
-  if (!offers) return undefined; // sem sequência: funil antigo
+  if (!mainProduct) return intl ? null : undefined;
+  // internacional: sem Upsell 2/3, vale só o Upsell 1 do produto
+  const offers = (await sequenceOffers(mainProduct, owner)) ?? (intl ? await upsellOneOnly(mainProduct) : undefined);
+  if (!offers) return intl ? null : undefined; // sem sequência: funil antigo
   if (order.status !== 'paid' || root.status !== 'paid') return null;
   const [{ data: kids }, { data: ev }] = await Promise.all([
     supabase.from('orders').select('public_token, status, tracking').eq('tracking->>upsell_of', root.id).in('status', ['pending', 'paid']),
@@ -1013,8 +1021,30 @@ async function sequenceOfferFor(order: UpsellOrder & { provider?: string | null 
     const rows = ofStep(i);
     if (declined.has(i) || rows.some((r) => r.status === 'paid')) continue; // já respondeu esta oferta
     if (owned.has(o.offer_product_id)) continue; // já tem o produto (comprou pela página de vendas, antes...): pula
-    const { data: p } = await supabase.from('products').select('name, description, image_url, active').eq('id', o.offer_product_id).maybeSingle();
+    const { data: p } = await supabase.from('products').select('name, description, image_url, active, international').eq('id', o.offer_product_id).maybeSingle();
     if (!(p as any)?.active) continue;
+    if (intl) {
+      // nunca oferece produto em português para quem comprou no internacional
+      if (!(p as any).international) continue;
+      const fx = intlUpsellPrice(o.price_cents, o.compare_at_cents ?? null, root.fx.currency);
+      if (!fx) continue; // moeda sem cotação agora
+      return {
+        id: `seq-${i}`,
+        headline: '', // a página escreve no idioma do comprador
+        title: (p as any).name,
+        description: (p as any).description || null,
+        image_url: o.image_url || (p as any).image_url || null,
+        price_cents: o.price_cents,
+        compare_at_cents: o.compare_at_cents ?? null,
+        cta_text: null,
+        pending_token: null, // cartão: cada "sim" cobra de novo (o pedido aberto anterior é cancelado)
+        page_slug: null,
+        offer_product_id: o.offer_product_id,
+        root_id: root.id as string,
+        step: i,
+        intl: { currency: root.fx.currency as string, lang: (root.fx.lang as string | null) ?? null, price: fx.price, compare_at: fx.compare_at, one_click: true },
+      };
+    }
     return {
       id: `seq-${i}`,
       headline: o.headline || 'Espere! Seu pedido pode ficar ainda melhor',
@@ -1032,6 +1062,32 @@ async function sequenceOfferFor(order: UpsellOrder & { provider?: string | null 
     };
   }
   return null;
+}
+
+/** Upsell 1 do produto como sequência de uma oferta só (internacional sem Upsell 2/3). */
+async function upsellOneOnly(mainProduct: string): Promise<SeqOffer[] | undefined> {
+  const { data } = await supabase.from('upsells').select('*').eq('product_id', mainProduct).eq('active', true).maybeSingle();
+  const u: any = data;
+  return u ? [{ active: true, offer_product_id: u.offer_product_id, price_cents: u.price_cents, compare_at_cents: u.compare_at_cents, image_url: u.image_url, page_slug: null }] : undefined;
+}
+/** Preço do upsell na moeda da compra (mesma cotação e margem do checkout internacional). */
+function intlUpsellPrice(brlCents: number, compareBrl: number | null, currency: string) {
+  if (!isCurrency(currency)) return null;
+  const st = stripeConfig();
+  const fx = { rates: st.rates, margin: st.margin };
+  const price = toForeign(brlCents, currency, fx);
+  if (!price) return null;
+  const cmp = compareBrl && compareBrl > brlCents ? toForeign(compareBrl, currency, fx) : null;
+  return { price, compare_at: cmp && cmp > price ? cmp : null };
+}
+/** Produto principal internacional tem upsell que dá para oferecer com 1 clique? (o checkout guarda o cartão) */
+export async function intlUpsellReady(mainProduct: string | null | undefined) {
+  if (!mainProduct) return false;
+  const offers = (await sequenceOffers(mainProduct).catch(() => undefined)) ?? (await upsellOneOnly(mainProduct).catch(() => undefined));
+  const ids = (offers ?? []).filter((o) => o?.active && o.offer_product_id !== mainProduct).map((o) => o!.offer_product_id);
+  if (!ids.length) return false;
+  const { data } = await supabase.from('products').select('id').in('id', ids).eq('active', true).eq('international', true);
+  return Boolean(data?.length);
 }
 
 type SeqOffer = { active: boolean; offer_product_id: string; price_cents: number; compare_at_cents?: number | null; headline?: string | null; title?: string | null; description?: string | null; image_url?: string | null; cta_text?: string | null; page_slug?: string | null };
@@ -1125,16 +1181,17 @@ async function clubThanksOffer(order: { id: string; customer_id?: string | null 
  * Cliente aceitou o upsell: cria um pedido novo só com o produto oferecido (Pix próprio),
  * com os dados do comprador do pedido original (nada para preencher). Idempotente.
  */
-export async function createUpsellOrder(parentToken: string): Promise<{ token: string }> {
+export async function createUpsellOrder(parentToken: string): Promise<{ token: string; client_secret?: string | null; status?: string }> {
   const { data } = await supabase
     .from('orders')
-    .select('id, status, provider, checkout_id, customer_id, tracking, ip, user_agent, customer:customers(name, email, phone, document), items:order_items(kind, product_id)')
+    .select('id, status, provider, provider_charge_id, fx, org_id, checkout_id, customer_id, tracking, ip, user_agent, customer:customers(name, email, phone, document), items:order_items(kind, product_id)')
     .eq('public_token', parentToken)
     .maybeSingle();
   const parent: any = data;
   if (!parent) throw new HttpError(404, 'Pedido não encontrado');
   const offer = await upsellOfferFor(parent);
   if (!offer) throw new HttpError(400, 'Esta oferta não está mais disponível');
+  if ((offer as any).intl) return createIntlUpsellOrder(parent, offer as any); // internacional: 1 clique no mesmo cartão
   if (offer.pending_token) return renewOrder(offer.pending_token); // já aceitou antes: reabre (ou renova) o mesmo Pix
 
   const isDown = String(offer.id).startsWith('down-'); // downsell do funil: o produto vem da oferta
@@ -1197,6 +1254,93 @@ export async function createUpsellOrder(parentToken: string): Promise<{ token: s
     await supabase.from('orders').update({ status: 'failed', error: String(e?.message ?? e).slice(0, 500) }).eq('id', order.id);
     logger.error({ orderId: order.id, err: e?.message }, 'Falha ao gerar Pix do upsell');
     throw e instanceof HttpError ? e : new HttpError(502, 'Não foi possível gerar o Pix agora. Tente novamente.');
+  }
+}
+
+/** "Sim" em andamento por oferta (raiz + etapa): clique duplo não cobra duas vezes. */
+const intlUpsellRunning = new Set<string>();
+/** Mensagem de cartão recusado no idioma do comprador (nada foi cobrado). */
+const intlDeclined = (lang?: string | null) =>
+  lang === 'es' ? 'Tu banco no aprobó este cobro. No se te cobró nada.' : lang === 'en' ? 'Your bank declined this charge. You were not charged.' : 'O banco não aprovou a cobrança. Nada foi cobrado.';
+
+/**
+ * Upsell internacional de 1 clique: cria o pedido do adicional e cobra no MESMO cartão da compra principal
+ * (guardado na Stripe), na moeda da compra. Aprovado: já fica pago. Banco pediu confirmação (3DS): devolve o
+ * client_secret para o navegador abrir a janela do banco. Recusado: pedido falha e a compra principal segue normal.
+ */
+async function createIntlUpsellOrder(parent: any, offer: { id: string; title: string; price_cents: number; offer_product_id: string; root_id: string; step: number; intl: { currency: string; lang: string | null; price: number } }) {
+  const key = `${offer.root_id}:${offer.step}`;
+  if (intlUpsellRunning.has(key)) throw new HttpError(409, offer.intl.lang === 'es' ? 'Estamos procesando tu compra…' : offer.intl.lang === 'en' ? 'We are processing your purchase…' : 'Processando sua compra…');
+  intlUpsellRunning.add(key);
+  try {
+    const { data: rootRow } = await supabase.from('orders').select('id, provider_charge_id, fx').eq('id', offer.root_id).maybeSingle();
+    const root: any = rootRow;
+    if (!root?.provider_charge_id) throw new HttpError(400, 'Esta oferta não está mais disponível');
+    // "sim" anterior desta mesma oferta que ficou aberto (ex.: fechou a janela do banco): cancela e cobra de novo
+    await supabase.from('orders').update({ status: 'canceled', error: 'Substituído por nova tentativa do upsell' }).eq('tracking->>upsell_of', offer.root_id).eq('tracking->>seq_step', String(offer.step)).eq('status', 'pending');
+
+    const { initiate_checkout_event_id: _ic, add_payment_info_event_id: _api, purchase_event_id: _pe, event_id: _e, renewed_from: _r, downsell: _d, seq_step: _s, ...keep } = parent.tracking ?? {};
+    const tracking: Record<string, unknown> = { ...keep, upsell_of: offer.root_id, purchase_event_id: `purchase_${crypto.randomUUID()}`, seq_step: String(offer.step) };
+    const fx = { currency: offer.intl.currency, lang: offer.intl.lang, subtotal: offer.intl.price, discount: 0, total: offer.intl.price, lines: [{ name: offer.title, cents: offer.intl.price, kind: 'main', bump_id: null }], one_click: true };
+    const order = must(
+      await supabase
+        .from('orders')
+        .insert({
+          checkout_id: parent.checkout_id,
+          customer_id: parent.customer_id,
+          provider: 'stripe',
+          payment_method: 'card',
+          subtotal_cents: offer.price_cents,
+          discount_cents: 0,
+          total_cents: offer.price_cents,
+          tracking,
+          fx,
+          ip: parent.ip,
+          user_agent: parent.user_agent,
+          recovery_sent_at: new Date().toISOString(), // upsell não entra na recuperação
+          ...(await feeFieldsFor(await orgOfOrder(offer.root_id), [{ kind: 'main', price_cents: offer.price_cents }], offer.price_cents)),
+        })
+        .select('id, number, public_token')
+        .single(),
+    ) as { id: string; number: number; public_token: string };
+    await Promise.all([
+      supabase.from('order_items').insert({ order_id: order.id, kind: 'main', name: offer.title, price_cents: offer.price_cents, product_id: offer.offer_product_id }),
+      supabase.from('events').insert([
+        { checkout_id: parent.checkout_id, order_id: order.id, type: 'upsell_accepted', data: { upsell_id: offer.id, parent: offer.root_id, one_click: true } },
+        // sem lembretes de recuperação por WhatsApp para o upsell
+        { checkout_id: parent.checkout_id, order_id: order.id, type: 'wa_recovery', data: { attempt: 'upsell' } },
+        { checkout_id: parent.checkout_id, order_id: order.id, type: 'wa_recovery', data: { attempt: 'upsell' } },
+      ]),
+    ]);
+
+    let charge: { id: string; status: string; clientSecret: string | null };
+    try {
+      charge = await stripeProvider.chargeSavedCard({
+        orderId: order.id,
+        rootChargeId: root.provider_charge_id,
+        amountCents: offer.price_cents,
+        foreign: { currency: offer.intl.currency, amountCents: offer.intl.price },
+        description: `Pedido #${order.number} - ${offer.title}`,
+        email: parent.customer?.email ?? '',
+      });
+    } catch (e: any) {
+      const msg = String(e?.message ?? e);
+      await supabase.from('orders').update({ status: 'failed', error: msg.slice(0, 500) }).eq('id', order.id);
+      logger.warn({ orderId: order.id, err: msg }, 'Upsell internacional (1 clique) não cobrado');
+      // 402 = o banco recusou o cartão; outro erro = falha da Stripe (também nada cobrado)
+      throw new HttpError(402, intlDeclined(offer.intl.lang));
+    }
+    await supabase.from('orders').update({ provider_charge_id: charge.id, expires_at: new Date(Date.now() + 24 * 3600_000).toISOString() }).eq('id', order.id);
+    void dispatchTracking(order.id, 'sale.pending');
+    if (charge.status === 'succeeded' || charge.status === 'processing') {
+      await syncOrderWithProvider(order.id).catch(() => undefined); // aprovado: libera o acesso agora (o webhook confirma de novo)
+      return { token: order.public_token, status: 'paid' };
+    }
+    if (charge.status === 'requires_action' && charge.clientSecret) return { token: order.public_token, status: 'requires_action', client_secret: charge.clientSecret };
+    await supabase.from('orders').update({ status: 'failed', error: `Stripe: ${charge.status}` }).eq('id', order.id);
+    throw new HttpError(402, intlDeclined(offer.intl.lang));
+  } finally {
+    intlUpsellRunning.delete(key);
   }
 }
 
@@ -1263,6 +1407,8 @@ export async function stripeOptionFor(orgId: string | null | undefined, product:
     prices: { usd: p.price_usd_cents ?? null, eur: p.price_eur_cents ?? null },
     // chave publicável (pública por natureza): com ela o cartão é digitado no próprio checkout
     pk: st.publishableKey || null,
+    // produto com upsell internacional: os campos guardam o cartão para o upsell de 1 clique
+    saveCard: Boolean(st.publishableKey) && (await intlUpsellReady(p.id).catch(() => false)),
   };
 }
 

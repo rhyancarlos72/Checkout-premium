@@ -415,6 +415,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
   const stripeCard = useStripeCard({
     pk: stripeOption?.pk,
     active: method === 'stripe',
+    saveCard: Boolean(stripeOption?.saveCard),
     lang,
     amount: totalShown,
     currency: cur,
@@ -486,7 +487,7 @@ export function CheckoutView({ checkout, preview = false }: { checkout: PublicCh
     customer: { name: v.name, email: v.email, phone: phoneOut(v.phone) || null, document: method === 'card' || subOn ? digits(v.document ?? '') : null },
     payment_method: method,
     // Stripe: moeda e idioma escolhidos (o servidor recalcula o valor); embedded = cartão digitado aqui mesmo
-    ...(method === 'stripe' ? { currency: cur, lang, ...(stripeCard.enabled ? { embedded: true } : {}) } : {}),
+    ...(method === 'stripe' ? { currency: cur, lang, ...(stripeCard.enabled ? { embedded: true, ...(stripeOption?.saveCard ? { save_card: true } : {}) } : {}) } : {}),
     ...(efiCard && cardTokenRef.current ? { card: cardTokenRef.current } : {}),
     bump_ids: bumps,
     coupon_code: coupon?.code ?? null,

@@ -24,6 +24,8 @@ export interface CreateChargeInput {
   lang?: 'pt' | 'en' | 'es' | null;
   /** Stripe: checkout transparente (campos do cartão dentro do checkout) em vez da página da Stripe */
   embedded?: boolean;
+  /** Stripe transparente: guarda o cartão na Stripe (cliente + setup_future_usage) para o upsell de 1 clique */
+  saveCard?: boolean;
   /** venda de produtor: parte dele vai direto para o recebedor; a comissão fica com a Prime */
   split?: SplitSpec | null;
 }
