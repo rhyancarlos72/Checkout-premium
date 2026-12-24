@@ -3645,6 +3645,8 @@ describe('marketplace multiusuário', () => {
         Object.assign(q, { status: 'pending', step: 1, error: wa.REPLIED, audio_id: GER });
         await step();
         expect([q.step, myAudio().length - before.a, waVideoSent.length - before.v, mine().length - before.t]).toEqual([2, 1, 0, 0]);
+        const inMs = new Date(q.run_at).getTime() - Date.now(); // o vídeo vai 15 s depois do áudio
+        expect(inMs > 10_000 && inMs <= 15_000).toBe(true);
         await step();
         expect([q.step, q.status, waVideoSent.length - before.v, mine().length - before.t]).toEqual([3, 'pending', fail ? 0 : 1, 0]);
         if (!fail) expect(waVideoSent.at(-1)!.body).toMatchObject({ mediatype: 'video', mimetype: 'video/mp4', media: 'https://fake.supabase.co/v/ger.mp4', caption: 'Olha, Gabi' });

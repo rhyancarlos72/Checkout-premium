@@ -1120,7 +1120,7 @@ function WaVideo({ url, caption, onChange }: { url: string | null; caption: stri
       <div className="flex flex-wrap items-center gap-3">
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-zinc-800">Vídeo depois do áudio (opcional)</p>
-          <p className="text-xs text-zinc-500">Ordem: texto → áudio → vídeo → link. O vídeo é compactado aqui antes de subir (até 16 MB, limite do WhatsApp).</p>
+          <p className="text-xs text-zinc-500">Ordem: texto → áudio → vídeo (15 s depois) → mensagem com o link (20 s depois). O vídeo é compactado aqui antes de subir (até 16 MB, limite do WhatsApp).</p>
         </div>
         <input ref={ref} type="file" accept="video/*,.mp4,.mov,.m4v" aria-label="Vídeo da campanha" className="hidden" onChange={(e) => e.target.files?.[0] && void handle(e.target.files[0])} />
         <Button type="button" variant="secondary" disabled={Boolean(step)} onClick={() => ref.current?.click()}><Upload className="h-4 w-4" /> {url ? 'Trocar vídeo' : 'Enviar vídeo'}</Button>

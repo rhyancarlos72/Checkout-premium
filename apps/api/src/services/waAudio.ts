@@ -786,7 +786,7 @@ async function upsellStep(row: Row, cfg: WaAudioConfig, wa: WhatsAppConfig): Pro
     if (!r.ok && audio && row.instance) r = await sendWhatsAppAudio(row.phone, audio.file_url, wa); // o número da conversa caiu
     await logWa(row.order_id, `${tag}_audio`, r);
     // mesmo se o áudio falhar, manda o link (a pessoa já recebeu o "posso falar com você?"); mantém o "respondeu"
-    const wait = prod && cfg.upsellProduct.video_url ? 30_000 : 15_000; // dá tempo de ouvir antes do vídeo
+    const wait = 15_000; // 15 s depois do áudio vai o vídeo (se houver) ou o link
     return { status: 'pending', step: 2, run_at: Date.now() + wait, instance: r.ok ? (r.instance ?? row.instance) : row.instance, error: r.ok ? ((row as any).error ?? null) : `áudio: ${r.error}`, ...(r.ok ? {} : { audio_id: null }) };
   }
   // vídeo depois do áudio (só na campanha por produto); se falhar, o link vai mesmo assim
@@ -868,9 +868,11 @@ async function recoveryStep(row: Row, cfg: WaAudioConfig, wa: WhatsAppConfig): P
 
 let draining = false;
 /** Processa a fila: cada registro avança UM passo por vez (com trava: dois servidores nunca enviam o mesmo). */
-export async function processWaQueue(max = 10) {
+/** Devolve em quantos ms vence o próximo passo desta rodada (até 1 min), para ele sair na hora certa. */
+export async function processWaQueue(max = 10): Promise<number | undefined> {
   if (draining) return;
   draining = true;
+  let soon: number | undefined;
   try {
     const [cfg, wa] = await Promise.all([getWaAudioConfig(), getWhatsAppConfig()]);
     const now = Date.now();
@@ -909,6 +911,8 @@ export async function processWaQueue(max = 10) {
           ...(next.link_token !== undefined ? { link_token: next.link_token } : {}),
         })
         .eq('id', row.id);
+      const wait = next.status === 'pending' ? (next.run_at ?? Date.now()) - Date.now() : Infinity;
+      if (wait <= 60_000) soon = Math.max(0, Math.min(soon ?? wait, wait));
       // contato importado: a lista mostra se já recebeu (ou por que foi pulado)
       if (row.contact_id && row.kind === 'upsell' && !row.attempt && next.status !== 'pending') {
         await supabase
@@ -922,6 +926,7 @@ export async function processWaQueue(max = 10) {
   } finally {
     draining = false;
   }
+  return soon;
 }
 
 // ------------------------------------------------------------------ descadastro pela Evolution (mensagens recebidas)

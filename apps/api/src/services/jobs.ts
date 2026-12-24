@@ -232,7 +232,12 @@ export function startJobs() {
   setInterval(() => void runCoreJobs(), 60 * 1000).unref();
   setInterval(() => void runMarketingJobs(), 2 * 60 * 1000).unref();
   // fila dos áudios do WhatsApp: a cada 20 s (o áudio sai ~45 s depois do "posso falar com você?")
-  setInterval(() => void processWaQueue(), 20_000).unref();
+  // fila do WhatsApp: a cada 20 s, e também na hora exata do próximo passo (ex.: vídeo 15 s depois do áudio)
+  const drainWa = async (): Promise<void> => {
+    const wait = await processWaQueue();
+    if (wait !== undefined) setTimeout(() => void drainWa(), wait + 300).unref();
+  };
+  setInterval(() => void drainWa(), 20_000).unref();
   setTimeout(() => void runCoreJobs(), 15_000).unref();
   setTimeout(() => void runMarketingJobs(), 45_000).unref();
   logger.info('Jobs ativos: recuperação/entrega a cada 1 min, ofertas a cada 2 min');
