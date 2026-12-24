@@ -14,7 +14,10 @@ export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
 export interface Webhook {
   id: string;
   name: string;
-  preset: 'paytracking' | 'custom';
+  /** app: libera o acesso num app nosso (vai só o código do pedido, e o app confere aqui) */
+  preset: 'paytracking' | 'custom' | 'app';
+  /** só vendas com um destes produtos (vazio = todas) */
+  product_ids?: string[];
   url: string;
   token: string;
   secret: string;
@@ -74,7 +77,8 @@ export async function allWebhooks(): Promise<Webhook[]> {
 }
 
 export async function targetsFor(event: string) {
-  return (await allWebhooks()).filter((w) => w.active && (w.events as string[]).includes(event));
+  // chargeback conta como reembolso para o app (tira o acesso)
+  return (await allWebhooks()).filter((w) => w.active && ((w.events as string[]).includes(event) || (w.preset === 'app' && event === 'sale.chargeback' && w.events.includes('sale.refunded'))));
 }
 
 export const mask = (v: string) => (v ? `••••${v.slice(-4)}` : '');

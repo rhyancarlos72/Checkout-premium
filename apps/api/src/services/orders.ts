@@ -1,3 +1,4 @@
+import { appLink, isAppLink } from './appAccess.js';
 import { ensureMemberAccess, membersLink } from './members.js';
 import { foreignTotals, isCurrency, toForeign, type Cur } from './currency.js';
 import { assertCanSell, isOwnerOrg, orgInfo, orgOfOrder, runAsOrg, withOrderOrg } from '../lib/tenant.js';
@@ -650,7 +651,7 @@ export async function deliveryItems(orderId: string): Promise<DeliveryItem[]> {
       items.push({ name: it.name, url: membersLink((ord as any).public_token), note: p?.delivery_note ?? null, image: p?.image_url ?? null, kind: it.kind });
       continue;
     }
-    if (p?.delivery_type === 'link') url = p.delivery_url ?? null;
+    if (p?.delivery_type === 'link') url = isAppLink(p.delivery_url) ? appLink(p.delivery_url, (ord as any)?.public_token ?? '') : (p.delivery_url ?? null);
     if (p?.delivery_type === 'file' && p.delivery_url) {
       const { data: s } = await supabase.storage.from('deliverables').createSignedUrl(p.delivery_url, 60 * 60 * 24 * 7);
       url = s?.signedUrl ?? null;

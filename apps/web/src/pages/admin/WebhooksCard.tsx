@@ -8,7 +8,7 @@ import { dateTime } from '@/lib/format';
 interface WebhookRow {
   id: string;
   name: string;
-  preset: 'paytracking' | 'custom';
+  preset: 'paytracking' | 'custom' | 'app';
   url: string;
   events: string[];
   active: boolean;
@@ -79,14 +79,16 @@ export function WebhooksCard({ toast }: { toast: Toast }) {
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="font-semibold text-zinc-900">{w.name}</p>
                   {w.preset === 'paytracking' && <Badge tone="on">PayTracking</Badge>}
+                  {w.preset === 'app' && <Badge tone="on">Libera acesso no app</Badge>}
                   {w.fromEnv && <Badge tone="off">variáveis de ambiente</Badge>}
                   {!w.active && <Badge tone="off">pausado</Badge>}
                 </div>
                 <p className="mt-0.5 truncate font-mono text-xs text-zinc-500">{w.url}</p>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {w.events.map((e) => <span key={e} className="rounded-md bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600">{EVENT_LABEL[e] ?? e}</span>)}
+                  {w.preset === 'app' ? <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700">só o produto do app · conferido no checkout</span> : <>
                   <span className="rounded-md bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600">token {w.token_hint || '—'}</span>
-                  <span className={cn('rounded-md px-1.5 py-0.5 text-[11px] font-medium', w.has_secret ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700')}>{w.has_secret ? 'assinatura HMAC ativa' : 'sem segredo de assinatura'}</span>
+                  <span className={cn('rounded-md px-1.5 py-0.5 text-[11px] font-medium', w.has_secret ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700')}>{w.has_secret ? 'assinatura HMAC ativa' : 'sem segredo de assinatura'}</span></>}
                 </div>
                 {w.last && (
                   <p className={cn('mt-2 flex items-center gap-1.5 text-xs', w.last.ok ? 'text-emerald-700' : 'text-red-600')}>

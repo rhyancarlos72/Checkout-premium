@@ -1,3 +1,4 @@
+import { appLink, isAppLink } from './appAccess.js';
 import crypto from 'node:crypto';
 import { env } from '../config/env.js';
 import { z } from 'zod';
@@ -212,7 +213,7 @@ export async function memberHome(customerId: string) {
   const bumpOffers = (await memberBumpOffers(customerId, owned).catch(() => [])).filter((b) => !shown.has(b.id));
   if (!extras.length && bumpOffers.length) offers = { title: 'Ofertas exclusivas para você', subtitle: 'Adicione à sua compra com preço especial de cliente' };
   if (club && !extras.length && !renew.length && !bumpOffers.length) offers = { title: 'Leve também', subtitle: 'Todos os materiais da nossa biblioteca: atividades, concursos, mapas mentais e mais' };
-  const purchases = await memberPurchases(owned).catch(() => []);
+  const purchases = await memberPurchases(owned, customerId).catch(() => []);
   return { customer, courses, purchases, extras: [...renew, ...(club ? [club] : []), ...rest, ...bumpOffers], offers };
 }
 
@@ -221,14 +222,21 @@ export async function memberHome(customerId: string) {
  * Produtos comprados que não têm área de membros (entrega por link ou arquivo): aparecem em "Meus produtos"
  * com o botão "Acessar". Arquivo privado vira link temporário (6 h). Itens sem entrega (ex.: "Atualizações") ficam de fora.
  */
-export async function memberPurchases(owned: Set<string>) {
+export async function memberPurchases(owned: Set<string>, customerId?: string) {
   const ids = [...owned];
   if (!ids.length) return [];
   const { data } = await supabase.from('products').select('id, name, description, image_url, delivery_type, delivery_url, members_enabled').in('id', ids);
   const list = ((data ?? []) as any[]).filter((p) => !p.members_enabled && p.delivery_url && (p.delivery_type === 'link' || p.delivery_type === 'file'));
+  // produto entregue num app: o link leva o código do último pedido pago dele
+  const appToken = new Map<string, string>();
+  if (customerId && list.some((p) => isAppLink(p.delivery_url))) {
+    const { data: os } = await supabase.from('orders').select('public_token, paid_at, items:order_items(product_id)').eq('customer_id', customerId).eq('status', 'paid').order('paid_at', { ascending: true });
+    for (const o of (os ?? []) as any[]) for (const i of o.items ?? []) if (i.product_id) appToken.set(i.product_id, o.public_token);
+  }
   const out = await Promise.all(
     list.map(async (p) => {
       let url: string | null = p.delivery_url;
+      if (isAppLink(url)) url = appToken.has(p.id) ? appLink(p.delivery_url, appToken.get(p.id)!) : null;
       if (p.delivery_type === 'file') {
         const { data: s } = await supabase.storage.from('deliverables').createSignedUrl(p.delivery_url, 6 * 3600).catch(() => ({ data: null }) as any);
         url = s?.signedUrl ?? null;

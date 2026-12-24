@@ -22,6 +22,7 @@ const evoCalls: string[] = [];
 const waAudioSent: { instance: string; body: any }[] = []; // áudios enviados (mensagem de voz)
 const waVideoSent: { instance: string; body: any }[] = [];
 let waVideoFail = false;
+const appCalls: any[] = [];
 const evoHooks: Record<string, any> = {}; // webhook configurado em cada instância
 let ptStatus = 200; // simula a PayTracking recusando (ex.: 403 por alguns minutos)
 // Efí API de Cobranças simulada (cartão)
@@ -190,6 +191,7 @@ const fake = http.createServer((req, res) => {
       waAudioSent.push({ instance: decodeURIComponent(req.url!.split('/').pop()!), body });
       return json(201, { key: { id: 'a' } });
     }
+    if (req.url === '/app-gerador') return appCalls.push(body), json(200, { status: 'liberado' });
     if (req.url!.startsWith('/evo/message/sendMedia/')) {
       if (evoDown || waVideoFail) return json(500, { error: 'falhou' });
       waVideoSent.push({ instance: decodeURIComponent(req.url!.split('/').pop()!), body });
@@ -3722,6 +3724,43 @@ describe('marketplace multiusuário', () => {
       db.checkout_bumps = db.checkout_bumps.filter((x) => x.bump_id !== B3);
       db.order_bumps = db.order_bumps.filter((x) => x.id !== B3);
       db.checkouts = db.checkouts.filter((x) => x.id !== CK2 && x.id !== CK3);
+    }
+  });
+  it('produto entregue num app (Gerador): link só do comprador, aviso só do produto, app confere o pedido; reembolso também avisa', async () => {
+    const { deliveryItems, dispatchTracking } = await import('./services/orders.js');
+    const { memberPurchases } = await import('./services/members.js');
+    const P1 = '00000000-0000-4000-8000-000000000001', P2 = '00000000-0000-4000-8000-000000000002';
+    const prod = db.products.find((p) => p.id === P2)!;
+    const keep = prod.delivery_url;
+    prod.delivery_url = 'https://app.exemplo.com/acesso.php?p={pedido}';
+    const made = await as('owner', 'POST', '/api/admin/webhooks', { name: 'Gerador', preset: 'app', url: `${ext}/app-gerador`, product_ids: [P2], events: ['sale.approved', 'sale.refunded'], active: true });
+    expect(made.status).toBe(201);
+    const mk = async (email: string, phone: string, bumps: string[]) => {
+      const r = await fetch(`${base}/api/public/orders`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '187.66.9.7' }, body: JSON.stringify({ checkout_slug: '8931442', customer: { name: 'Nina App', email, phone }, bump_ids: bumps, tracking: {} }) }).then((x) => x.json());
+      return db.orders.find((x) => x.public_token === r.token)!;
+    };
+    try {
+      const o = await mk('nina.app@x.com', '11987650071', ['00000000-0000-4000-8000-0000000000b1']); // com o bump do app
+      const other = await mk('sem.app@x.com', '11987650072', []);
+      const seen = (await api('GET', `/api/public/app-access/${o.public_token}`)).body;
+      expect(seen).toEqual({ order_id: o.id, status: 'pending', paid_at: null, products: [1002], name: 'Nina App', email: 'nina.app@x.com' });
+      Object.assign(o, { status: 'paid', paid_at: new Date().toISOString() });
+      other.status = 'paid';
+      expect((await api('GET', `/api/public/app-access/${o.public_token}`)).body.status).toBe('paid');
+      expect((await api('GET', `/api/public/app-access/${other.public_token}`)).status).toBe(404); // não comprou o produto do app
+      // aviso: só a venda do produto, só com o código do pedido
+      await dispatchTracking(o.id, 'sale.approved');
+      await dispatchTracking(other.id, 'sale.approved');
+      await dispatchTracking(o.id, 'sale.refunded');
+      await dispatchTracking(o.id, 'sale.chargeback');
+      expect(appCalls).toEqual(['sale.approved', 'sale.refunded', 'sale.chargeback'].map((event) => ({ event, order_token: o.public_token })));
+      // link do comprador na entrega e na área de membros
+      const link = `https://app.exemplo.com/acesso.php?p=${o.public_token}`;
+      expect((await deliveryItems(o.id)).map((d) => d.url)).toEqual(expect.arrayContaining([link, 'https://drive.google.com/main']));
+      expect((await memberPurchases(new Set([P1, P2]), o.customer_id)).find((p) => p.id === P2)!.url).toBe(link);
+    } finally {
+      prod.delivery_url = keep;
+      await as('owner', 'DELETE', `/api/admin/webhooks/${made.body.id}`);
     }
   });
   it('áudio certo em cada etapa: o escolhido é sempre usado; pausado não é trocado por outro', async () => {

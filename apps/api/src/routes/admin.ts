@@ -1905,7 +1905,8 @@ adminRouter.get('/whatsapp/preview', async (_req, res) => {
 // ------------------------------------------------------------------ webhooks de saída (PayTracking e outros)
 const webhookInput = z.object({
   name: z.string().trim().min(2, 'Dê um nome ao webhook').max(60),
-  preset: z.enum(['paytracking', 'custom']).default('custom'),
+  preset: z.enum(['paytracking', 'custom', 'app']).default('custom'),
+  product_ids: z.array(z.string().uuid()).max(50).optional(),
   url: z
     .string()
     .trim()
@@ -1938,7 +1939,7 @@ adminRouter.post('/webhooks', async (req, res) => {
   const input = webhookInput.parse(req.body);
   const items = await listWebhooks();
   if (items.length >= 20) throw new HttpError(400, 'Limite de 20 webhooks');
-  const w: Webhook = { id: newWebhookId(), name: input.name, preset: input.preset, url: input.url, token: input.token ?? '', secret: input.secret ?? '', events: input.events, active: input.active, created_at: new Date().toISOString() };
+  const w: Webhook = { id: newWebhookId(), name: input.name, preset: input.preset, url: input.url, token: input.token ?? '', secret: input.secret ?? '', events: input.events, active: input.active, ...(input.product_ids ? { product_ids: input.product_ids } : {}), created_at: new Date().toISOString() };
   await saveWebhooks([...items, w]);
   res.status(201).json({ id: w.id });
 });
@@ -1958,6 +1959,7 @@ adminRouter.put('/webhooks/:id', async (req, res) => {
     url: input.url,
     events: input.events,
     active: input.active,
+    ...(input.product_ids ? { product_ids: input.product_ids } : {}),
     token: input.token ? input.token : cur.token,
     secret: input.clear_secret ? '' : input.secret ? input.secret : cur.secret,
   };

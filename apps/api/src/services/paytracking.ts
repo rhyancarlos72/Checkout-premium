@@ -32,6 +32,7 @@ export interface OrderForTracking {
   ip: string | null;
   user_agent: string | null;
   tracking: Record<string, any>;
+  public_token?: string | null;
   checkout_slug: string | null;
   customer_id?: string | null;
   customer: { name: string; email: string; phone: string | null; document: string | null } | null;
@@ -250,12 +251,15 @@ const txt = (v: unknown): string => (v == null ? '' : typeof v === 'string' ? v 
 /** Envia o evento da venda para todos os webhooks ativos inscritos nele (PayTracking e outros). */
 export async function sendPayTracking(order: OrderForTracking, event: PayTrackingEvent, opts: { onlyWebhookId?: string; attempt?: number } = {}): Promise<boolean> {
   try {
-    const targets = (await targetsFor(event)).filter((w) => !opts.onlyWebhookId || w.id === opts.onlyWebhookId);
+    const targets = (await targetsFor(event)).filter((w) => !opts.onlyWebhookId || w.id === opts.onlyWebhookId)
+      // webhook de produtos específicos: não recebe as outras vendas
+      .filter((w) => !w.product_ids?.length || order.items.some((i) => i.product_id && w.product_ids!.includes(i.product_id)));
     if (!targets.length) return false;
     const payload = buildPayload(order, event);
     const results = await Promise.all(
       targets.map(async (w) => {
-        const r = await transmit(w, payload);
+        // app: nenhum dado do cliente no aviso, só o código do pedido (o app busca o resto no checkout)
+        const r = await transmit(w, w.preset === 'app' ? { event, order_token: order.public_token } : payload);
         const message = r.ok
           ? r.json?.duplicate
             ? 'duplicado (já recebido)'

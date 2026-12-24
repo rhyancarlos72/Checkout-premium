@@ -76,7 +76,7 @@ export async function syncClubAuto() {
   for (const p of ((prods ?? []) as any[]).filter((x) => x.id !== club && !x.club).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))) {
     const sectionId = map.sections[p.category_id];
     if (!sectionId) continue;
-    if (p.delivery_type !== 'link' || !isHttp(p.delivery_url)) {
+    if (p.delivery_type !== 'link' || !isHttp(p.delivery_url) || String(p.delivery_url).includes('{pedido}')) {
       result.skipped.push(p.name); // sem link: entra quando o link for cadastrado
       continue;
     }

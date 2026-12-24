@@ -1,3 +1,4 @@
+import { appOrder } from '../services/appAccess.js';
 import { stripeConfig } from '../services/gateways.js';
 import crypto from 'node:crypto';
 import express, { Router } from 'express';
@@ -302,6 +303,15 @@ export async function publicOrder(token: string) {
     _id: o.id,
   };
 }
+
+/** O app (ex.: Gerador de Etiquetas) confere aqui se o pedido está pago antes de liberar o acesso. */
+const appLimiter = rl(60 * 1000, 300, ipOf);
+publicRouter.get('/app-access/:token', appLimiter, async (req, res) => {
+  const o = await appOrder(tokenSchema.parse(String(req.params.token)));
+  if (!o) throw new HttpError(404, 'Pedido não encontrado');
+  res.set('Cache-Control', 'no-store');
+  res.json(o);
+});
 
 publicRouter.get('/orders/:token', pollLimiter, async (req, res) => {
   const { _id, ...o } = await publicOrder(tokenSchema.parse(String(req.params.token)));

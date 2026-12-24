@@ -316,7 +316,7 @@ function ProductForm({ product, onClose, onSave }: { product: Product | null; on
             <p className="mt-1">Depois de salvar, monte o curso (seções, módulos e aulas) na aba <a href="/admin/area-de-membros" className="font-semibold underline">Área de membros</a>. Na compra, o cliente recebe no e-mail e no WhatsApp o login (e-mail dele) e uma senha gerada na hora.</p>
           </div>
         )}
-        {type === 'link' && <Field label="Link de acesso" hint="Enviado por e-mail e mostrado após o pagamento"><Input {...register('delivery_url')} type="url" placeholder="https://" /></Field>}
+        {type === 'link' && <Field label="Link de acesso" hint="Enviado por e-mail e mostrado após o pagamento. {pedido} no link vira o código da compra (libera o acesso no seu app)."><Input {...register('delivery_url')} type="url" placeholder="https://" /></Field>}
         {type === 'file' && (
           <Controller control={control} name="delivery_url" render={({ field }) => <ImageUpload label="Arquivo do produto (privado, link temporário de 7 dias)" bucket="deliverables" accept="*/*" value={field.value} onChange={field.onChange} />} />
         )}
