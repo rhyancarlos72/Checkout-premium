@@ -336,6 +336,7 @@ function HomePage() {
       )}
       <main id="conteudo" className={cn('relative z-10 mx-auto max-w-[1600px] pb-24', featured && '-mt-16 sm:-mt-28')}>
         {tabs.length > 0 && <TabBar tabs={tabs} current={current} onPick={pick} />}
+        {!current && data.extras.filter((x) => x.featured && x.bump_id).slice(0, 1).map((x) => <FeaturedOffer key={x.id} item={x} />)}
         {!current && purchases.length > 0 && (
           <Row title="Meus produtos" count={`${purchases.length} ${purchases.length === 1 ? 'produto' : 'produtos'}`} accent="bg-emerald-400">
             {purchases.map((p) => <PurchaseCard key={p.id} item={p} />)}
@@ -356,7 +357,7 @@ function HomePage() {
             ))}
           </div>
         ))}
-        {!current && data.extras.length > 0 && <ExtrasRow extras={data.extras} title={data.offers?.title} subtitle={data.offers?.subtitle} />}
+        {!current && data.extras.some((x) => !x.featured) && <ExtrasRow extras={data.extras.filter((x) => !x.featured)} title={data.offers?.title} subtitle={data.offers?.subtitle} />}
       </main>
     </>
   );
@@ -506,6 +507,42 @@ function PurchaseCard({ item }: { item: Purchase }) {
 }
 
 const brl = (c: number) => (c / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+/** Oferta de cliente em destaque (ex.: Gerador de Etiquetas): card grande no topo, compra a 1 clique com Pix. */
+function FeaturedOffer({ item }: { item: Extra }) {
+  const navigate = useNavigate();
+  const buy = useMutation({
+    mutationFn: () => membersApi.post<{ token: string }>(`/offers/${item.bump_id}/buy`),
+    onSuccess: (r) => navigate(`/pedido/${r.token}`),
+  });
+  const off = item.compare_cents && item.price_cents ? Math.round((1 - item.price_cents / item.compare_cents) * 100) : 0;
+  return (
+    <section className="mx-4 mt-6 sm:mx-10">
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-amber-400/20 via-[#14120a] to-black p-[1px] shadow-2xl shadow-amber-500/10">
+        <div className="grid items-center gap-5 rounded-3xl bg-gradient-to-br from-[#1a1508] to-[#0a0a0a] p-5 sm:grid-cols-[minmax(0,260px)_1fr] sm:gap-8 sm:p-7">
+          <div className="relative mx-auto w-full max-w-[260px] overflow-hidden rounded-2xl bg-white/5 ring-1 ring-white/10">
+            {item.cover_url ? <img src={item.cover_url} alt="" className="aspect-square w-full object-cover" /> : <div className="flex aspect-square items-center justify-center px-4 text-center text-xl font-black uppercase">{item.name}</div>}
+            {off > 0 && <span className="absolute right-2 top-2 rounded-full bg-red-500 px-2.5 py-1 text-xs font-black text-white shadow">-{off}%</span>}
+          </div>
+          <div className="text-center sm:text-left">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-400 px-3 py-1 text-[11px] font-black uppercase tracking-wider text-black"><Sparkles className="h-3.5 w-3.5" /> {item.badge || 'Só para clientes'}</span>
+            <h2 className="mt-3 text-[24px] font-extrabold leading-tight tracking-tight sm:text-[30px]">{item.name}</h2>
+            {item.description && <p className="mt-2 text-[15px] leading-relaxed text-white/70">{item.description}</p>}
+            <p className="mt-4 flex items-baseline justify-center gap-2 sm:justify-start">
+              {item.compare_cents ? <span className="text-base text-white/40 line-through">{brl(item.compare_cents)}</span> : null}
+              <span className="text-[34px] font-black leading-none text-amber-300">{brl(item.price_cents ?? 0)}</span>
+            </p>
+            <button type="button" disabled={buy.isPending} onClick={() => buy.mutate()} className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 to-amber-500 px-6 py-4 text-[16px] font-extrabold text-black shadow-lg shadow-amber-500/25 transition hover:brightness-110 active:scale-[.98] disabled:opacity-70 sm:w-auto">
+              <Sparkles className="h-4 w-4" /> {buy.isPending ? 'Gerando Pix…' : 'Quero com Pix agora'}
+            </button>
+            <p className="mt-2 text-xs text-white/45">Preço especial só para quem já é cliente · acesso na hora</p>
+            {buy.error && <p className="mt-2 rounded-lg bg-red-500/15 px-3 py-2 text-sm text-red-200">{buy.error instanceof ApiError ? buy.error.message : 'Não foi possível gerar o Pix. Tente de novo.'}</p>}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
 
 function ExtrasRow({ extras, title, subtitle }: { extras: Extra[]; title?: string; subtitle?: string }) {
   const navigate = useNavigate();

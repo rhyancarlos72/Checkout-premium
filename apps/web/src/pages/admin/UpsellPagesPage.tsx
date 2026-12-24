@@ -40,8 +40,8 @@ interface Page {
   checkout: { slug: string; name: string } | null;
   stats?: { views: number; clicks: number; orders: number; paid: number; revenue_cents: number };
 }
-interface Design { template: 'classic' | 'spotlight'; bg_url: string | null; logo_url: string | null; marquee: string | null; price_note: string | null }
-const DESIGN0: Design = { template: 'classic', bg_url: null, logo_url: null, marquee: '', price_note: '' };
+interface Design { template: 'classic' | 'spotlight'; bg_url: string | null; logo_url: string | null; marquee: string | null; price_note: string | null; steps?: string[]; faq?: { q: string; a: string }[] }
+const DESIGN0: Design = { template: 'classic', bg_url: null, logo_url: null, marquee: '', price_note: '', steps: [], faq: [] };
 interface CheckoutOpt { id: string; slug: string; name: string; product: string | null; club: boolean }
 interface Data { ready: boolean; vsl_ready?: boolean; design_ready?: boolean; sql_hint: string | null; pages: Page[]; checkouts: CheckoutOpt[] }
 type Form = Omit<Page, 'id' | 'url' | 'checkout' | 'stats' | 'design'> & { design: Design };
@@ -231,7 +231,11 @@ function Editor({ initial, id, checkouts, onClose, onSaved }: { initial: Form; i
   const [err, setErr] = useState<string | null>(null);
   const set = (p: Partial<Form>) => setF((x) => ({ ...x, ...p }));
   const save = useMutation({
-    mutationFn: () => (id ? adminApi.put(`/upsell-pages/${id}`, f) : adminApi.post('/upsell-pages', f)),
+    mutationFn: () => {
+      // só perguntas completas (pergunta e resposta) vão para o servidor
+      const body = { ...f, design: { ...f.design, faq: (f.design.faq ?? []).filter((x) => x.q.trim().length >= 2 && x.a.trim().length >= 2) } };
+      return id ? adminApi.put(`/upsell-pages/${id}`, body) : adminApi.post('/upsell-pages', body);
+    },
     onSuccess: onSaved,
     onError: (e) => setErr(e instanceof ApiError ? e.message : 'Erro ao salvar'),
   });
@@ -327,6 +331,40 @@ function Editor({ initial, id, checkouts, onClose, onSaved }: { initial: Form; i
                 }} />
               ))}
             </div>
+          </div>
+          {/* como funciona (até 4 passos) */}
+          <div>
+            <p className="mb-1.5 text-sm font-medium text-gray-700">Como funciona (até 4 passos, opcionais)</p>
+            <div className="grid gap-2">
+              {[...(f.design.steps ?? []), '', '', '', ''].slice(0, 4).map((st, i) => (
+                <Input key={i} value={st} maxLength={140} placeholder={['Digite o nome da criança', 'Coloque a imagem do tema', 'Baixe a folha pronta e imprima', ''][i]} onChange={(e) => {
+                  const next = [...(f.design.steps ?? []), '', '', '', ''].slice(0, 4);
+                  next[i] = e.target.value;
+                  set({ design: { ...f.design, steps: next.filter((x) => x.trim()) } });
+                }} />
+              ))}
+            </div>
+          </div>
+          {/* perguntas frequentes (até 6) */}
+          <div>
+            <p className="mb-1.5 text-sm font-medium text-gray-700">Perguntas frequentes (até 6, opcionais)</p>
+            <div className="grid gap-3">
+              {[...(f.design.faq ?? []), { q: '', a: '' }].slice(0, 6).map((it, i) => (
+                <div key={i} className="grid gap-1.5 rounded-lg border border-zinc-200 p-2.5">
+                  <Input value={it.q} maxLength={140} placeholder="Pergunta" onChange={(e) => {
+                    const next = [...(f.design.faq ?? []), { q: '', a: '' }].slice(0, 6);
+                    next[i] = { ...next[i], q: e.target.value };
+                    set({ design: { ...f.design, faq: next.filter((x) => x.q.trim() || x.a.trim()) } });
+                  }} />
+                  <Textarea rows={2} value={it.a} maxLength={400} placeholder="Resposta" onChange={(e) => {
+                    const next = [...(f.design.faq ?? []), { q: '', a: '' }].slice(0, 6);
+                    next[i] = { ...next[i], a: e.target.value };
+                    set({ design: { ...f.design, faq: next.filter((x) => x.q.trim() || x.a.trim()) } });
+                  }} />
+                </div>
+              ))}
+            </div>
+            <p className="mt-1 text-xs text-zinc-500">Pergunta sem resposta (ou o contrário) não é salva.</p>
           </div>
           <Field label="Texto do “não quero”" hint="Aparece embaixo do botão para quem veio de uma compra; leva ao acesso do material comprado."><Input value={f.decline_text} onChange={(e) => set({ decline_text: e.target.value })} maxLength={80} /></Field>
           <Field label="Garantia (opcional)"><Input value={f.guarantee ?? ''} onChange={(e) => set({ guarantee: e.target.value })} maxLength={200} placeholder="7 dias de garantia: não gostou, devolvemos seu dinheiro." /></Field>

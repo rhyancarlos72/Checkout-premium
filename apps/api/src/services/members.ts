@@ -253,6 +253,8 @@ export interface MemberBumpOffer {
   compare_cents: number | null;
   bump_id: string; // qual order bump define o preço (a compra confere de novo no servidor)
   slug: string; // checkout do produto oferecido (o pedido nasce nele, com o preço do bump)
+  /** destaque escolhido no painel: a área mostra um card grande no topo */
+  featured?: boolean;
 }
 
 /**
@@ -318,6 +320,7 @@ export async function memberBumpOffers(customerId: string, owned?: Set<string>):
       compare_cents: compare && compare > price ? compare : null,
       bump_id: b.id as string,
       slug: ck.slug as string,
+      ...(isHl ? { featured: true } : {}),
     });
     if (out.length >= 8) break;
   }

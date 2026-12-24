@@ -29,7 +29,7 @@ interface Offer {
   video_ratio: '16:9' | '9:16' | '1:1' | '4:5';
   accent_color: string;
   /** modelo: "classic" (atual) ou "spotlight" (faixa animada, foto de fundo, logo, preço em destaque) */
-  design?: { template: 'classic' | 'spotlight'; bg_url: string | null; logo_url: string | null; marquee: string | null; price_note: string | null };
+  design?: { template: 'classic' | 'spotlight'; bg_url: string | null; logo_url: string | null; marquee: string | null; price_note: string | null; steps?: string[]; faq?: { q: string; a: string }[] };
   checkout: {
     slug: string;
     price_cents: number;
@@ -174,8 +174,11 @@ function Highlight({ text, accent }: { text: string; accent: string }) {
 }
 const until = (d: Discount) => new Date(d.until).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(',', ' às');
 
-/** Benefícios, garantia e loja (iguais nos dois modelos). */
-function Extras({ offer }: { offer: Offer }) {
+/** Benefícios, "como funciona", perguntas, garantia, botão final e loja (iguais nos dois modelos). */
+function Extras({ offer, cta }: { offer: Offer; cta?: { show: boolean; open: () => void; label: ReactNode } }) {
+  const steps = offer.design?.steps ?? [];
+  const faq = offer.design?.faq ?? [];
+  const onAccent = contrastText(offer.accent_color);
   return (
     <>
       {offer.bullets.length > 0 && (
@@ -187,7 +190,44 @@ function Extras({ offer }: { offer: Offer }) {
           ))}
         </ul>
       )}
+      {steps.length > 0 && (
+        <section className="mt-12 w-full max-w-[540px] text-left">
+          <h2 className="text-center text-[20px] font-extrabold sm:text-2xl">Como funciona</h2>
+          <ol className="mt-5 grid gap-3">
+            {steps.map((st, i) => (
+              <li key={i} className="flex items-center gap-4 rounded-2xl bg-white/[.05] p-4 ring-1 ring-white/[.08]">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-lg font-black" style={{ background: offer.accent_color, color: onAccent }}>{i + 1}</span>
+                <span className="text-[15px] font-medium leading-snug">{st}</span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
       {offer.guarantee && <p className="mt-6 flex max-w-[540px] items-center gap-2.5 text-left text-sm text-white/65"><ShieldCheck className="h-6 w-6 shrink-0" style={{ color: offer.accent_color }} /> {offer.guarantee}</p>}
+      {faq.length > 0 && (
+        <section className="mt-12 w-full max-w-[540px] text-left">
+          <h2 className="text-center text-[20px] font-extrabold sm:text-2xl">Perguntas frequentes</h2>
+          <div className="mt-5 grid gap-2.5">
+            {faq.map((f, i) => (
+              <details key={i} className="group rounded-xl bg-white/[.05] px-4 py-3 ring-1 ring-white/[.08]">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-[15px] font-semibold">
+                  {f.q} <span className="text-xl leading-none transition group-open:rotate-45" style={{ color: offer.accent_color }}>+</span>
+                </summary>
+                <p className="mt-2 text-sm leading-relaxed text-white/70">{f.a}</p>
+              </details>
+            ))}
+          </div>
+        </section>
+      )}
+      {/* botão de novo no fim (quem leu tudo não precisa voltar para o topo) */}
+      {cta?.show && (steps.length > 0 || faq.length > 0) && (
+        <div className="mt-10 w-full max-w-[480px]">
+          <button type="button" onClick={cta.open} className="animate-offer-cta w-full rounded-2xl px-6 py-[18px] text-[18px] font-black uppercase tracking-wide shadow-[0_14px_36px_-10px_var(--accent)] transition hover:brightness-110 active:scale-[.98]" style={{ background: offer.accent_color, color: onAccent }}>
+            {offer.cta_text}
+          </button>
+          <p className="mt-2.5 text-sm text-white/70">{cta.label}</p>
+        </div>
+      )}
       {offer.checkout.store.name && <p className="mt-10 text-xs text-white/30">{offer.checkout.store.name}{offer.checkout.store.document ? ` · ${offer.checkout.store.document}` : ''}</p>}
     </>
   );
@@ -231,7 +271,7 @@ function Classic({ offer, price, normal, discount, club, showButton, openSheet, 
           <p className="mt-6 animate-pulse text-sm font-medium text-white/60">Assista ao vídeo: o botão para entrar aparece logo abaixo.</p>
         )}
         {decline && <a href={decline} className="mt-5 text-sm text-white/45 underline underline-offset-4 transition hover:text-white/80">{offer.decline_text}</a>}
-        <Extras offer={offer} />
+        <Extras offer={offer} cta={{ show: showButton, open: openSheet, label: discount ? <>De <span className="line-through">{brl(normal)}</span> por <b className="text-white">{brl(price)}</b></> : <>Por apenas <b className="text-white">{brl(price)}</b></> }} />
       </main>
     </>
   );
@@ -301,7 +341,7 @@ function Spotlight({ offer, price, normal, discount, club, showButton, openSheet
             <p className="mt-6 animate-pulse text-sm font-medium text-white/60">Assista ao vídeo: o botão para entrar aparece logo abaixo.</p>
           )}
           {decline && <a href={decline} className="mt-5 text-sm text-white/45 underline underline-offset-4 transition hover:text-white/80">{offer.decline_text}</a>}
-          <Extras offer={offer} />
+          <Extras offer={offer} cta={{ show: showButton, open: openSheet, label: discount ? <>De <span className="line-through">{brl(normal)}</span> por <b className="text-white">{brl(price)}</b></> : <>Por apenas <b className="text-white">{brl(price)}</b></> }} />
         </main>
       </div>
     </>

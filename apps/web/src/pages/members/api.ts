@@ -77,6 +77,8 @@ export interface Extra {
   compare_cents?: number | null;
   /** oferta adicional (order bump não levado): compra a 1 clique com Pix, sem passar pelo checkout */
   bump_id?: string | null;
+  /** destaque (painel → Oferta de cliente em destaque): card grande no topo da área */
+  featured?: boolean;
 }
 /** Produto comprado entregue por link/arquivo ("Meus produtos") */
 export interface Purchase {

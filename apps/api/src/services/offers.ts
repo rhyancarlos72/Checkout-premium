@@ -50,6 +50,10 @@ export const offerSchema = z.object({
       logo_url: httpsUrl,
       marquee: z.string().trim().max(120).nullable().optional().transform((v) => v || null),
       price_note: z.string().trim().max(140).nullable().optional().transform((v) => v || null),
+      /** "Como funciona": passos numerados (até 4) */
+      steps: z.array(z.string().trim().min(1).max(140)).max(4).default([]),
+      /** perguntas frequentes (até 6) */
+      faq: z.array(z.object({ q: z.string().trim().min(2).max(140), a: z.string().trim().min(2).max(400) })).max(6).default([]),
     })
     .prefault({}),
 });
@@ -95,7 +99,7 @@ export function publicOffer(p: any) {
     decline_text: p.decline_text || 'Não quero, obrigado',
     video_ratio: p.video_ratio || '16:9',
     accent_color: p.accent_color || '#f97316',
-    design: { template: p.design?.template === 'spotlight' ? 'spotlight' : 'classic', bg_url: p.design?.bg_url ?? null, logo_url: p.design?.logo_url ?? null, marquee: p.design?.marquee ?? null, price_note: p.design?.price_note ?? null },
+    design: { template: p.design?.template === 'spotlight' ? 'spotlight' : 'classic', bg_url: p.design?.bg_url ?? null, logo_url: p.design?.logo_url ?? null, marquee: p.design?.marquee ?? null, price_note: p.design?.price_note ?? null, steps: Array.isArray(p.design?.steps) ? p.design.steps : [], faq: Array.isArray(p.design?.faq) ? p.design.faq : [] },
   };
 }
 
