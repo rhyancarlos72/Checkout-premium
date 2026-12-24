@@ -273,9 +273,12 @@ export async function memberBumpOffers(customerId: string, owned?: Set<string>):
     .from('checkouts')
     .select('id, product_id, checkout_bumps(sort, bump:order_bumps(*, product:products(*)))')
     .in('id', checkoutIds);
+  const hl = (await getMembersConfig().catch(() => null))?.highlight;
+  // destaque com link (vendido no site do app): o card continua mesmo com o order bump pausado no checkout
+  const linked = (b: any) => Boolean(hl?.product_id && hl.cta_url && b.product_id === hl.product_id);
   const candidates: any[] = [];
   for (const ck of (cks ?? []) as any[]) {
-    const rows = ((ck.checkout_bumps ?? []) as any[]).filter((r) => r?.bump?.active).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0));
+    const rows = ((ck.checkout_bumps ?? []) as any[]).filter((r) => r?.bump && (r.bump.active || linked(r.bump))).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0));
     for (const r of rows) {
       const b = r.bump;
       const p = b.product;
@@ -297,7 +300,6 @@ export async function memberBumpOffers(customerId: string, owned?: Set<string>):
   const checkoutOf = new Map<string, any>();
   for (const c of (own ?? []) as any[]) if (!checkoutOf.has(c.product_id)) checkoutOf.set(c.product_id, c);
   // destaque escolhido no painel: vai primeiro (e com o preço especial, se tiver)
-  const hl = (await getMembersConfig().catch(() => null))?.highlight;
   if (hl?.product_id) candidates.sort((a, b) => Number(b.product_id === hl.product_id) - Number(a.product_id === hl.product_id));
   const out: MemberBumpOffer[] = [];
   const seen = new Set<string>();
@@ -335,7 +337,8 @@ export async function memberBumpOffers(customerId: string, owned?: Set<string>):
  */
 export async function buyMemberOffer(customerId: string, bumpId: string, meta: { ip: string | null; userAgent: string | null; geo?: Record<string, string> }) {
   const offer = (await memberBumpOffers(customerId)).find((o) => o.bump_id === bumpId);
-  if (!offer) throw new HttpError(404, 'Esta oferta não está mais disponível');
+  // destaque com link é vendido no site do app: não gera Pix aqui
+  if (!offer || offer.cta_url) throw new HttpError(404, 'Esta oferta não está mais disponível');
   const { data } = await supabase.from('customers').select('name, email, phone, document').eq('id', customerId).maybeSingle();
   const c: any = data;
   if (!c?.email) throw new HttpError(400, 'Cadastro não encontrado');

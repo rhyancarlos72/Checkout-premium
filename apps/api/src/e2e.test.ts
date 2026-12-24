@@ -3682,8 +3682,14 @@ describe('marketplace multiusuário', () => {
       // com link: o destaque leva para o site do app (link sem https é recusado)
       expect((await as('owner', 'PUT', '/api/admin/members/offers', { ...cur, highlight: { product_id: P3, price_cents: 490, cta_url: 'javascript:alert(1)' } })).status).toBe(400);
       expect((await as('owner', 'PUT', '/api/admin/members/offers', { ...cur, highlight: { product_id: P3, price_cents: 490, cta_url: 'https://app.exemplo.com/' } })).status).toBe(200);
+      // order bump pausado: sai do checkout, mas o card com link continua na área (e não vende por Pix)
+      db.order_bumps.find((x) => x.id === B3)!.active = false;
       const me = await fetch(`${base}/api/members/me`, { headers: { Authorization: `Member ${session}` } }).then((x) => x.json());
       expect(me.extras.find((x: any) => x.id === P3)).toMatchObject({ featured: true, cta_url: 'https://app.exemplo.com/' });
+      expect((await fetch(`${base}/api/members/offers/${B3}/buy`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Member ${session}` }, body: '{}' })).status).toBe(404);
+      // sem link: bump pausado some da área também
+      await as('owner', 'PUT', '/api/admin/members/offers', { ...cur, highlight: { product_id: P3, price_cents: 490 } });
+      expect((await memberBumpOffers(o.customer_id)).some((b) => b.id === P3)).toBe(false);
       // checkout normal do Gerador continua R$ 6,90
       expect((await api('GET', '/api/public/checkouts/gerador-hl')).body.price_cents).toBe(690);
     } finally {
