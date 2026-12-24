@@ -40,7 +40,7 @@ interface Page {
   checkout: { slug: string; name: string } | null;
   stats?: { views: number; clicks: number; orders: number; paid: number; revenue_cents: number };
 }
-interface Design { template: 'classic' | 'spotlight'; bg_url: string | null; logo_url: string | null; marquee: string | null; price_note: string | null; steps?: string[]; faq?: { q: string; a: string }[] }
+interface Design { template: 'classic' | 'spotlight'; bg_url: string | null; logo_url: string | null; marquee: string | null; price_note: string | null; cta_url?: string | null; steps?: string[]; faq?: { q: string; a: string }[] }
 const DESIGN0: Design = { template: 'classic', bg_url: null, logo_url: null, marquee: '', price_note: '', steps: [], faq: [] };
 interface CheckoutOpt { id: string; slug: string; name: string; product: string | null; club: boolean }
 interface Data { ready: boolean; vsl_ready?: boolean; design_ready?: boolean; sql_hint: string | null; pages: Page[]; checkouts: CheckoutOpt[] }
@@ -366,6 +366,9 @@ function Editor({ initial, id, checkouts, onClose, onSaved }: { initial: Form; i
             </div>
             <p className="mt-1 text-xs text-zinc-500">Pergunta sem resposta (ou o contrário) não é salva.</p>
           </div>
+          <Field label="Botão leva para um link (opcional)" hint="Ex.: o site do seu app. Com link, a página não mostra preço e o botão abre esse endereço (sem Pix aqui).">
+            <Input value={f.design.cta_url ?? ''} onChange={(e) => set({ design: { ...f.design, cta_url: e.target.value.trim() || null } })} placeholder="https://seusite.com" />
+          </Field>
           <Field label="Texto do “não quero”" hint="Aparece embaixo do botão para quem veio de uma compra; leva ao acesso do material comprado."><Input value={f.decline_text} onChange={(e) => set({ decline_text: e.target.value })} maxLength={80} /></Field>
           <Field label="Garantia (opcional)"><Input value={f.guarantee ?? ''} onChange={(e) => set({ guarantee: e.target.value })} maxLength={200} placeholder="7 dias de garantia: não gostou, devolvemos seu dinheiro." /></Field>
           <Switch checked={f.active} onChange={(v) => set({ active: v })} label={f.active ? 'Página no ar' : 'Página pausada'} />

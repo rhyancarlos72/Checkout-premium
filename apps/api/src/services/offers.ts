@@ -50,6 +50,8 @@ export const offerSchema = z.object({
       logo_url: httpsUrl,
       marquee: z.string().trim().max(120).nullable().optional().transform((v) => v || null),
       price_note: z.string().trim().max(140).nullable().optional().transform((v) => v || null),
+      /** botão leva para este link (ex.: site do app) em vez do Pix; a página não mostra preço */
+      cta_url: httpsUrl,
       /** "Como funciona": passos numerados (até 4) */
       steps: z.array(z.string().trim().min(1).max(140)).max(4).default([]),
       /** perguntas frequentes (até 6) */
@@ -99,7 +101,7 @@ export function publicOffer(p: any) {
     decline_text: p.decline_text || 'Não quero, obrigado',
     video_ratio: p.video_ratio || '16:9',
     accent_color: p.accent_color || '#f97316',
-    design: { template: p.design?.template === 'spotlight' ? 'spotlight' : 'classic', bg_url: p.design?.bg_url ?? null, logo_url: p.design?.logo_url ?? null, marquee: p.design?.marquee ?? null, price_note: p.design?.price_note ?? null, steps: Array.isArray(p.design?.steps) ? p.design.steps : [], faq: Array.isArray(p.design?.faq) ? p.design.faq : [] },
+    design: { template: p.design?.template === 'spotlight' ? 'spotlight' : 'classic', bg_url: p.design?.bg_url ?? null, logo_url: p.design?.logo_url ?? null, marquee: p.design?.marquee ?? null, price_note: p.design?.price_note ?? null, cta_url: p.design?.cta_url ?? null, steps: Array.isArray(p.design?.steps) ? p.design.steps : [], faq: Array.isArray(p.design?.faq) ? p.design.faq : [] },
   };
 }
 

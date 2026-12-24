@@ -29,7 +29,7 @@ interface Offer {
   video_ratio: '16:9' | '9:16' | '1:1' | '4:5';
   accent_color: string;
   /** modelo: "classic" (atual) ou "spotlight" (faixa animada, foto de fundo, logo, preço em destaque) */
-  design?: { template: 'classic' | 'spotlight'; bg_url: string | null; logo_url: string | null; marquee: string | null; price_note: string | null; steps?: string[]; faq?: { q: string; a: string }[] };
+  design?: { template: 'classic' | 'spotlight'; bg_url: string | null; logo_url: string | null; marquee: string | null; price_note: string | null; /** botão leva para este link (sem preço na página) */ cta_url?: string | null; steps?: string[]; faq?: { q: string; a: string }[] };
   checkout: {
     slug: string;
     price_cents: number;
@@ -133,7 +133,13 @@ export default function OfferPage() {
       /* ignore */
     }
   };
+  const ext = offer.design?.cta_url || null; // botão leva para um link (ex.: site do app)
   const openSheet = () => {
+    if (ext) {
+      track(offer.checkout_slug, 'offer_click', { offer: offer.slug });
+      window.location.href = ext;
+      return;
+    }
     setOpen(true);
     track(offer.checkout_slug, 'offer_click', { offer: offer.slug });
     pixel('InitiateCheckout', { value: price / 100, currency: 'BRL', content_name: offer.checkout.product.name, content_type: 'product', num_items: 1 });
@@ -225,7 +231,7 @@ function Extras({ offer, cta }: { offer: Offer; cta?: { show: boolean; open: () 
           <button type="button" onClick={cta.open} className="animate-offer-cta w-full rounded-2xl px-6 py-[18px] text-[18px] font-black uppercase tracking-wide shadow-[0_14px_36px_-10px_var(--accent)] transition hover:brightness-110 active:scale-[.98]" style={{ background: offer.accent_color, color: onAccent }}>
             {offer.cta_text}
           </button>
-          <p className="mt-2.5 text-sm text-white/70">{cta.label}</p>
+          {cta.label && <p className="mt-2.5 text-sm text-white/70">{cta.label}</p>}
         </div>
       )}
       {offer.checkout.store.name && <p className="mt-10 text-xs text-white/30">{offer.checkout.store.name}{offer.checkout.store.document ? ` · ${offer.checkout.store.document}` : ''}</p>}
@@ -255,7 +261,7 @@ function Classic({ offer, price, normal, discount, club, showButton, openSheet, 
             <button type="button" onClick={openSheet} className="animate-offer-cta w-full rounded-2xl px-6 py-[18px] text-[19px] font-black uppercase tracking-wide text-white shadow-[0_14px_36px_-10px_var(--accent)] transition hover:brightness-110 active:scale-[.98]" style={{ background: offer.accent_color }}>
               {offer.cta_text}
             </button>
-            <p className="mt-3 text-[15px] text-white/80">
+            {!offer.design?.cta_url && <p className="mt-3 text-[15px] text-white/80">
               {discount ? (
                 <>
                   <span className="mr-1.5 text-white/45 line-through">{brl(normal)}</span>
@@ -263,15 +269,15 @@ function Classic({ offer, price, normal, discount, club, showButton, openSheet, 
                   {club && <span className="block text-sm text-white/70">depois {brl(normal)}/mês · cancele quando quiser</span>}
                 </>
               ) : club ? <><b className="text-white">{brl(price)}/mês</b>{club.plan ? ` · Plano ${club.plan}` : ''} · cancele quando quiser</> : <>Por apenas <b className="text-white">{brl(price)}</b></>}
-            </p>
-            {discount && <p className="mt-2 inline-block rounded-full px-3 py-1 text-xs font-bold text-white" style={{ background: offer.accent_color }}>Condição válida até {until(discount)}</p>}
-            <p className="mt-1.5 flex items-center justify-center gap-1.5 text-xs text-white/50"><Lock className="h-3.5 w-3.5" /> Pagamento seguro via Pix · acesso imediato</p>
+            </p>}
+            {!offer.design?.cta_url && discount && <p className="mt-2 inline-block rounded-full px-3 py-1 text-xs font-bold text-white" style={{ background: offer.accent_color }}>Condição válida até {until(discount)}</p>}
+            {!offer.design?.cta_url && <p className="mt-1.5 flex items-center justify-center gap-1.5 text-xs text-white/50"><Lock className="h-3.5 w-3.5" /> Pagamento seguro via Pix · acesso imediato</p>}
           </div>
         ) : (
           <p className="mt-6 animate-pulse text-sm font-medium text-white/60">Assista ao vídeo: o botão para entrar aparece logo abaixo.</p>
         )}
         {decline && <a href={decline} className="mt-5 text-sm text-white/45 underline underline-offset-4 transition hover:text-white/80">{offer.decline_text}</a>}
-        <Extras offer={offer} cta={{ show: showButton, open: openSheet, label: discount ? <>De <span className="line-through">{brl(normal)}</span> por <b className="text-white">{brl(price)}</b></> : <>Por apenas <b className="text-white">{brl(price)}</b></> }} />
+        <Extras offer={offer} cta={{ show: showButton, open: openSheet, label: offer.design?.cta_url ? null : discount ? <>De <span className="line-through">{brl(normal)}</span> por <b className="text-white">{brl(price)}</b></> : <>Por apenas <b className="text-white">{brl(price)}</b></> }} />
       </main>
     </>
   );
@@ -319,7 +325,7 @@ function Spotlight({ offer, price, normal, discount, club, showButton, openSheet
           {offer.video && <Vsl offer={offer} onReach={offer.button_delay_seconds ? unlock : undefined} />}
           {!offer.video && offer.poster && <img src={offer.poster} alt="" className="mt-6 w-full max-w-[640px] rounded-xl shadow-2xl" fetchPriority="high" />}
 
-          <div className="mt-8">
+          {!d.cta_url && <div className="mt-8">
             {discount && <p className="text-base font-semibold text-white/50 line-through">{brl(normal)}{club ? '/mês' : ''}</p>}
             <p className="font-black leading-none tracking-tight">
               {discount && club && <span className="mr-2 text-[28px] text-white sm:text-[40px]">1º mês</span>}
@@ -328,20 +334,20 @@ function Spotlight({ offer, price, normal, discount, club, showButton, openSheet
             </p>
             <p className="mt-2 text-[15px] text-white/80 sm:text-base">{note}</p>
             {discount && <p className="mt-2 text-xs font-semibold uppercase tracking-wide" style={{ color: accent }}>Condição válida até {until(discount)}</p>}
-          </div>
+          </div>}
 
           {showButton ? (
             <div className="animate-fade-in mt-6 w-full max-w-[460px]">
               <button type="button" onClick={openSheet} className="w-full rounded-md px-6 py-4 text-[17px] font-bold shadow-[0_0_40px_-8px_var(--accent)] transition hover:brightness-110 active:scale-[.98] sm:text-lg" style={{ background: accent, color: onAccent }}>
                 {offer.cta_text}
               </button>
-              <p className="mt-2.5 flex items-center justify-center gap-1.5 text-xs text-white/55"><Lock className="h-3.5 w-3.5" /> Pagamento seguro via Pix · acesso imediato</p>
+              {!d.cta_url && <p className="mt-2.5 flex items-center justify-center gap-1.5 text-xs text-white/55"><Lock className="h-3.5 w-3.5" /> Pagamento seguro via Pix · acesso imediato</p>}
             </div>
           ) : (
             <p className="mt-6 animate-pulse text-sm font-medium text-white/60">Assista ao vídeo: o botão para entrar aparece logo abaixo.</p>
           )}
           {decline && <a href={decline} className="mt-5 text-sm text-white/45 underline underline-offset-4 transition hover:text-white/80">{offer.decline_text}</a>}
-          <Extras offer={offer} cta={{ show: showButton, open: openSheet, label: discount ? <>De <span className="line-through">{brl(normal)}</span> por <b className="text-white">{brl(price)}</b></> : <>Por apenas <b className="text-white">{brl(price)}</b></> }} />
+          <Extras offer={offer} cta={{ show: showButton, open: openSheet, label: offer.design?.cta_url ? null : discount ? <>De <span className="line-through">{brl(normal)}</span> por <b className="text-white">{brl(price)}</b></> : <>Por apenas <b className="text-white">{brl(price)}</b></> }} />
         </main>
       </div>
     </>
