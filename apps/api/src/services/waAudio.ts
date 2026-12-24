@@ -38,6 +38,7 @@ import {
 // ------------------------------------------------------------------ configuração
 /** Mensagens que vão logo DEPOIS do áudio: fazem referência ao que foi falado nele. */
 export const UPSELL_LINK_TEXT = '{nome}, segue aqui o link que a gente acabou de falar 👇\n{link}\n\nEssa condição vale até {validade}.\n\nSe não quiser mais mensagens, responda SAIR.';
+export const PRODUCT_LINK_TEXT = '{nome}, segue o link do {produto} que eu te falei 👇\n{link}\n\nSai por {preco} (normal {preco_normal}), só até {validade}.\n\nSe não quiser mais mensagens, responda SAIR.';
 export const RECOVERY_LINK_TEXT = '{nome}, segue aqui o link que a gente acabou de falar 👇\n{link}{pix}\n\nSe não quiser mais mensagens, responda SAIR.';
 /** texto padrão da 1ª versão (antes de citar o áudio): quem nunca mudou passa a receber o novo */
 const OLD_UPSELL_LINK_TEXT = '{nome}, aqui está o link para entrar no {produto}:\n{link}\n\nEssa condição vale até {validade}.\n\nSe não quiser mais mensagens, responda SAIR.';
@@ -94,6 +95,30 @@ export const waAudioSchema = z.object({
         .min(2)
         .max(1000)
         .default(UPSELL_LINK_TEXT),
+    })
+    .prefault({}),
+  /**
+   * Upsell por produto (ex.: Gerador de Etiquetas para quem compra as Etiquetas): campanha separada, com áudio,
+   * textos, página e preço próprios. Quem pagou um destes produtos recebe ESTA campanha no lugar do upsell geral.
+   */
+  upsellProduct: z
+    .object({
+      enabled: z.boolean().default(false),
+      /** produtos que, PAGOS, disparam esta campanha */
+      product_ids: z.array(z.string().uuid()).max(200).default([]),
+      /** página de vendas (/oferta/slug) ou checkout oferecido */
+      page_slug: z.string().trim().max(60).default(''),
+      checkout_slug: z.string().trim().max(60).default(''),
+      /** áudio próprio (obrigatório: nunca usa o áudio de outra campanha) */
+      audio: z.string().uuid().or(z.literal('')).default(''),
+      delayMinutes: z.number().int().min(10).max(2880).default(120),
+      validityHours: z.number().int().min(1).max(720).default(48),
+      /** preço promocional pelo link do áudio (null = preço normal) */
+      promoCents: z.number().int().min(100).max(1_000_000).nullable().default(null),
+      gapSeconds: z.number().int().min(10).max(600).default(45),
+      opener: z.string().trim().min(2).max(500).default('Oi {nome}, tudo bem? Vi que você pegou as etiquetas escolares 😊 Posso te mostrar uma coisa rapidinho?'),
+      openers: z.array(z.string().trim().min(2).max(500)).max(20).optional(),
+      linkText: z.string().trim().min(2).max(1000).default(PRODUCT_LINK_TEXT),
     })
     .prefault({}),
   /**
@@ -195,6 +220,12 @@ export const OPENER_SUGGESTIONS = {
     'Oi {nome}, tudo bem? Separei um desconto especial no {produto} pra você. Quer que eu te mande?',
     'Oi {nome}! Ainda dá tempo de aproveitar a condição do {produto}. Posso te explicar rapidinho?',
   ],
+  upsellProduct: [
+    'Oi {nome}, tudo bem? Vi que você pegou as etiquetas escolares 😊 Posso te mostrar uma coisa rapidinho?',
+    'Oi {nome}! Obrigado pela compra das etiquetas. Posso te mandar uma dica rápida?',
+    '{saudacao}, {nome}! Tudo certo com as etiquetas? Posso te falar uma coisa rapidinho?',
+    'Oi {nome}, tudo bem? Tenho uma dica pra facilitar as etiquetas que você comprou. Posso te mandar?',
+  ],
   contacts: [
     'Oi {nome}, tudo bem? Não sei se você lembra, mas você já comprou o {produto_comprado} com a gente pela internet 😊 Hoje eu tenho uma condição especial pra você. Posso te mandar rapidinho?',
     'Oi {nome}, tudo bem? Você comprou o {produto_comprado} com a gente um tempo atrás 😊 Tenho uma novidade pra você. Posso te contar rapidinho?',
@@ -208,11 +239,12 @@ const withFirst = (first: string, rest: string[]) => [...new Set([first, ...rest
 function fillOpeners(v: WaAudioConfig) {
   v.upsell.openers ??= withFirst(v.upsell.opener, OPENER_SUGGESTIONS.upsell);
   v.upsell2.openers ??= withFirst(v.upsell2.opener, OPENER_SUGGESTIONS.upsell2);
+  v.upsellProduct.openers ??= withFirst(v.upsellProduct.opener, OPENER_SUGGESTIONS.upsellProduct);
   v.recovery.openers ??= withFirst(v.recovery.opener, OPENER_SUGGESTIONS.recovery);
   v.recovery.openersLast ??= withFirst(v.recovery.openerLast, OPENER_SUGGESTIONS.recoveryLast);
   v.contacts.openers ??= withFirst(v.contacts.opener, OPENER_SUGGESTIONS.contacts);
   // lista vazia = usa só a mensagem principal
-  for (const [o, one] of [[v.upsell, v.upsell.opener], [v.upsell2, v.upsell2.opener], [v.contacts, v.contacts.opener]] as const) if (!o.openers!.length) o.openers = [one];
+  for (const [o, one] of [[v.upsell, v.upsell.opener], [v.upsell2, v.upsell2.opener], [v.upsellProduct, v.upsellProduct.opener], [v.contacts, v.contacts.opener]] as const) if (!o.openers!.length) o.openers = [one];
   if (!v.recovery.openers!.length) v.recovery.openers = [v.recovery.opener];
   if (!v.recovery.openersLast!.length) v.recovery.openersLast = [v.recovery.openerLast];
   return v;
@@ -233,6 +265,7 @@ export async function saveWaAudioConfig(value: WaAudioConfig) {
   // a mensagem principal acompanha a 1ª variação (compatível com o que já usava só uma frase)
   if (value.upsell.openers?.length) value.upsell.opener = value.upsell.openers[0];
   if (value.upsell2.openers?.length) value.upsell2.opener = value.upsell2.openers[0];
+  if (value.upsellProduct.openers?.length) value.upsellProduct.opener = value.upsellProduct.openers[0];
   if (value.contacts.openers?.length) value.contacts.opener = value.contacts.openers[0];
   if (value.recovery.openers?.length) value.recovery.opener = value.recovery.openers[0];
   if (value.recovery.openersLast?.length) value.recovery.openerLast = value.recovery.openersLast[0];
@@ -309,7 +342,11 @@ async function pickAudio(kind: 'recovery' | 'upsell', o: { explicit?: string | n
 }
 /** Áudios de cada etapa do upsell e da recuperação (para nunca misturar). */
 const upsellAudio = (cfg: WaAudioConfig, second: boolean) =>
-  pickAudio('upsell', second ? { explicit: cfg.upsell2.audio, reserved: [cfg.upsell.audio] } : { explicit: cfg.upsell.audio, reserved: [cfg.upsell2.audio] });
+  pickAudio('upsell', second ? { explicit: cfg.upsell2.audio, reserved: [cfg.upsell.audio, cfg.upsellProduct.audio] } : { explicit: cfg.upsell.audio, reserved: [cfg.upsell2.audio, cfg.upsellProduct.audio] });
+/** Áudio do upsell por produto: só o escolhido no painel (sem escolha = a campanha não envia). */
+const productAudio = (cfg: WaAudioConfig) => (cfg.upsellProduct.audio ? pickAudio('upsell', { explicit: cfg.upsellProduct.audio }) : Promise.resolve(null));
+/** Na fila, o upsell por produto é a linha de upsell com attempt = 5 (o 2 é a última chamada; vazio = upsell geral). */
+export const PRODUCT_ATTEMPT = 5;
 const recoveryAudio = (cfg: WaAudioConfig, last: boolean) =>
   pickAudio('recovery', last ? { explicit: cfg.recovery.audioLast, reserved: [cfg.recovery.audioFirst] } : { explicit: cfg.recovery.audioFirst, reserved: [cfg.recovery.audioLast] });
 async function audioById(id: string | null | undefined) {
@@ -361,6 +398,7 @@ export async function waLinkClick(token: string): Promise<string | null> {
   if (!link) return null;
   const q = utmQuery(link.kind, link.audio_id);
   if (/[?&]u=2(&|$)/.test(String(link.target_url))) q.set('utm_campaign', 'upsell2'); // última chamada (com desconto)
+  if (/[?&]u=p(&|$)/.test(String(link.target_url))) q.set('utm_campaign', 'upsell_produto'); // upsell por produto (campanha própria)
   if (link.kind === 'recovery' && link.order_id) {
     const { data: o } = await supabase.from('orders').select('id, status, tracking').eq('id', link.order_id).maybeSingle();
     if (o && (o as any).status !== 'paid') {
@@ -572,13 +610,13 @@ async function targetCheckout(slug: string) {
   return (data as any) ?? null;
 }
 /** Para onde o link do upsell leva: a página de vendas (se escolhida e ativa) ou o checkout. Devolve também o checkout que cobra. */
-async function upsellTarget(cfg: WaAudioConfig): Promise<{ ck: any; path: string } | null> {
-  if (cfg.upsell.page_slug) {
-    const { data } = await supabase.from('upsell_pages').select('slug, active, checkout:checkouts(id, slug, name, product_id, product:products(name))').eq('slug', cfg.upsell.page_slug).maybeSingle();
+async function upsellTarget(c: { page_slug: string; checkout_slug: string }): Promise<{ ck: any; path: string } | null> {
+  if (c.page_slug) {
+    const { data } = await supabase.from('upsell_pages').select('slug, active, checkout:checkouts(id, slug, name, product_id, product:products(name))').eq('slug', c.page_slug).maybeSingle();
     const p = data as any;
     if (p?.active && p.checkout?.product_id) return { ck: p.checkout, path: `/oferta/${p.slug}` };
   }
-  const ck = await targetCheckout(cfg.upsell.checkout_slug);
+  const ck = await targetCheckout(c.checkout_slug);
   return ck?.product_id ? { ck, path: `/checkout?produto_id=${encodeURIComponent(ck.slug)}` } : null;
 }
 
@@ -608,18 +646,39 @@ export async function upsellBlocked(p: { customerId: string | null; phone: strin
 /** Venda aprovada → agenda o upsell por áudio (só vendas da plataforma, não renovação nem upsell). */
 export async function scheduleUpsell(orderId: string) {
   const [cfg, wa] = await Promise.all([getWaAudioConfig(), getWhatsAppConfig()]);
-  if (!cfg.enabled || !cfg.upsell.enabled || (!cfg.upsell.checkout_slug && !cfg.upsell.page_slug) || !cfg.upsell.product_ids.length || !wa.enabled) return null;
+  if (!cfg.enabled || !wa.enabled) return null;
+  const pc = cfg.upsellProduct;
+  const productOn = pc.enabled && pc.product_ids.length > 0 && Boolean(pc.page_slug || pc.checkout_slug);
+  const mainOn = cfg.upsell.enabled && Boolean(cfg.upsell.checkout_slug || cfg.upsell.page_slug) && cfg.upsell.product_ids.length > 0;
+  if (!productOn && !mainOn) return null;
   const { data: o } = await supabase.from('orders').select('id, kind, status, checkout_id, customer_id, provider, tracking, paid_at, customer:customers(phone), items:order_items(product_id)').eq('id', orderId).maybeSingle();
   const order = o as any;
   if (!order || order.status !== 'paid' || order.kind === 'renewal' || order.tracking?.upsell_of || order.tracking?.renewed_from) return null;
   if (order.provider === 'stripe') return null; // compra internacional: o upsell é em português e no Pix
+  const bought = (ids: string[]) => (order.items ?? []).some((i: any) => ids.includes(i.product_id));
+  const forProduct = productOn && bought(pc.product_ids);
   // só quem pagou um dos produtos escolhidos no painel (produto principal ou order bump)
-  if (!(order.items ?? []).some((i: any) => cfg.upsell.product_ids.includes(i.product_id))) return null;
+  if (!forProduct && !(mainOn && bought(cfg.upsell.product_ids))) return null;
   const phone = normalizePhoneBR(order.customer?.phone);
   if (!phone) return null;
   const owner = await ownerOrgId();
   if (owner && (await orgOfOrder(orderId)) !== owner) return null; // o WhatsApp da plataforma não é usado para produtores
-  const ck = (await upsellTarget(cfg))?.ck;
+  if (forProduct) {
+    // upsell por produto (ex.: Gerador para quem comprou as Etiquetas): vai NO LUGAR do upsell geral
+    const pck = (await upsellTarget(pc))?.ck;
+    const ready = pck?.product_id && pck.id !== order.checkout_id && (await productAudio(cfg));
+    const why = ready ? await upsellBlocked({ customerId: order.customer_id, phone, productId: pck.product_id }) : 'sem página ou áudio';
+    if (!why) {
+      const runAt = new Date(order.paid_at ?? Date.now()).getTime() + pc.delayMinutes * 60_000;
+      const { error } = await supabase.from('wa_queue').insert({ kind: 'upsell', attempt: PRODUCT_ATTEMPT, status: 'pending', step: 0, customer_id: order.customer_id, order_id: orderId, phone, run_at: new Date(runAt).toISOString() });
+      if (error && error.code !== '23505') logger.warn({ orderId, err: error.message }, 'Upsell por produto não agendado');
+      return error ? null : 'agendado';
+    }
+    // já tem o produto da campanha (ou campanha sem áudio): segue para o upsell geral, se o produto estiver nele
+    if (why === 'pediu para sair' || why.startsWith('já recebeu')) return why;
+    if (!(mainOn && bought(cfg.upsell.product_ids))) return why;
+  }
+  const ck = (await upsellTarget(cfg.upsell))?.ck;
   if (!ck?.product_id || ck.id === order.checkout_id) return null;
   if (!(await upsellAudio(cfg, false))) return null; // sem o áudio do upsell (ou pausado): nada a fazer
   const why = await upsellBlocked({ customerId: order.customer_id, phone, productId: ck.product_id });
@@ -673,10 +732,12 @@ const brlFmt = (c: number) => (c / 100).toLocaleString('pt-BR', { style: 'curren
  */
 async function upsellStep(row: Row, cfg: WaAudioConfig, wa: WhatsAppConfig): Promise<Next> {
   const second = row.attempt === 2;
-  const tag = second ? 'upsell2' : 'upsell';
-  const target = await upsellTarget(cfg);
+  const prod = row.attempt === PRODUCT_ATTEMPT; // upsell por produto (campanha própria)
+  const tag = second ? 'upsell2' : prod ? 'upsell_produto' : 'upsell';
+  const camp = prod ? cfg.upsellProduct : cfg.upsell; // página, textos, intervalo e validade da campanha desta linha
+  const target = await upsellTarget(camp);
   const ck = target?.ck;
-  if (!cfg.upsell.enabled || !target || !ck?.product_id) return { status: 'skipped', error: 'upsell desligado ou sem checkout/página' };
+  if (!camp.enabled || !target || !ck?.product_id) return { status: 'skipped', error: 'upsell desligado ou sem checkout/página' };
   if (second && (!cfg.upsell2.enabled || !target.path.startsWith('/oferta/'))) return { status: 'skipped', error: 'última chamada desligada ou sem página de vendas' };
   const produto = ck.product?.name ?? ck.name ?? 'Clube';
   const contact = row.contact_id ? await contactById(row.contact_id) : null; // contato importado (checkout antigo)
@@ -692,10 +753,10 @@ async function upsellStep(row: Row, cfg: WaAudioConfig, wa: WhatsAppConfig): Pro
     if (why) return { status: 'skipped', error: why };
     // o áudio da última chamada não entra no revezamento do 1º upsell (e vice-versa)
     // o áudio desta etapa (apresentação ou última chamada): nunca o de outra etapa
-    const audio = await upsellAudio(cfg, second);
+    const audio = prod ? await productAudio(cfg) : await upsellAudio(cfg, second);
     if (!audio) return { status: 'skipped', error: second ? 'áudio da última chamada pausado ou não escolhido' : 'áudio do upsell pausado ou não escolhido' };
     // 1ª mensagem: a da última chamada, a dos contatos importados ("você já comprou … com a gente") ou a do upsell
-    const openers = (second ? cfg.upsell2.openers : contact ? cfg.contacts.openers : cfg.upsell.openers) ?? [];
+    const openers = (second ? cfg.upsell2.openers : prod ? cfg.upsellProduct.openers : contact ? cfg.contacts.openers : cfg.upsell.openers) ?? [];
     const r = await sendOpener(row.phone, openers, { nome, produto, produto_comprado: contact?.last_product ?? '' }, wa, cfg);
     // todos os números já iniciaram o máximo de conversas hoje: fica para amanhã (não força o número)
     if (r.capped) {
@@ -712,7 +773,7 @@ async function upsellStep(row: Row, cfg: WaAudioConfig, wa: WhatsAppConfig): Pro
     if (!r.ok) return { status: 'failed', error: r.error ?? 'falhou' };
     // pergunta primeiro: o áudio e o link só vão se a pessoa responder (até X horas); sem resposta, para
     if (cfg.safety.replyGate) return { status: 'pending', step: 1, run_at: Date.now() + cfg.safety.waitHours * 3600_000, audio_id: audio.id, instance: r.instance ?? null, error: AWAIT };
-    return { status: 'pending', step: 1, run_at: Date.now() + cfg.upsell.gapSeconds * 1000, audio_id: audio.id, instance: r.instance ?? null };
+    return { status: 'pending', step: 1, run_at: Date.now() + camp.gapSeconds * 1000, audio_id: audio.id, instance: r.instance ?? null };
   }
   if (row.step === 1) {
     if ((row as any).error === AWAIT) return { status: 'skipped', error: `não respondeu em ${cfg.safety.waitHours} h` };
@@ -723,14 +784,14 @@ async function upsellStep(row: Row, cfg: WaAudioConfig, wa: WhatsAppConfig): Pro
     // mesmo se o áudio falhar, manda o link (a pessoa já recebeu o "posso falar com você?"); mantém o "respondeu"
     return { status: 'pending', step: 2, run_at: Date.now() + 15_000, instance: r.ok ? (r.instance ?? row.instance) : row.instance, error: r.ok ? ((row as any).error ?? null) : `áudio: ${r.error}`, ...(r.ok ? {} : { audio_id: null }) };
   }
-  const expires = Date.now() + (second ? cfg.upsell2.validityHours : cfg.upsell.validityHours) * 3600_000;
-  const link = await createLink({ kind: 'upsell', audioId: row.audio_id, customerId: row.customer_id, orderId: null, target: second ? `${target.path}?u=2` : target.path, expiresAt: expires, contactId: row.contact_id ?? null });
-  let precoNormal = '';
-  if (second || cfg.upsell.firstMonthCents) {
-    const { loadCheckout } = await import('./orders.js');
-    precoNormal = brlFmt((await loadCheckout(ck.slug)).price_cents);
-  }
-  const text = fillText(second ? cfg.upsell2.linkText : cfg.upsell.linkText, { nome, produto, link: link.url, validade: spDateTime(expires), preco: brlFmt(second ? cfg.upsell2.firstMonthCents : (cfg.upsell.firstMonthCents ?? 0)), preco_normal: precoNormal });
+  const expires = Date.now() + (second ? cfg.upsell2.validityHours : camp.validityHours) * 3600_000;
+  // ?u=2 = última chamada; ?u=p = upsell por produto (o link dá o preço promocional da campanha)
+  const link = await createLink({ kind: 'upsell', audioId: row.audio_id, customerId: row.customer_id, orderId: null, target: second ? `${target.path}?u=2` : prod ? `${target.path}?u=p` : target.path, expiresAt: expires, contactId: row.contact_id ?? null });
+  const promo = second ? cfg.upsell2.firstMonthCents : prod ? cfg.upsellProduct.promoCents : cfg.upsell.firstMonthCents;
+  const { loadCheckout } = await import('./orders.js');
+  const normalCents = await loadCheckout(ck.slug).then((c) => c.price_cents as number).catch(() => null);
+  const precoNormal = normalCents ? brlFmt(normalCents) : '';
+  const text = fillText(second ? cfg.upsell2.linkText : camp.linkText, { nome, produto, link: link.url, validade: spDateTime(expires), preco: promo ? brlFmt(promo) : precoNormal, preco_normal: precoNormal });
   let r = await sendWhatsAppText(row.phone, text, wa, { instance: row.instance ?? undefined });
   if (!r.ok && row.instance) r = await sendWhatsAppText(row.phone, text, wa);
   await logWa(row.order_id, `${tag}_link`, r);
@@ -1075,7 +1136,7 @@ export async function runUpsellBackfill(now = Date.now()) {
   if (!inWindow(cfg, now)) return null;
   const st = await backfillState();
   if (st.last_at && now - new Date(st.last_at).getTime() < backfillSlotMs(cfg)) return null;
-  const target = await upsellTarget(cfg);
+  const target = await upsellTarget(cfg.upsell);
   if (!target?.ck?.product_id || !(await upsellAudio(cfg, false))) return null;
   const mark = (id: string) => supabase.from('settings').upsert({ key: BACKFILL_KEY, value: { last_at: new Date(now).toISOString(), sent: st.sent + 1, last_order: id }, updated_at: new Date().toISOString() });
   // 1) compradores antigos daqui
@@ -1111,7 +1172,7 @@ export async function runUpsellBackfill(now = Date.now()) {
 export async function backfillStatus() {
   const cfg = await getWaAudioConfig();
   const st = await backfillState();
-  const target = await upsellTarget(cfg).catch(() => null);
+  const target = await upsellTarget(cfg.upsell).catch(() => null);
   const remaining = target?.ck?.product_id ? (await backfillCandidates(cfg, target.ck, 0, false)).total : 0;
   const next = st.last_at ? new Date(st.last_at).getTime() + backfillSlotMs(cfg) : Date.now();
   const nextAt = inWindow(cfg, Math.max(next, Date.now())) ? Math.max(next, Date.now()) : nextWindowStart(cfg, Math.max(next, Date.now()));
@@ -1167,6 +1228,7 @@ export async function upsell2Discount(wa: unknown): Promise<{ first_cents: numbe
   const l = data as any;
   if (!l || l.kind !== 'upsell' || !l.expires_at || new Date(l.expires_at).getTime() < Date.now()) return null;
   if (/[?&]u=2(&|$)/.test(String(l.target_url))) return cfg.upsell2.enabled ? { first_cents: cfg.upsell2.firstMonthCents, until: l.expires_at } : null;
+  if (/[?&]u=p(&|$)/.test(String(l.target_url))) return cfg.upsellProduct.promoCents ? { first_cents: cfg.upsellProduct.promoCents, until: l.expires_at } : null;
   return cfg.upsell.firstMonthCents ? { first_cents: cfg.upsell.firstMonthCents, until: l.expires_at } : null;
 }
 

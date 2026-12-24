@@ -35,6 +35,8 @@ interface Config {
   windowEnd: number;
   recovery: { enabled: boolean; product_ids: string[]; linkText: string; attempts: number[]; opener: string; openerLast: string; openers?: string[]; openersLast?: string[]; audioFirst: string; audioLast: string; gapSeconds: number };
   upsell: { enabled: boolean; checkout_slug: string; page_slug: string; audio: string; product_ids: string[]; delayMinutes: number; validityHours: number; gapSeconds: number; firstMonthCents?: number | null; opener: string; openers?: string[]; linkText: string };
+  /** upsell por produto (ex.: Gerador para quem comprou as Etiquetas): campanha própria, no lugar do upsell geral */
+  upsellProduct: { enabled: boolean; product_ids: string[]; page_slug: string; checkout_slug: string; audio: string; delayMinutes: number; validityHours: number; promoCents: number | null; gapSeconds: number; opener: string; openers?: string[]; linkText: string };
   backfill: { enabled: boolean; daysBack: number; intervalMinutes: number; perInterval: number };
   upsell2: { enabled: boolean; delayHours: number; firstMonthCents: number; validityHours: number; audio: string; opener: string; openers?: string[]; linkText: string };
   contacts: { enabled: boolean; opener: string; openers?: string[] };
@@ -87,6 +89,7 @@ function usage(cfg: Config, a: { id: string; kind: Kind }) {
   if (a.kind === 'upsell') {
     if (cfg.upsell.audio === a.id) out.push('Upsell (apresentação)');
     if (cfg.upsell2?.audio === a.id) out.push('Última chamada');
+    if (cfg.upsellProduct?.audio === a.id) out.push('Upsell por produto');
   } else {
     if (cfg.recovery.audioFirst === a.id) out.push('1º lembrete');
     if (cfg.recovery.audioLast === a.id) out.push('Último lembrete');
@@ -208,6 +211,7 @@ function cleanOpeners<T extends Record<string, any>>(c: T): T {
   const out: any = { ...c };
   out.upsell = fix(out.upsell, 'openers', 'opener');
   out.upsell2 = fix(out.upsell2, 'openers', 'opener');
+  out.upsellProduct = fix(out.upsellProduct, 'openers', 'opener');
   out.contacts = fix(out.contacts, 'openers', 'opener');
   out.recovery = fix(fix(out.recovery, 'openers', 'opener'), 'openersLast', 'openerLast');
   return out;
@@ -288,6 +292,7 @@ function OverviewTab({ data, c, setC, contacts, go }: TabProps & { contacts: Con
   const warnings: { text: string; tab: Tab }[] = [];
   if (c.upsell.enabled && !data.audios.some((a) => a.kind === 'upsell' && a.active)) warnings.push({ text: 'O upsell está ligado, mas não há áudio de upsell ativo.', tab: 'audios' });
   if (c.upsell2.enabled && !c.upsell.page_slug) warnings.push({ text: 'A última chamada precisa da página de vendas escolhida no Upsell.', tab: 'upsell' });
+  if (c.upsellProduct.enabled && !c.upsellProduct.audio) warnings.push({ text: 'O upsell por produto está ligado, mas sem áudio escolhido: ele não é enviado.', tab: 'upsell' });
   if (upAudios > 1 && (!c.upsell.audio || (c.upsell2.enabled && !c.upsell2.audio))) warnings.push({ text: 'Escolha o áudio da apresentação e o da última chamada (para nunca ir o áudio de uma etapa na outra).', tab: 'upsell' });
   if (recAudios > 1 && (!c.recovery.audioFirst || !c.recovery.audioLast)) warnings.push({ text: 'Escolha o áudio do 1º e do último lembrete da recuperação.', tab: 'recuperacao' });
   const pause = data.paused ?? contacts?.paused;
@@ -295,6 +300,7 @@ function OverviewTab({ data, c, setC, contacts, go }: TabProps & { contacts: Con
   const flows: { label: string; on: boolean; detail: string; tab: Tab }[] = [
     { label: 'Recuperação por áudio', on: c.recovery.enabled, detail: `${c.recovery.attempts.map((n) => `${n}º`).join(' e ') || 'nenhum'} lembrete(s)`, tab: 'recuperacao' },
     { label: 'Upsell (apresentação)', on: c.upsell.enabled, detail: `${Math.round(c.upsell.delayMinutes / 60 * 10) / 10} h depois da compra`, tab: 'upsell' },
+    { label: 'Upsell por produto', on: c.upsellProduct.enabled, detail: c.upsellProduct.promoCents ? `por ${brl(c.upsellProduct.promoCents)} pelo link` : 'preço normal', tab: 'upsell' },
     { label: 'Última chamada', on: c.upsell2.enabled, detail: `${c.upsell2.delayHours} h depois · 1º mês ${brl(c.upsell2.firstMonthCents)}`, tab: 'upsell' },
     { label: 'Compradores antigos', on: c.backfill.enabled, detail: `${data.backfill?.remaining ?? 0} faltam`, tab: 'upsell' },
     { label: 'Contatos importados', on: c.contacts.enabled, detail: `${contacts?.pending ?? 0} na espera`, tab: 'contatos' },
@@ -631,6 +637,8 @@ function UpsellTab({ data, c, setC }: TabProps) {
   const up = (p: Partial<Config['upsell']>) => setC({ ...c, upsell: { ...u, ...p } });
   const u2 = (p: Partial<Config['upsell2']>) => setC({ ...c, upsell2: { ...c.upsell2, ...p } });
   const bf = (p: Partial<Config['backfill']>) => setC({ ...c, backfill: { ...c.backfill, ...p } });
+  const pc = c.upsellProduct;
+  const upP = (p: Partial<Config['upsellProduct']>) => setC({ ...c, upsellProduct: { ...pc, ...p } });
   return (
     <div className="space-y-4">
       <Section title="Upsell (apresentação)" desc={`Depois de uma compra paga: texto curto → áudio → link da oferta. No máximo 1 upsell a cada 7 dias por pessoa.`} on={u.enabled} onToggle={(v) => up({ enabled: v })}>
@@ -675,6 +683,55 @@ function UpsellTab({ data, c, setC }: TabProps) {
         <div className="grid gap-4 md:grid-cols-2">
           <Variants hint="Use {nome} e {saudacao}." value={u.openers ?? [u.opener]} onChange={(v) => up({ openers: v, opener: v[0] ?? u.opener })} />
           <Field label="Mensagem depois do áudio (com o link)" hint="Use {nome}, {produto}, {link}, {validade}, {preco} e {preco_normal}."><Textarea rows={5} value={u.linkText} onChange={(e) => up({ linkText: e.target.value })} /></Field>
+        </div>
+      </Section>
+
+      {/* campanha separada: quem comprou estes produtos recebe ESTE upsell no lugar do de cima */}
+      <Section
+        title="Upsell por produto (campanha separada)"
+        desc={<>Ex.: o <b>Gerador de Etiquetas</b> para quem comprou as Etiquetas. Quem pagou um dos produtos marcados aqui recebe <b>só esta campanha</b> (no lugar do upsell acima), com áudio, textos e preço próprios. Se já tiver o produto oferecido, recebe o upsell de cima.</>}
+        on={pc.enabled}
+        onToggle={(v) => upP({ enabled: v })}
+      >
+        {pc.enabled && !pc.audio && <p className="text-xs font-medium text-amber-600">Escolha o áudio desta campanha: sem ele, nada é enviado.</p>}
+        <ProductPicker
+          label="Quem comprou (produtos pagos)"
+          hint="Ex.: Pack Etiquetas Escolares e Pack Etiquetas Escolares (PRO)."
+          empty="Nenhum marcado: esta campanha não é enviada."
+          products={data.products}
+          value={pc.product_ids}
+          onChange={(ids) => upP({ product_ids: ids })}
+        />
+        <div className="grid gap-4 md:grid-cols-2">
+          <Field label="Áudio desta campanha" hint="Obrigatório. Nunca entra no revezamento das outras etapas.">
+            <AudioSelect data={data} kind="upsell" value={pc.audio} onChange={(v) => upP({ audio: v })} empty="Escolha o áudio…" />
+          </Field>
+          <Field label="Página de vendas (link do áudio)" hint="Com página: compra em 1 toque com os dados do cliente.">
+            <Select value={pc.page_slug} onChange={(e) => upP({ page_slug: e.target.value })}>
+              <option value="">Nenhuma (usar o checkout)</option>
+              {data.pages.map((p) => <option key={p.slug} value={p.slug}>{p.title} (/oferta/{p.slug}){p.active ? '' : ' · pausada'}</option>)}
+            </Select>
+          </Field>
+          {!pc.page_slug && (
+            <Field label="Checkout oferecido" hint="Sem página, o preço promocional não vale (só pela página).">
+              <Select value={pc.checkout_slug} onChange={(e) => upP({ checkout_slug: e.target.value })}>
+                <option value="">Escolha…</option>
+                {data.checkouts.map((k) => <option key={k.slug} value={k.slug}>{k.name} ({k.slug})</option>)}
+              </Select>
+            </Field>
+          )}
+        </div>
+        <div className="grid grid-cols-2 gap-3 md:max-w-2xl md:grid-cols-4">
+          <Field label="Enviar após (min)"><Input type="number" min={10} value={pc.delayMinutes} onChange={(e) => upP({ delayMinutes: num(e.target.value) })} /></Field>
+          <Field label="Validade (h)"><Input type="number" min={1} value={pc.validityHours} onChange={(e) => upP({ validityHours: num(e.target.value) })} /></Field>
+          <Field label="Áudio após (s)"><Input type="number" min={10} value={pc.gapSeconds} onChange={(e) => upP({ gapSeconds: num(e.target.value) })} /></Field>
+          <Field label="Preço pelo link (R$)" hint="Vazio = preço normal">
+            <Input type="number" min={1} step={0.01} value={pc.promoCents ? pc.promoCents / 100 : ''} onChange={(e) => upP({ promoCents: e.target.value ? Math.max(100, Math.round(Number(e.target.value) * 100) || 100) : null })} placeholder="Ex.: 4,90" />
+          </Field>
+        </div>
+        <div className="grid gap-4 md:grid-cols-2">
+          <Variants hint="Use {nome} e {saudacao}." value={pc.openers ?? [pc.opener]} onChange={(v) => upP({ openers: v, opener: v[0] ?? pc.opener })} />
+          <Field label="Mensagem depois do áudio (com o link)" hint="Use {nome}, {produto}, {link}, {validade}, {preco} e {preco_normal}."><Textarea rows={5} value={pc.linkText} onChange={(e) => upP({ linkText: e.target.value })} /></Field>
         </div>
       </Section>
 
@@ -978,7 +1035,7 @@ function OptOutCard({ data, onChange, fail }: { data: Data; onChange: () => void
 // ------------------------------------------------------------------ fila
 function QueueCard({ rows }: { rows: QueueRow[] }) {
   const label = (r: QueueRow) =>
-    r.kind === 'upsell' ? `${r.attempt === 2 ? 'Última chamada' : 'Upsell'}${r.contact_id ? ' · importado' : ''}` : `Recuperação${r.attempt ? ` · ${r.attempt}º` : ''}`;
+    r.kind === 'upsell' ? `${r.attempt === 2 ? 'Última chamada' : r.attempt === 5 ? 'Upsell por produto' : 'Upsell'}${r.contact_id ? ' · importado' : ''}` : `Recuperação${r.attempt ? ` · ${r.attempt}º` : ''}`;
   return (
     <Card title="Fila de envios (últimos 30)">
       {!rows.length ? (

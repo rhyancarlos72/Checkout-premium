@@ -3567,6 +3567,86 @@ describe('marketplace multiusuário', () => {
     expect(db.wa_queue.find((q) => q.order_id === o3.id)!.audio_id).toBe(UPS);
     await as('owner', 'PUT', '/api/admin/whatsapp/audio/config', cfg);
   }, 30_000);
+  it('upsell por produto (ex.: Gerador para quem comprou as Etiquetas): campanha própria no lugar do upsell geral, áudio próprio, R$ 4,90 só pelo link', async () => {
+    const wa = await import('./services/waAudio.js');
+    const now = new Date().toISOString();
+    const P1 = '00000000-0000-4000-8000-000000000001';
+    const CK = '0c000000-0000-4000-8000-0000000000c9'; // checkout 8931499 (R$ 9,90)
+    const UPS = '0c000000-0000-4000-8000-0000000000a2';
+    const GER = '0c000000-0000-4000-8000-0000000000e7';
+    const keepAudios = db.wa_audios ?? [];
+    db.wa_audios = keepAudios.filter((a) => a.kind !== 'upsell'); // só os dois áudios de upsell deste teste
+    db.wa_audios.push({ id: UPS, kind: 'upsell', name: 'Convite', file_url: 'https://fake.supabase.co/a/ups.mp3', active: true, created_at: now });
+    db.wa_audios.push({ id: GER, kind: 'upsell', name: 'Gerador', file_url: 'https://fake.supabase.co/a/gerador.mp3', active: true, created_at: now });
+    db.upsell_pages = (db.upsell_pages ?? []).filter((p) => p.slug !== 'gerador');
+    db.upsell_pages.push({ id: '0e000000-0000-4000-8000-0000000000e8', slug: 'gerador', checkout_id: CK, title: 'Gerador', headline: 'Gerador de Etiquetas', cta_text: 'Quero', bullets: [], button_delay_seconds: 0, active: true, created_at: now, updated_at: now });
+    if (!db.upsell_pages.some((p) => p.slug === 'ultima')) db.upsell_pages.push({ id: '0e000000-0000-4000-8000-0000000000f2', slug: 'ultima', checkout_id: CK, title: 'Última', headline: 'Última', cta_text: 'Quero', bullets: [], button_delay_seconds: 0, active: true, created_at: now, updated_at: now });
+    const cfg = (await as('owner', 'GET', '/api/admin/whatsapp/audio')).body.config;
+    expect(cfg.upsellProduct).toMatchObject({ enabled: false, promoCents: null, validityHours: 48 });
+    const put = (pc: any) => as('owner', 'PUT', '/api/admin/whatsapp/audio/config', { ...cfg, windowStart: 0, windowEnd: 24, upsell: { ...cfg.upsell, enabled: true, page_slug: 'ultima', audio: '', product_ids: [P1] }, upsell2: { ...cfg.upsell2, enabled: false }, backfill: { ...cfg.backfill, enabled: false }, upsellProduct: { ...cfg.upsellProduct, enabled: true, product_ids: [P1], page_slug: 'gerador', promoCents: 490, validityHours: 48, openers: ['Oi {nome}, vi que você pegou as etiquetas 😊 Posso te mostrar uma coisa rapidinho?'], ...pc } });
+    expect((await put({ audio: GER })).status).toBe(200);
+    const buyer = async (name: string, phone: string, ip: string) => {
+      const r = await fetch(`${base}/api/public/orders`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip }, body: JSON.stringify({ checkout_slug: '8931442', customer: { name, email: `${phone}@x.com`, phone }, bump_ids: [], tracking: {} }) }).then((x) => x.json());
+      const o = db.orders.find((x) => x.public_token === r.token)!;
+      Object.assign(o, { status: 'paid', paid_at: new Date(Date.now() - 3 * 3600_000).toISOString() });
+      return o;
+    };
+    try {
+      // comprou as "Etiquetas": vai SÓ a campanha do Gerador (nada do upsell geral)
+      const o = await buyer('Gabi Gerador', '11945680001', '187.77.4.1');
+      expect(await wa.scheduleUpsell(o.id)).toBe('agendado');
+      const rows = db.wa_queue.filter((q) => q.order_id === o.id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ kind: 'upsell', attempt: wa.PRODUCT_ATTEMPT, status: 'pending' });
+      const q = rows[0];
+      const mine = () => waSent.filter((w) => String(w.body?.number ?? '').includes('45680001'));
+      const myAudio = () => waAudioSent.filter((w) => String(w.body?.number ?? '').includes('45680001'));
+      const step = async () => {
+        q.run_at = new Date(Date.now() - 1000).toISOString();
+        await wa.processWaQueue();
+      };
+      await step();
+      expect(mine().at(-1)!.body.text).toBe('Oi Gabi, vi que você pegou as etiquetas 😊 Posso te mostrar uma coisa rapidinho?');
+      expect(q.audio_id).toBe(GER);
+      q.error = wa.REPLIED; // respondeu: libera o áudio
+      await step();
+      expect(myAudio().at(-1)!.body.audio).toContain('gerador.mp3');
+      await step();
+      expect(q.status).toBe('done');
+      const msg = mine().at(-1)!.body.text as string;
+      expect(msg).toMatch(/Sai por R\$\s4,90 \(normal R\$\s9,90\), só até \d\d\/\d\d às \d\d:\d\d\./);
+      const tok = msg.match(/\/r\/([0-9A-Za-z]{20,})/)![1];
+      const go = new URL((await fetch(`${base}/r/${tok}`, { redirect: 'manual' })).headers.get('location')!, 'https://x');
+      expect(go.pathname).toBe('/oferta/gerador');
+      expect(Object.fromEntries(go.searchParams)).toMatchObject({ u: 'p', utm_campaign: 'upsell_produto', wa: tok });
+      // a página mostra R$ 4,90 e a compra em 1 toque sai por R$ 4,90 (cupom escondido)
+      expect((await api('GET', `/api/public/offers/gerador/prefill?wa=${tok}`)).body.discount).toMatchObject({ first_cents: 490 });
+      const buy = await api('POST', '/api/public/offers/gerador/buy', { wa: tok, tracking: { utm_source: 'whatsapp', wa: tok } });
+      expect(buy.status).toBe(201);
+      expect(buy.body.order.total_cents).toBe(490);
+      // sem o link: preço normal
+      expect((await api('GET', '/api/public/offers/gerador/prefill')).body.discount).toBeNull();
+
+      // campanha sem áudio escolhido: não envia o Gerador; vai o upsell geral, e o áudio do Gerador nunca entra no revezamento
+      await put({ audio: '' });
+      const o2 = await buyer('Hugo Geral', '11945680002', '187.77.4.2');
+      expect(await wa.scheduleUpsell(o2.id)).toBe('agendado');
+      const r2 = db.wa_queue.find((x) => x.order_id === o2.id)!;
+      expect(r2.attempt ?? null).toBeNull();
+      await put({ audio: GER });
+      for (let i = 0; i < 6; i++) {
+        r2.status = 'pending';
+        r2.step = 0;
+        r2.audio_id = null;
+        r2.run_at = new Date(Date.now() - 1000).toISOString();
+        await wa.processWaQueue();
+        expect(r2.audio_id).toBe(UPS);
+      }
+    } finally {
+      db.wa_audios = keepAudios;
+      await as('owner', 'PUT', '/api/admin/whatsapp/audio/config', cfg);
+    }
+  }, 30_000);
   it('áudio certo em cada etapa: o escolhido é sempre usado; pausado não é trocado por outro', async () => {
     const wa = await import('./services/waAudio.js');
     const now = new Date().toISOString();

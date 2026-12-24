@@ -219,8 +219,8 @@ function Classic({ offer, price, normal, discount, club, showButton, openSheet, 
               {discount ? (
                 <>
                   <span className="mr-1.5 text-white/45 line-through">{brl(normal)}</span>
-                  <b className="text-[17px] text-white">1º mês por {brl(discount.first_cents)}</b>
-                  <span className="block text-sm text-white/70">depois {brl(normal)}{club ? '/mês · cancele quando quiser' : ''}</span>
+                  <b className="text-[17px] text-white">{club ? '1º mês por' : 'Por apenas'} {brl(discount.first_cents)}</b>
+                  {club && <span className="block text-sm text-white/70">depois {brl(normal)}/mês · cancele quando quiser</span>}
                 </>
               ) : club ? <><b className="text-white">{brl(price)}/mês</b>{club.plan ? ` · Plano ${club.plan}` : ''} · cancele quando quiser</> : <>Por apenas <b className="text-white">{brl(price)}</b></>}
             </p>
@@ -246,7 +246,7 @@ function Spotlight({ offer, price, normal, discount, club, showButton, openSheet
   const accent = offer.accent_color;
   const onAccent = contrastText(accent);
   const marquee = d.marquee || offer.banner_text;
-  const note = d.price_note || (discount ? `depois ${brl(normal)}${club ? '/mês · cancele quando quiser' : ''}` : club ? 'Cancele quando quiser · acesso imediato' : 'Pagamento único no Pix · acesso imediato');
+  const note = d.price_note || (discount && club ? `depois ${brl(normal)}/mês · cancele quando quiser` : club ? 'Cancele quando quiser · acesso imediato' : 'Pagamento único no Pix · acesso imediato');
   return (
     <>
       {marquee && (
@@ -282,7 +282,7 @@ function Spotlight({ offer, price, normal, discount, club, showButton, openSheet
           <div className="mt-8">
             {discount && <p className="text-base font-semibold text-white/50 line-through">{brl(normal)}{club ? '/mês' : ''}</p>}
             <p className="font-black leading-none tracking-tight">
-              {discount && <span className="mr-2 text-[28px] text-white sm:text-[40px]">1º mês</span>}
+              {discount && club && <span className="mr-2 text-[28px] text-white sm:text-[40px]">1º mês</span>}
               <span className="text-[52px] sm:text-[76px]" style={{ color: accent }}>{brl(discount ? discount.first_cents : price)}</span>
               {!discount && club && <span className="text-[26px] text-white sm:text-[36px]">/mês</span>}
             </p>
@@ -508,7 +508,7 @@ function PaySheet({ offer, price, normal, discounted, from, prefill, onClose }: 
           <div>
             <p className="text-xs font-bold uppercase tracking-wide" style={{ color: accent }}>{o?.status === 'paid' ? 'Tudo certo' : 'Falta pouco'}</p>
             <h2 className="text-lg font-bold leading-snug">{offer.checkout.product.name}</h2>
-            <p className="text-sm text-zinc-500">{discounted ? <>1º mês <b className="text-zinc-900">{brl(price)}</b> · depois {brl(normal)}{club ? '/mês' : ''}</> : club ? `${brl(price)}/mês${club.plan ? ` · Plano ${club.plan}` : ''}` : brl(price)}</p>
+            <p className="text-sm text-zinc-500">{discounted && club ? <>1º mês <b className="text-zinc-900">{brl(price)}</b> · depois {brl(normal)}/mês</> : discounted ? <><span className="line-through">{brl(normal)}</span> <b className="text-zinc-900">{brl(price)}</b></> : club ? `${brl(price)}/mês${club.plan ? ` · Plano ${club.plan}` : ''}` : brl(price)}</p>
           </div>
           {o?.status !== 'paid' && (
             <button type="button" onClick={onClose} aria-label="Fechar" className="rounded-full p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"><X className="h-5 w-5" /></button>
