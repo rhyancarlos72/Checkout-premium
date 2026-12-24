@@ -493,6 +493,31 @@ describe('venda completa', () => {
     }
   });
 
+  it('como no produto 1002: upsell 1 (popup) + downsell + upsell 2 → recusou o 1, vem o 2 (não o downsell)', async () => {
+    const P4 = '00000000-0000-4000-8000-0000000000a4';
+    db.products.push({ id: P4, number: 1004, name: 'Planner', price_cents: 1990, active: true, delivery_type: 'link', delivery_url: 'https://drive.google.com/planner', created_at: new Date().toISOString() });
+    const down = { active: true, offer_product_id: '00000000-0000-4000-8000-000000000002', price_cents: 490, compare_at_cents: 2900, headline: 'Espera!', title: '', description: '', image_url: null, cta_text: 'Quero aproveitar' };
+    db.funnels = [{ id: 'f-1002', product_id: '00000000-0000-4000-8000-000000000001', active: true, steps: { downsell: down }, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }];
+    const fn = await import('./services/funnels.js');
+    fn.resetDefaultFunnelCache();
+    try {
+      await fn.saveProductSeqOffer('00000000-0000-4000-8000-000000000001', 2, { active: true, offer_product_id: P4, price_cents: 1290, headline: 'Mais uma!' });
+      expect(db.funnels[0].steps.downsell).toBeTruthy(); // o downsell continua guardado
+      const r1 = await api('GET', `/api/public/orders/${token}`);
+      expect(r1.body.upsell).toMatchObject({ id: 'seq-0', title: 'Kit Convites' });
+      await api('POST', `/api/public/orders/${token}/upsell/decline`, { offer_id: r1.body.upsell.id });
+      const r2 = await api('GET', `/api/public/orders/${token}`);
+      expect(r2.body.upsell).toMatchObject({ id: 'seq-1', title: 'Planner', price_cents: 1290 });
+      await api('POST', `/api/public/orders/${token}/upsell/decline`, { offer_id: r2.body.upsell.id });
+      expect((await api('GET', `/api/public/orders/${token}`)).body.upsell).toBeNull();
+    } finally {
+      db.funnels = [];
+      db.products = db.products.filter((x) => x.id !== P4);
+      db.events = db.events.filter((e) => !(e.order_id === orderId && /^(seq|upsell|downsell)_declined$/.test(e.type)));
+      fn.resetDefaultFunnelCache();
+    }
+  });
+
   it('funil padrão: produto sem upsell próprio vai para a página de vendas escolhida; no "Não, obrigado", o downsell padrão', async () => {
     const up = db.upsells[0];
     up.active = false; // sem upsell próprio
