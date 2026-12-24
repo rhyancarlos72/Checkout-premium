@@ -3910,7 +3910,7 @@ describe('marketplace multiusuário', () => {
       upsell2: { ...cfg.upsell2, enabled: true },
       safety: { replyGate: true, recoveryGateFirst: true, waitHours: 24, dailyCapPerNumber: 500, coldGapMinutes: 0 },
     });
-    db.integration_logs = (db.integration_logs ?? []).filter((l) => !['upsell_texto', 'upsell2_texto'].includes(l.event)); // começa o dia do zero
+    db.integration_logs = (db.integration_logs ?? []).filter((l) => !['upsell_texto', 'upsell2_texto', 'upsell_produto_texto'].includes(l.event)); // começa o dia do zero
     const mkRow = (n: number) => {
       const id = crypto.randomUUID();
       const oid = crypto.randomUUID();
@@ -3959,7 +3959,12 @@ describe('marketplace multiusuário', () => {
     // limite por número/dia: com 1 conversa por número (2 números), a 3ª fica para amanhã
     const c2 = (await as('owner', 'GET', '/api/admin/whatsapp/audio')).body.config;
     await as('owner', 'PUT', '/api/admin/whatsapp/audio/config', { ...c2, safety: { ...c2.safety, dailyCapPerNumber: 1 } });
-    db.integration_logs = db.integration_logs.filter((l) => !['upsell_texto', 'upsell2_texto'].includes(l.event));
+    db.integration_logs = db.integration_logs.filter((l) => !['upsell_texto', 'upsell2_texto', 'upsell_produto_texto'].includes(l.event));
+    // a campanha por produto (Gerador) também gasta o limite do dia
+    const spent = { id: 'cap-prod', integration: 'whatsapp', event: 'upsell_produto_texto', ok: true, message: 'enviado (num-teste) · v:abc123', created_at: new Date().toISOString() };
+    db.integration_logs.push(spent);
+    expect((await wa.coldUsageToday()).get('num-teste')).toBe(1);
+    db.integration_logs = db.integration_logs.filter((l) => l !== spent);
     const r3 = mkRow(3), r4 = mkRow(4), r5 = mkRow(5);
     await wa.processWaQueue();
     const sentTo = [r3, r4, r5].filter((r) => r.step === 1);

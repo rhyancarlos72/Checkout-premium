@@ -468,7 +468,7 @@ export async function coldUsageToday(now = Date.now()) {
     .select('message')
     .eq('integration', 'whatsapp')
     .eq('ok', true)
-    .in('event', ['upsell_texto', 'upsell2_texto'])
+    .in('event', ['upsell_texto', 'upsell2_texto', 'upsell_produto_texto'])
     .gte('created_at', new Date(todayStartSp(now)).toISOString())
     .limit(5000);
   const used = new Map<string, number>();
