@@ -3679,6 +3679,11 @@ describe('marketplace multiusuário', () => {
       const buy = await fetch(`${base}/api/members/offers/${B3}/buy`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Member ${session}` }, body: '{}' }).then(async (x) => ({ status: x.status, body: await x.json() }));
       expect(buy.status).toBe(201);
       expect(db.orders.find((x) => x.public_token === buy.body.token)!.total_cents).toBe(490);
+      // com link: o destaque leva para o site do app (link sem https é recusado)
+      expect((await as('owner', 'PUT', '/api/admin/members/offers', { ...cur, highlight: { product_id: P3, price_cents: 490, cta_url: 'javascript:alert(1)' } })).status).toBe(400);
+      expect((await as('owner', 'PUT', '/api/admin/members/offers', { ...cur, highlight: { product_id: P3, price_cents: 490, cta_url: 'https://app.exemplo.com/' } })).status).toBe(200);
+      const me = await fetch(`${base}/api/members/me`, { headers: { Authorization: `Member ${session}` } }).then((x) => x.json());
+      expect(me.extras.find((x: any) => x.id === P3)).toMatchObject({ featured: true, cta_url: 'https://app.exemplo.com/' });
       // checkout normal do Gerador continua R$ 6,90
       expect((await api('GET', '/api/public/checkouts/gerador-hl')).body.price_cents).toBe(690);
     } finally {

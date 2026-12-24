@@ -255,6 +255,8 @@ export interface MemberBumpOffer {
   slug: string; // checkout do produto oferecido (o pedido nasce nele, com o preço do bump)
   /** destaque escolhido no painel: a área mostra um card grande no topo */
   featured?: boolean;
+  /** o botão do destaque abre este link (ex.: site do app) em vez de gerar o Pix; o card não mostra preço */
+  cta_url?: string | null;
 }
 
 /**
@@ -320,7 +322,7 @@ export async function memberBumpOffers(customerId: string, owned?: Set<string>):
       compare_cents: compare && compare > price ? compare : null,
       bump_id: b.id as string,
       slug: ck.slug as string,
-      ...(isHl ? { featured: true } : {}),
+      ...(isHl ? { featured: true, cta_url: hl!.cta_url } : {}),
     });
     if (out.length >= 8) break;
   }
@@ -378,6 +380,8 @@ export const membersConfigSchema = z.object({
       product_id: z.string().uuid().or(z.literal('')).default(''),
       price_cents: z.number().int().min(100).max(1_000_000).nullable().default(null),
       badge: z.string().trim().max(20).nullable().optional().transform((v) => v || null),
+      /** com link: o botão abre esse endereço e o card não mostra preço nem Pix */
+      cta_url: z.string().trim().url('Link inválido').max(1000).refine((u) => /^https:\/\//i.test(u), 'Use um endereço que comece com https://').or(z.literal('')).nullable().optional().transform((v) => v || null),
     })
     .prefault({}),
 });

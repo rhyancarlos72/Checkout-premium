@@ -622,7 +622,7 @@ function LessonModal({ moduleId, lesson, onClose, onSaved }: { moduleId: string;
 
 // ------------------------------------------------------------------ vitrine de produtos adicionais
 interface Offer { product_id: string; title: string | null; description: string | null; cover_url: string | null; badge: string | null; /** áreas de membros onde a oferta aparece */ areas?: string[] }
-interface OffersConfig { offersTitle: string; offersSubtitle: string; offers: Offer[]; /** oferta de cliente em destaque (order bump não levado) */ highlight?: { product_id: string; price_cents: number | null; badge: string | null } }
+interface OffersConfig { offersTitle: string; offersSubtitle: string; offers: Offer[]; /** oferta de cliente em destaque (order bump não levado) */ highlight?: { product_id: string; price_cents: number | null; badge: string | null; /** botão abre este link (sem preço) */ cta_url?: string | null } }
 
 function OffersEditor({ products }: { products: ProductRow[] }) {
   const qc = useQueryClient();
@@ -684,6 +684,11 @@ function OffersEditor({ products }: { products: ProductRow[] }) {
             <Input type="number" min={1} step={0.01} value={cfg.highlight?.price_cents ? cfg.highlight.price_cents / 100 : ''} onChange={(e) => set({ highlight: { product_id: '', badge: null, ...cfg.highlight, price_cents: e.target.value ? Math.max(100, Math.round(Number(e.target.value) * 100) || 100) : null } })} placeholder="Ex.: 4,90" />
           </Field>
           <Field label="Selo"><Input value={cfg.highlight?.badge ?? ''} onChange={(e) => set({ highlight: { product_id: '', price_cents: null, ...cfg.highlight, badge: e.target.value } })} placeholder="Só para clientes" maxLength={20} /></Field>
+        </div>
+        <div className="mt-4">
+          <Field label="Botão leva para um link (opcional)" hint="Ex.: o site do seu app. Com link, o card não mostra preço e o botão abre esse endereço. Vazio = vende no Pix pelo preço acima.">
+            <Input value={cfg.highlight?.cta_url ?? ''} onChange={(e) => set({ highlight: { product_id: '', price_cents: null, badge: null, ...cfg.highlight, cta_url: e.target.value } })} placeholder="https://seusite.com" />
+          </Field>
         </div>
       </Card>
 

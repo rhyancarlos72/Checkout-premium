@@ -79,6 +79,8 @@ export interface Extra {
   bump_id?: string | null;
   /** destaque (painel → Oferta de cliente em destaque): card grande no topo da área */
   featured?: boolean;
+  /** o botão do destaque abre este link (sem preço e sem Pix) */
+  cta_url?: string | null;
 }
 /** Produto comprado entregue por link/arquivo ("Meus produtos") */
 export interface Purchase {
