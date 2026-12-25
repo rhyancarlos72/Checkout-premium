@@ -207,6 +207,15 @@ function embeddedOrder(token: string | undefined): PublicOrder | undefined {
   }
 }
 
+/** Instruções do produto com os links clicáveis. */
+const NoteText = ({ text }: { text: string }) => (
+  <>
+    {text.split(/(https?:\/\/[^\s<>"]*[^\s<>".,;:!?)])/).map((part, i) =>
+      i % 2 ? <a key={i} href={part} target="_blank" rel="noopener noreferrer" className="font-semibold text-brand underline">{part}</a> : part,
+    )}
+  </>
+);
+
 export default function PaymentPage() {
   const { token = '' } = useParams();
   // abre sempre no topo (QR Code e copia e cola à vista), mesmo vindo do fim da página do checkout
@@ -472,7 +481,7 @@ export default function PaymentPage() {
               <div key={i} className="flex flex-col gap-3 rounded-[calc(var(--ck-r)*.8)] border border-ck-border bg-ck-surface-2 p-4 sm:flex-row sm:items-center">
                 <div className="min-w-0 flex-1">
                   <p className="font-semibold">{d.name}</p>
-                  {d.note && <p className="mt-1 text-sm text-ck-muted">{d.note}</p>}
+                  {d.note && <p className="mt-1 whitespace-pre-line break-words text-sm text-ck-muted"><NoteText text={d.note} /></p>}
                   {!d.url && <p className="mt-1 text-sm text-ck-muted">{tr.accessByEmail}</p>}
                 </div>
                 {d.url && (

@@ -49,6 +49,13 @@ function layout(title: string, inner: string, accent = '#0f766e') {
   </table></td></tr></table></body></html>`;
 }
 
+/** Instruções do produto no e-mail: escapa o texto, deixa os links clicáveis e respeita as quebras de linha. */
+export const noteHtml = (note: string, color: string) =>
+  note
+    .split(/(https?:\/\/[^\s<>"]*[^\s<>".,;:!?)])/)
+    .map((part, i) => (i % 2 ? `<a href="${escapeHtml(part)}" target="_blank" style="color:${color};font-weight:600;word-break:break-word">${escapeHtml(part)}</a>` : escapeHtml(part).replace(/\r?\n/g, '<br>')))
+    .join('');
+
 const button = (href: string, label: string, color = '#16a34a') =>
   `<a href="${escapeHtml(href)}" style="display:inline-block;background:${color};color:#fff;text-decoration:none;font-weight:600;padding:12px 22px;border-radius:10px;font-size:15px">${escapeHtml(label)}</a>`;
 
@@ -298,7 +305,7 @@ export async function sendDeliveryEmail(p: DeliveryEmailInput) {
             <td valign="top">
               <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:${accent}">${idx === 0 ? t.tagMain : t.tagExtra}</p>
               <p style="margin:3px 0 0;font-size:16px;font-weight:700;color:#111827">${name}</p>
-              ${i.note ? `<p style="margin:6px 0 0;font-size:14px;line-height:1.5;color:#4b5563">${escapeHtml(i.note)}</p>` : ''}
+              ${i.note ? `<p style="margin:6px 0 0;font-size:14px;line-height:1.5;color:#4b5563">${noteHtml(i.note, accent)}</p>` : ''}
             </td>
           </tr></table>
           ${
