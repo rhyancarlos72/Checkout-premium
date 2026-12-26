@@ -36,7 +36,7 @@ interface Config {
   recovery: { enabled: boolean; product_ids: string[]; linkText: string; attempts: number[]; opener: string; openerLast: string; openers?: string[]; openersLast?: string[]; audioFirst: string; audioLast: string; gapSeconds: number };
   upsell: { enabled: boolean; checkout_slug: string; page_slug: string; audio: string; product_ids: string[]; delayMinutes: number; validityHours: number; gapSeconds: number; firstMonthCents?: number | null; opener: string; openers?: string[]; linkText: string };
   /** upsell por produto (ex.: Gerador para quem comprou as Etiquetas): campanha própria, no lugar do upsell geral */
-  upsellProduct: { enabled: boolean; product_ids: string[]; page_slug: string; checkout_slug: string; audio: string; /** vídeo enviado depois do áudio */ video_url?: string | null; video_caption?: string; delayMinutes: number; validityHours: number; promoCents: number | null; gapSeconds: number; opener: string; openers?: string[]; linkText: string };
+  upsellProduct: { enabled: boolean; product_ids: string[]; page_slug: string; checkout_slug: string; audio: string; /** vídeo enviado depois do áudio */ video_url?: string | null; video_caption?: string; /** link com o endereço do próprio site */ link_base?: string; delayMinutes: number; validityHours: number; promoCents: number | null; gapSeconds: number; opener: string; openers?: string[]; linkText: string };
   backfill: { enabled: boolean; daysBack: number; intervalMinutes: number; perInterval: number };
   upsell2: { enabled: boolean; delayHours: number; firstMonthCents: number; validityHours: number; audio: string; opener: string; openers?: string[]; linkText: string };
   contacts: { enabled: boolean; opener: string; openers?: string[] };
@@ -733,6 +733,7 @@ function UpsellTab({ data, c, setC }: TabProps) {
         <div className="grid gap-4 md:grid-cols-2">
           <Variants hint="Use {nome} e {saudacao}." value={pc.openers ?? [pc.opener]} onChange={(v) => upP({ openers: v, opener: v[0] ?? pc.opener })} />
           <Field label="Mensagem depois do áudio (com o link)" hint="Use {nome}, {produto}, {link}, {validade}, {preco} e {preco_normal}."><Textarea rows={5} value={pc.linkText} onChange={(e) => upP({ linkText: e.target.value })} /></Field>
+          <Field label="Link com o endereço do site (opcional)" hint="Só para página que leva a um site próprio preparado para isso. Vazio = link do checkout."><Input value={pc.link_base ?? ''} onChange={(e) => upP({ link_base: e.target.value })} placeholder="https://seusite.com/v/" /></Field>
         </div>
       </Section>
 

@@ -123,6 +123,8 @@ export const waAudioSchema = z.object({
       opener: z.string().trim().min(2).max(500).default('Oi {nome}, tudo bem? Vi que você pegou as etiquetas escolares 😊 Posso te mostrar uma coisa rapidinho?'),
       openers: z.array(z.string().trim().min(2).max(500)).max(20).optional(),
       linkText: z.string().trim().min(2).max(1000).default(PRODUCT_LINK_TEXT),
+      /** link com o endereço do próprio site (ex.: https://site.com/v/): a página de lá conta o clique em /r/CODIGO; vazio = domínio do checkout */
+      link_base: z.string().trim().max(200).refine((u) => u === '' || /^https:\/\/[^\s?#]+\/$/.test(u), 'Use https:// e termine com /').default(''),
     })
     .prefault({}),
   /**
@@ -810,13 +812,15 @@ async function upsellStep(row: Row, cfg: WaAudioConfig, wa: WhatsAppConfig): Pro
   // página cujo botão leva a um site (ex.: Gerador): o link da campanha vai direto para o site
   // ?u=2 = última chamada; ?u=p = upsell por produto (o link dá o preço promocional da campanha)
   const link = await createLink({ kind: 'upsell', audioId: row.audio_id, customerId: row.customer_id, orderId: null, target: second ? `${target.path}?u=2` : prod ? (target.site ?? `${target.path}?u=p`) : target.path, expiresAt: expires, contactId: row.contact_id ?? null });
+  const ownLink = prod && target.site && cfg.upsellProduct.link_base ? `${cfg.upsellProduct.link_base}${link.token}` : null; // link com o nome do site
   const promo = second ? cfg.upsell2.firstMonthCents : prod ? cfg.upsellProduct.promoCents : cfg.upsell.firstMonthCents;
   const { loadCheckout } = await import('./orders.js');
   const normalCents = await loadCheckout(ck.slug).then((c) => c.price_cents as number).catch(() => null);
   const precoNormal = normalCents ? brlFmt(normalCents) : '';
-  const text = fillText(second ? cfg.upsell2.linkText : camp.linkText, { nome, produto, link: link.url, validade: spDateTime(expires), preco: promo ? brlFmt(promo) : precoNormal, preco_normal: precoNormal });
-  let r = await sendWhatsAppText(row.phone, text, wa, { instance: row.instance ?? undefined });
-  if (!r.ok && row.instance) r = await sendWhatsAppText(row.phone, text, wa);
+  const text = fillText(second ? cfg.upsell2.linkText : camp.linkText, { nome, produto, link: ownLink ?? link.url, validade: spDateTime(expires), preco: promo ? brlFmt(promo) : precoNormal, preco_normal: precoNormal });
+  const linkPreview = !!ownLink; // cartão com o nome e a imagem do site
+  let r = await sendWhatsAppText(row.phone, text, wa, { instance: row.instance ?? undefined, linkPreview });
+  if (!r.ok && row.instance) r = await sendWhatsAppText(row.phone, text, wa, { linkPreview });
   await logWa(row.order_id, `${tag}_link`, r);
   return r.ok ? { status: 'done', link_token: link.token } : { status: 'failed', error: r.error ?? 'falhou', link_token: link.token };
 }

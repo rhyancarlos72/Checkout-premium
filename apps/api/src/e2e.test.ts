@@ -3667,6 +3667,18 @@ describe('marketplace multiusuário', () => {
       const site = new URL((await fetch(`${base}/r/${t2}`, { redirect: 'manual' })).headers.get('location')!);
       expect(site.origin).toBe('https://app.exemplo.com');
       expect(Object.fromEntries(site.searchParams)).toEqual({ utm_source: 'whatsapp', utm_medium: 'audio', utm_campaign: 'upsell_produto', utm_content: GER });
+      expect(mine().at(-1)!.body.linkPreview).toBe(false);
+      // link com o endereço do próprio site: mesmo código (o clique continua contado) e com o cartão de prévia
+      await put({ link_base: 'https://app.exemplo.com/v/' });
+      Object.assign(q, { status: 'pending', step: 3, error: wa.REPLIED, audio_id: GER });
+      await step();
+      const own = mine().at(-1)!.body;
+      const t3 = (own.text as string).match(/https:\/\/app\.exemplo\.com\/v\/([0-9A-Za-z]{20,})/)![1];
+      expect(own.text).not.toContain('/r/');
+      expect(own.linkPreview).toBe(true);
+      expect((await fetch(`${base}/r/${t3}`, { redirect: 'manual' })).headers.get('location')).toContain('https://app.exemplo.com/');
+      expect(db.wa_links.find((x) => x.token === t3)!.clicks).toBe(1);
+      await put({ link_base: '' });
       page.design = keepDesign;
 
       // campanha sem áudio escolhido: não envia o Gerador; vai o upsell geral, e o áudio do Gerador nunca entra no revezamento

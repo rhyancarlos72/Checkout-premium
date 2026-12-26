@@ -478,7 +478,7 @@ export type SendResult = { ok: boolean; error?: string; hint?: string; instance?
  * warm: pode usar número em aquecimento (entrega do acesso para quem comprou, teste manual).
  * Sem nenhum dos dois: só números fora do aquecimento.
  */
-export type SendOpts = { instance?: string; warm?: boolean };
+export type SendOpts = { instance?: string; warm?: boolean; /** mostra o cartão do link (nome e imagem do site) */ linkPreview?: boolean };
 async function usableInstances(cfg: WhatsAppConfig, opts: SendOpts) {
   const warming = opts.instance || opts.warm ? new Set<string>() : await warmingInstances().catch(() => new Set<string>());
   return cfg.instances
@@ -535,7 +535,7 @@ export async function sendWhatsAppText(phoneRaw: string, message: string, cfgIn?
     outer: for (const num of phoneVariants(phone)) {
       for (const n of [num, `${num}@s.whatsapp.net`]) {
         // Evolution v2: { number, text } — o formato v1 só é tentado se a instância não for v2
-        const v2 = await post(cfg, chosen.name, chosen.token, { number: n, text, delay: 3500, linkPreview: false });
+        const v2 = await post(cfg, chosen.name, chosen.token, { number: n, text, delay: 3500, linkPreview: !!opts.linkPreview });
         r = v2;
         if (v2.ok || v2.http === 401 || v2.http === 403 || v2.http === 0) break outer;
         if (!evolutionV2.has(chosen.name) && !isExistsFalse(v2)) {
